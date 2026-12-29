@@ -20,6 +20,7 @@ import com.antigravity.control.data.model.DiscoveredQuotaHost
 import com.antigravity.control.data.model.GitHubReleaseSummary
 import com.antigravity.control.data.model.GitHubWorkflowRun
 import com.antigravity.control.data.model.GroupByMode
+import com.antigravity.control.data.model.LiveSyncedPrefs
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PermissionPreset
@@ -101,6 +102,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var liveMirrorSocket: WebSocket? = null
     private var liveMirrorPcId: String? = null
     private var liveMirrorReceivedOverLan = false
+    private var lastSyncedPrefsMs = 0L
     private var liveDrivePollerJob: Job? = null
     private var terminalSocket: WebSocket? = null
     private var terminalRunId: String? = null
@@ -186,6 +188,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 liveMirrorReceivedOverLan = true
                 mergeLiveNativeSessions(listOf(session))
             },
+            onPrefsUpdate = { remotePrefs ->
+                applyRemoteLivePrefs(remotePrefs)
+            },
             onClosed = {
                 if (liveMirrorPcId == pc.id) {
                     liveMirrorSocket = null
@@ -194,6 +199,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         )
+    }
+
+    private fun applyRemoteLivePrefs(remote: LiveSyncedPrefs) {
+        if (remote.updatedAtMs <= lastSyncedPrefsMs) return
+        lastSyncedPrefsMs = remote.updatedAtMs
+        app.prefs.update { cur ->
+            cur.copy(
+                defaultModel = remote.defaultModel.ifBlank { cur.defaultModel },
+                defaultEffort = remote.defaultEffort.ifBlank { cur.defaultEffort },
+                defaultPermission = remote.permissionPreset.ifBlank { cur.defaultPermission }
+            )
+        }
+        val activeTid = _ui.value.activeThreadId
+        if (!activeTid.isNullOrBlank()) {
+            app.conversationStore.updateById(activeTid) { cur ->
+                cur.copy(
+                    model = remote.defaultModel.ifBlank { cur.model },
+                    effort = remote.defaultEffort.ifBlank { cur.effort },
+                    permissionPreset = remote.permissionPreset.ifBlank { cur.permissionPreset }
+                )
+            }
+        }
+        if (!remote.selectedProject.isNullOrBlank() &&
+            _ui.value.projects.any { it.name.equals(remote.selectedProject, ignoreCase = true) }
+        ) {
+            _ui.update { it.copy(selectedProjectName = remote.selectedProject) }
+        }
+    }
+
+    private fun broadcastLocalPrefsChange(
+        model: String = settings.value.defaultModel,
+        effort: String = settings.value.defaultEffort,
+        permission: String = settings.value.defaultPermission,
+        project: String? = _ui.value.selectedProjectName
+    ) {
+        val now = System.currentTimeMillis()
+        lastSyncedPrefsMs = now
+        val payload = LiveSyncedPrefs(
+            defaultModel = model,
+            defaultEffort = effort,
+            permissionPreset = permission,
+            selectedProject = project,
+            updatedAtMs = now,
+            updatedBy = "android"
+        )
+        liveMirrorSocket?.send(app.desktopBridgeClient.buildSyncPrefsWsPayload(payload))
+        viewModelScope.launch(Dispatchers.IO) {
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            if (onlinePc != null && liveMirrorSocket == null) {
+                app.desktopBridgeClient.postLivePrefs(onlinePc, payload)
+            }
+            if (settings.value.isDriveSignedIn()) {
+                app.driveSyncManager.pushLivePrefs(payload)
+            }
+        }
     }
 
     private fun startLiveMirrorPoller() {
@@ -225,6 +285,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         // 4G / Cloud Live Mirror polling from Google Drive `live_sessions/` (lightweight ~2KB index check)
                         val fromDrive = app.driveSyncManager.pullNativeLiveSessions()
                         mergeLiveNativeSessions(fromDrive)
+                        val remotePrefs = app.driveSyncManager.pullLivePrefs()
+                        if (remotePrefs != null) applyRemoteLivePrefs(remotePrefs)
                     }
                 }
                 kotlinx.coroutines.delay(5000L)
@@ -267,7 +329,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setOnlyNeedsYou(v: Boolean) = _ui.update { it.copy(onlyNeedsYou = v) }
     fun setShowArchived(v: Boolean) = _ui.update { it.copy(showArchived = v) }
     fun setSelectedDevice(id: String) = _ui.update { it.copy(selectedDeviceId = id) }
-    fun setSelectedProject(name: String?) = _ui.update { it.copy(selectedProjectName = name) }
+    fun setSelectedProject(name: String?) {
+        val changed = _ui.value.selectedProjectName != name
+        _ui.update { it.copy(selectedProjectName = name) }
+        if (changed) broadcastLocalPrefsChange(project = name)
+    }
     fun setActiveThread(id: String?) {
         _ui.update { it.copy(activeThreadId = id) }
         if (id != null) {
@@ -354,10 +420,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val oldKey = settings.value.geminiApiKey
+        val old = settings.value
         app.prefs.update(transform)
-        if (settings.value.geminiApiKey != oldKey && settings.value.geminiApiKey.isNotBlank()) {
+        val cur = settings.value
+        if (cur.geminiApiKey != old.geminiApiKey && cur.geminiApiKey.isNotBlank()) {
             refreshModelCatalog(silent = true)
+        }
+        if (cur.defaultModel != old.defaultModel ||
+            cur.defaultEffort != old.defaultEffort ||
+            cur.defaultPermission != old.defaultPermission
+        ) {
+            broadcastLocalPrefsChange(
+                model = cur.defaultModel,
+                effort = cur.defaultEffort,
+                permission = cur.defaultPermission
+            )
         }
     }
 
@@ -408,6 +485,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         app.prefs.update {
             it.copy(defaultModel = model, defaultEffort = effort, defaultPermission = preset.name)
         }
+        broadcastLocalPrefsChange(model = model, effort = effort, permission = preset.name, project = projectName)
     }
 
     fun signInWithGoogle(context: Context, onSignedIn: () -> Unit = {}) {
@@ -1216,7 +1294,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 model = resolvedCliModel,
                 effort = thread.effort,
                 mode = preset.cliMode,
-                conversationId = thread.nativeConversationId
+                conversationId = thread.cliConversationId ?: thread.nativeConversationId
             )
         }
 
@@ -1246,7 +1324,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!ev.conversationId.isNullOrBlank()) {
                     app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(nativeConversationId = ev.conversationId)
+                        cur.copy(cliConversationId = ev.conversationId)
                     }
                 }
                 if (!ev.focusHint.isNullOrBlank()) {

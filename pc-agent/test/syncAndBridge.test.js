@@ -10,7 +10,7 @@ import { DriveSyncEngine } from '../src/sync/syncEngine.js';
 import { SyncStateStore } from '../src/sync/syncState.js';
 import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
-import { AgyRunner, resolveAgyBinaryPath } from '../src/bridge/agyRunner.js';
+import { AgyRunner, resolveAgyBinaryPath, isBenignAgyStderrWarning } from '../src/bridge/agyRunner.js';
 import { InternetTunnelManager, findExistingCloudflared } from '../src/bridge/internetTunnel.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
 import { NativeTranscriptWatcher, parseTranscriptText } from '../src/sync/nativeTranscriptWatcher.js';
@@ -621,10 +621,128 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 10);
+  assert.equal(hb.protocolVersion, 11);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 
   mgr.stop();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('2-way real-time live prefs sync (REST + WS) and AgyRunner Windows sandbox & CLI trajectory tracking', async () => {
+  // 1. Verify benign Windows sandbox stderr filter
+  assert.equal(
+    isBenignAgyStderrWarning('warning: --mode auto is not available: sandboxing on Windows requires Windows 11 24H2 or later'),
+    true
+  );
+  assert.equal(isBenignAgyStderrWarning('error: failed to send message'), false);
+
+  // 2. Verify CLI conversation ID tracking rejects Desktop-only brain IDs
+  const runner = new AgyRunner({ bridge: {} });
+  const fakeDesktopId = 'desktop-only-' + Date.now();
+  const fakeCliId = 'cli-owned-' + Date.now();
+  assert.equal(runner.isKnownCliConversation(fakeDesktopId), false);
+  runner.markCliConversationValid(fakeCliId);
+  assert.equal(runner.isKnownCliConversation(fakeCliId), true);
+  runner.forgetCliConversation(fakeCliId);
+  assert.equal(runner.isKnownCliConversation(fakeCliId), false);
+
+  // 3. Verify 2-way livePrefs REST + WS sync & timestamp guard on DesktopBridgeServer
+  const root = createTempDir('agy-prefs-sync-');
+  const config = {
+    deviceId: 'pc-prefs-1',
+    deviceName: 'Prefs-PC',
+    watchRoots: [root],
+    driveRootFolderName: 'AntigravityControl',
+    bridge: { enabled: true, host: '127.0.0.1', port: 0, token: 'tok-prefs-123' },
+    livePrefs: {
+      defaultModel: 'gemini-4-neon',
+      defaultEffort: 'xhigh',
+      permissionPreset: 'TURBO',
+      selectedProject: null,
+      updatedAtMs: 1000,
+      updatedBy: 'windows',
+    },
+  };
+  const watcher = new WorkspaceFileWatcher(config);
+  const drive = new MockDriveClient();
+  const syncEngine = new DriveSyncEngine({ config, driveClient: drive, watcher });
+  let uiHookReceived = null;
+  const bridge = new DesktopBridgeServer({
+    config,
+    watcher,
+    syncEngine,
+    agyRunner: runner,
+    driveAuth: { isSignedIn: () => true, getAccountInfo: () => ({ email: 'dev@example.com' }) },
+    onLivePrefsUpdated: (p) => { uiHookReceived = p; },
+  });
+
+  await bridge.start();
+  const port = bridge.server.address().port;
+  try {
+    // Stale update (older timestamp) must be ignored
+    const staleRes = await fetch(`http://127.0.0.1:${port}/api/prefs/live`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-prefs-123', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultModel: 'gemini-3-carbon', updatedAtMs: 500, updatedBy: 'android' }),
+    });
+    const staleData = await staleRes.json();
+    assert.equal(staleData.prefs.defaultModel, 'gemini-4-neon');
+
+    // Newer update via WS from client1 must broadcast to client2 and notify Windows UI hook
+    const wsReceived = [];
+    await new Promise((resolve, reject) => {
+      const ws1 = new WebSocket(`ws://127.0.0.1:${port}/ws?token=tok-prefs-123`);
+      const ws2 = new WebSocket(`ws://127.0.0.1:${port}/ws?token=tok-prefs-123`);
+      let opened = 0;
+      const onOpen = () => {
+        opened += 1;
+        if (opened === 2) {
+          ws1.send(JSON.stringify({
+            type: 'sync_prefs',
+            prefs: {
+              defaultModel: 'gemini-4-helium',
+              defaultEffort: 'medium',
+              permissionPreset: 'REVIEW_DRIVEN',
+              selectedProject: 'Antigravity Remote',
+              updatedAtMs: 5000,
+              updatedBy: 'android',
+            },
+          }));
+        }
+      };
+      ws1.on('open', onOpen);
+      ws2.on('open', onOpen);
+      ws2.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'live_prefs_update') {
+          wsReceived.push(msg.prefs);
+          ws1.close();
+          ws2.close();
+          resolve();
+        }
+      });
+      ws1.on('error', reject);
+      ws2.on('error', reject);
+    });
+
+    assert.equal(wsReceived.length, 1);
+    assert.equal(wsReceived[0].defaultModel, 'gemini-4-helium');
+    assert.equal(wsReceived[0].defaultEffort, 'medium');
+    assert.equal(wsReceived[0].permissionPreset, 'REVIEW_DRIVEN');
+    assert.equal(wsReceived[0].selectedProject, 'Antigravity Remote');
+    assert.equal(uiHookReceived?.defaultModel, 'gemini-4-helium');
+
+    // GET /api/prefs/live reflects synced state
+    const getRes = await fetch(`http://127.0.0.1:${port}/api/prefs/live`, {
+      headers: { Authorization: 'Bearer tok-prefs-123' },
+    });
+    const getData = await getRes.json();
+    assert.equal(getData.prefs.defaultModel, 'gemini-4-helium');
+    assert.equal(getData.prefs.permissionPreset, 'REVIEW_DRIVEN');
+  } finally {
+    watcher.stop();
+    bridge.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

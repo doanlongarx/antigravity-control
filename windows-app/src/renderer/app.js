@@ -203,7 +203,32 @@ function renderLiveMirror(live) {
   const pcSessions = live?.pcSessions || [];
   const androidSessions = live?.androidSessions || [];
   const inbox = live?.androidInbox || [];
+  const lp = live?.livePrefs || {};
   const runningCount = pcSessions.filter((x) => x.status === 'RUNNING').length;
+
+  // Populate 2-way synced Model / Effort / Mode / Project selectors
+  const selModel = $('selLiveModel');
+  if (selModel && appState?.modelsCatalog?.models?.length) {
+    const models = appState.modelsCatalog.models;
+    const prevOpts = selModel.options.length;
+    if (prevOpts !== models.length) {
+      selModel.innerHTML = models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.displayName)}</option>`).join('');
+    }
+    if (lp.defaultModel) selModel.value = lp.defaultModel;
+  }
+  if ($('selLiveEffort') && lp.defaultEffort) $('selLiveEffort').value = lp.defaultEffort;
+  if ($('selLiveMode') && lp.permissionPreset) $('selLiveMode').value = lp.permissionPreset;
+  const selProj = $('selLiveProject');
+  if (selProj && appState?.projects) {
+    const optsHtml = ['<option value="">Tất cả dự án</option>']
+      .concat(appState.projects.map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`))
+      .join('');
+    if (selProj.innerHTML !== optsHtml) selProj.innerHTML = optsHtml;
+    selProj.value = lp.selectedProject || '';
+  }
+  if ($('livePrefsMeta') && lp.updatedAtMs) {
+    $('livePrefsMeta').textContent = `Đồng bộ gần nhất lúc ${new Date(lp.updatedAtMs).toLocaleTimeString('vi-VN')} (nguồn: ${lp.updatedBy || 'PC'}) — mọi thay đổi tự cập nhật tức thì sang điện thoại Android.`;
+  }
 
   const badge = $('liveNavBadge');
   if (badge) {
@@ -650,6 +675,21 @@ $('btnSettingsImportJson').onclick = importOAuthCredentialsFile;
 
 $('btnOidcSyncNow').onclick = () => $('btnQuickSync').click();
 if ($('btnLiveSyncNow')) $('btnLiveSyncNow').onclick = () => $('btnQuickSync').click();
+
+async function pushWinLivePrefs() {
+  const patch = {
+    defaultModel: $('selLiveModel')?.value || 'gemini-4-neon',
+    defaultEffort: $('selLiveEffort')?.value || 'xhigh',
+    permissionPreset: $('selLiveMode')?.value || 'TURBO',
+    selectedProject: $('selLiveProject')?.value || null,
+  };
+  const next = await window.antigravityWin.updateLivePrefs(patch);
+  renderState(next);
+  showToast(`Đã đồng bộ sang Android: ${patch.defaultModel} (${patch.defaultEffort}) · ${patch.permissionPreset}`);
+}
+['selLiveModel', 'selLiveEffort', 'selLiveMode', 'selLiveProject'].forEach((id) => {
+  if ($(id)) $(id).onchange = pushWinLivePrefs;
+});
 
 if ($('toggleInternetSwitch')) {
   $('toggleInternetSwitch').onchange = async (e) => {

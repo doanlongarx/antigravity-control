@@ -7,6 +7,7 @@ import com.antigravity.control.data.model.ConflictRecord
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DriveProjectManifest
 import com.antigravity.control.data.model.DriveSyncFileRecord
+import com.antigravity.control.data.model.LiveSyncedPrefs
 import com.antigravity.control.data.model.PairedComputer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -765,5 +766,32 @@ class DriveSyncManager(
             val existing = api.findChild(convFolderId, "${thread.id}.json")
             api.uploadBytes(convFolderId, "${thread.id}.json", bytes, existing?.id)
         }
+    }
+
+    /**
+     * 2-Way Live Preferences Sync over Google Drive (`AntigravityControl/live_sessions/prefs.json`):
+     * Keeps Model, Thinking Effort, Permission Mode (Turbo/Review), and Active Project synchronized
+     * between Windows and Android even across 4G / sleep transitions!
+     */
+    suspend fun pushLivePrefs(prefsObj: LiveSyncedPrefs) = withContext(Dispatchers.IO) {
+        if (!prefs.settings.value.isDriveSignedIn()) return@withContext
+        runCatching {
+            val (rootId, _, _) = ensureRoots()
+            val liveFolderId = api.ensureFolder(rootId, "live_sessions")
+            val bytes = json.encodeToString(prefsObj).toByteArray(Charsets.UTF_8)
+            val existing = api.findChild(liveFolderId, "prefs.json")
+            api.uploadBytes(liveFolderId, "prefs.json", bytes, existing?.id)
+        }
+    }
+
+    suspend fun pullLivePrefs(): LiveSyncedPrefs? = withContext(Dispatchers.IO) {
+        if (!prefs.settings.value.isDriveSignedIn()) return@withContext null
+        runCatching {
+            val (rootId, _, _) = ensureRoots()
+            val liveFolder = api.findChild(rootId, "live_sessions", GoogleDriveApi.FOLDER_MIME) ?: return@withContext null
+            val node = api.findChild(liveFolder.id, "prefs.json") ?: return@withContext null
+            val raw = api.downloadBytes(node.id).toString(Charsets.UTF_8)
+            json.decodeFromString<LiveSyncedPrefs>(raw)
+        }.getOrNull()
     }
 }

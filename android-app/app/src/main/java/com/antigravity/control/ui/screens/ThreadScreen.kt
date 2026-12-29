@@ -68,9 +68,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.ai.ApprovalDecision
@@ -493,11 +496,28 @@ private fun MessageItemView(
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val diffAnnotated = remember(message.diffSummary, cs.onSurface, cs.onSurfaceVariant) {
+                        buildAnnotatedString {
+                            val tokens = message.diffSummary.split(" ")
+                            tokens.forEachIndexed { idx, tok ->
+                                if (idx > 0) append(" ")
+                                when {
+                                    tok.startsWith("+") && tok.length > 1 && tok[1].isDigit() ->
+                                        withStyle(SpanStyle(color = AgyColors.DiffAddText, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)) { append(tok) }
+                                    tok.startsWith("-") && tok.length > 1 && tok[1].isDigit() ->
+                                        withStyle(SpanStyle(color = AgyColors.DiffDelText, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)) { append(tok) }
+                                    tok == ">" || tok == "›" ->
+                                        withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("›") }
+                                    else ->
+                                        withStyle(SpanStyle(color = cs.onSurface)) { append(tok) }
+                                }
+                            }
+                        }
+                    }
                     Text(
-                        text = message.diffSummary,
+                        text = diffAnnotated,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = cs.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                     Row(

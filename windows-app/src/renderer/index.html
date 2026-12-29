@@ -94,6 +94,29 @@
           </div>
         </header>
 
+        <div class="card" style="margin-bottom:14px">
+          <h2>🎛 Đồng bộ 2 chiều Mô hình &amp; Chế độ thời gian thực (PC ↔ Android)</h2>
+          <p class="muted small" id="livePrefsMeta">Thay đổi mô hình, Thinking Effort, chế độ duyệt (Turbo/Review) hoặc dự án tại đây hay trên điện thoại đều tự động đồng bộ tức thì 2 chiều.</p>
+          <div class="form-grid" style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+            <label class="field"><span>Mô hình AI</span><select id="selLiveModel"></select></label>
+            <label class="field"><span>Thinking Effort</span>
+              <select id="selLiveEffort">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="xhigh">Extra High</option>
+              </select>
+            </label>
+            <label class="field"><span>Chế độ thực thi</span>
+              <select id="selLiveMode">
+                <option value="TURBO">Turbo (Tự động)</option>
+                <option value="REQUEST_REVIEW">Review (Hỏi duyệt)</option>
+              </select>
+            </label>
+            <label class="field"><span>Dự án hiện hành</span><select id="selLiveProject"></select></label>
+          </div>
+        </div>
+
         <div class="card">
           <h2>Phiên Antigravity gốc đang theo dõi trên PC</h2>
           <div id="livePcSessionsList" class="proj-list">

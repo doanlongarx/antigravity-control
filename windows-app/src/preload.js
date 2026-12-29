@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('antigravityWin', {
   restartInternetTunnel: () => ipcRenderer.invoke('internet:restart'),
   toggleKeepAwake: (enabled) => ipcRenderer.invoke('internet:keepAwake', enabled),
   enableWindowsRdp: () => ipcRenderer.invoke('rdp:enable'),
+  updateLivePrefs: (patch) => ipcRenderer.invoke('prefs:updateLive', patch),
   runQuickCommand: (payload) => ipcRenderer.invoke('bridge:runCommand', payload),
   openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),

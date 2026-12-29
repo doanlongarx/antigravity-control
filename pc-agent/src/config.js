@@ -56,6 +56,14 @@ function defaultConfig() {
       enabled: true,
       keepAwake: true,
     },
+    livePrefs: {
+      defaultModel: 'gemini-4-neon',
+      defaultEffort: 'xhigh',
+      permissionPreset: 'TURBO',
+      selectedProject: null,
+      updatedAtMs: 0,
+      updatedBy: 'windows',
+    },
     geminiApiKeyForPairing: process.env.GEMINI_API_KEY || '',
   };
 }
@@ -78,6 +86,7 @@ export function loadConfig(customPath) {
       googleOAuth: { ...base.googleOAuth, ...(raw.googleOAuth || {}) },
       bridge: { ...base.bridge, ...(raw.bridge || {}) },
       internetRemote: { ...base.internetRemote, ...(raw.internetRemote || {}) },
+      livePrefs: { ...base.livePrefs, ...(raw.livePrefs || {}) },
     };
     if (!merged.deviceId) merged.deviceId = base.deviceId;
     if (!merged.bridge.token) merged.bridge.token = base.bridge.token;

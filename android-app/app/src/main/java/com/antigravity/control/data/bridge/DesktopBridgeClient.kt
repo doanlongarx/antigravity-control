@@ -2,10 +2,12 @@ package com.antigravity.control.data.bridge
 
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.LiveSyncedPrefs
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PendingApproval
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -220,12 +222,14 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
     }
 
     /**
-     * Maintains a sub-second real-time LAN/Tailscale WebSocket mirror stream of official Antigravity PC sessions!
+     * Maintains a sub-second real-time LAN/VPN/Global Internet WSS mirror stream of official
+     * Antigravity PC sessions AND 2-way synced Model/Effort/Permission/Project preferences!
      */
     fun connectLiveMirror(
         pc: PairedComputer,
         onSnapshot: (List<ConversationThread>) -> Unit,
         onSessionUpdate: (ConversationThread) -> Unit,
+        onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder()
@@ -241,16 +245,28 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                     val obj = json.parseToJsonElement(text).jsonObject
                     when (obj["type"]?.jsonPrimitive?.content) {
                         "native_sessions_snapshot" -> {
-                            val arr = obj["sessions"]?.jsonArray ?: return
-                            val list = arr.mapNotNull { elem ->
-                                runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
+                            val arr = obj["sessions"]?.jsonArray
+                            if (arr != null) {
+                                val list = arr.mapNotNull { elem ->
+                                    runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
+                                }
+                                if (list.isNotEmpty()) onSnapshot(list)
                             }
-                            if (list.isNotEmpty()) onSnapshot(list)
+                            val lp = obj["livePrefs"]
+                            if (lp != null) {
+                                runCatching { json.decodeFromJsonElement<LiveSyncedPrefs>(lp) }
+                                    .getOrNull()?.let(onPrefsUpdate)
+                            }
                         }
                         "native_session_update" -> {
                             val elem = obj["session"] ?: return
                             val session = runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
                             if (session != null) onSessionUpdate(session)
+                        }
+                        "live_prefs_update" -> {
+                            val elem = obj["prefs"] ?: return
+                            val prefs = runCatching { json.decodeFromJsonElement<LiveSyncedPrefs>(elem) }.getOrNull()
+                            if (prefs != null) onPrefsUpdate(prefs)
                         }
                     }
                 }
@@ -264,6 +280,25 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                 onClosed()
             }
         })
+    }
+
+    fun buildSyncPrefsWsPayload(prefs: LiveSyncedPrefs): String = buildJsonObject {
+        put("type", "sync_prefs")
+        put("prefs", json.parseToJsonElement(json.encodeToString(prefs)))
+    }.toString()
+
+    suspend fun postLivePrefs(pc: PairedComputer, prefs: LiveSyncedPrefs): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("prefs", json.parseToJsonElement(json.encodeToString(prefs)))
+            }.toString()
+            val req = Request.Builder()
+                .url("${pc.activeBaseUrl()}/api/prefs/live")
+                .header("Authorization", "Bearer ${pc.token}")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            fastHttp.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
     }
 
     fun openStreamingSession(

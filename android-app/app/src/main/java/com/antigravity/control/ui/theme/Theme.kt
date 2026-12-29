@@ -13,14 +13,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.model.AppThemeMode
 
-// Official Antigravity Mobile AMOLED Dark & Crisp Light Palettes
+// Official Antigravity Desktop-exact Obsidian Dark & Crisp Light Palettes
 object AgyColors {
-    val DarkBg = Color(0xFF090A0D)
-    val DarkSurface = Color(0xFF13151A)
-    val DarkSurfaceElevated = Color(0xFF1C1F26)
-    val DarkBorder = Color(0xFF282C36)
-    val DarkTextPrimary = Color(0xFFF3F4F6)
-    val DarkTextSecondary = Color(0xFF9CA3AF)
+    val DarkBg = Color(0xFF0D0E12)
+    val DarkSurface = Color(0xFF15171D)
+    val DarkSurfaceElevated = Color(0xFF1D2028)
+    val DarkBorder = Color(0xFF2A2E38)
+    val DarkTextPrimary = Color(0xFFD8DCE3)
+    val DarkTextBright = Color(0xFFF3F5F8)
+    val DarkTextSecondary = Color(0xFF959BA8)
 
     val LightBg = Color(0xFFF5F6F8)
     val LightSurface = Color(0xFFFFFFFF)
@@ -30,6 +31,10 @@ object AgyColors {
     val LightTextSecondary = Color(0xFF5F6673)
 
     val AccentBlue = Color(0xFF3B82F6)
+    val LinkBlue = Color(0xFF78B0FF)
+    val InlineCodeAmber = Color(0xFFE8A87C)
+    val InlineCodeBgDark = Color(0xFF1C2029)
+    val FileBadgeBgDark = Color(0xFF162236)
     val ConnectedGreen = Color(0xFF22C55E)
     val NeedsYouOrange = Color(0xFFF97316)
     val DangerRed = Color(0xFFEF4444)

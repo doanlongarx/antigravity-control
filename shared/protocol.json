@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.13.0",
-  "androidVersionCode": 16,
-  "protocolVersion": 10,
+  "appVersion": "1.14.0",
+  "androidVersionCode": 17,
+  "protocolVersion": 11,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -58,6 +58,9 @@
     "mobile_project_selector_and_sidebar",
     "global_cloudflare_https_wss_tunnel",
     "windows_keep_awake_and_rdp_inspector",
-    "remote_2way_interactive_approvals"
+    "remote_2way_interactive_approvals",
+    "two_way_live_prefs_sync",
+    "desktop_exact_markdown_renderer",
+    "agy_windows_trajectory_recovery"
   ]
 }

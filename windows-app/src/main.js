@@ -161,6 +161,10 @@ async function initEngine() {
   syncEngine.on('androidConversationsUpdated', () => {
     notifyRendererState();
   });
+  syncEngine.on('livePrefsUpdated', (prefs) => {
+    bridgeServer?.applyLivePrefsUpdate?.(prefs, { publishDrive: false });
+    notifyRendererState();
+  });
 
   quotaRunner = new StandaloneQuotaRunner({
     quotaStore,
@@ -258,6 +262,10 @@ async function startBridgeServer() {
       onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
       onAndroidReplyReceived: (entry) => {
         pushLog('INFO', 'LiveMirror', `Nhận lệnh từ Android [${entry.projectName || 'Chung'}]: ${entry.prompt.slice(0, 80)}`);
+        notifyRendererState();
+      },
+      onLivePrefsUpdated: (prefs) => {
+        pushLog('INFO', 'LiveSync', `Đồng bộ chế độ (${prefs.updatedBy}): ${prefs.defaultModel} · ${prefs.defaultEffort} · ${prefs.permissionPreset}`);
         notifyRendererState();
       },
     });
@@ -393,6 +401,7 @@ async function collectFullState() {
       pcSessions: nativeWatcher ? nativeWatcher.listSessions() : [],
       androidSessions: syncEngine?.androidConversations || [],
       androidInbox: bridgeServer?.androidInbox || [],
+      livePrefs: bridgeServer ? bridgeServer.getLivePrefs() : (config.livePrefs || {}),
     },
     pairing: { uri: pairUri, qrSvg, apkUrl, apkQrSvg },
     defaultIgnoredDirs: Array.from(engineModules.ignoreMod.DEFAULT_IGNORED_DIRS),
@@ -803,6 +812,18 @@ function registerIpcHandlers() {
     syncEngine?.publishDeviceHeartbeat?.();
     notifyRendererState();
     return { ...res, state: await collectFullState() };
+  });
+
+  ipcMain.handle('prefs:updateLive', async (_ev, patch) => {
+    const payload = { ...(patch || {}), updatedAtMs: Date.now(), updatedBy: 'windows' };
+    if (bridgeServer) {
+      bridgeServer.applyLivePrefsUpdate(payload, { publishDrive: true });
+    } else {
+      config.livePrefs = { ...(config.livePrefs || {}), ...payload };
+      engineModules.configMod.saveConfig(config);
+      syncEngine?.publishLivePrefs?.(config.livePrefs);
+    }
+    return collectFullState();
   });
 
   ipcMain.handle('bridge:runCommand', async (_ev, { projectName, command }) => {

@@ -221,6 +221,37 @@ export class DriveSyncEngine extends EventEmitter {
     }
   }
 
+  async publishLivePrefs(prefsObj = null) {
+    if (!this.drive.auth.isSignedIn()) return;
+    try {
+      const { liveSessionsRootId } = await this.ensureDriveRoots();
+      const payload = prefsObj || this.config.livePrefs;
+      if (!payload) return;
+      const up = await this.drive.upsertJsonFile(liveSessionsRootId, 'prefs.json', payload);
+      this.markSelfUpload(up?.id);
+    } catch (err) {
+      log.warn('Không thể đẩy live prefs lên Google Drive:', err.message);
+    }
+  }
+
+  async pullLivePrefs() {
+    if (!this.drive.auth.isSignedIn() || typeof this.drive.downloadJsonFile !== 'function') return null;
+    try {
+      const { liveSessionsRootId } = await this.ensureDriveRoots();
+      const node = await this.drive.findChild(liveSessionsRootId, 'prefs.json');
+      if (!node) return null;
+      const remote = await this.drive.downloadJsonFile(node.id);
+      if (remote && Number(remote.updatedAtMs || 0) > Number(this.config.livePrefs?.updatedAtMs || 0)) {
+        this.config.livePrefs = { ...(this.config.livePrefs || {}), ...remote };
+        this.emit('livePrefsUpdated', this.config.livePrefs);
+        return this.config.livePrefs;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Reverse 2-way sync: pulls Android-originated conversations from `AntigravityControl/conversations/`
    * so Windows `Antigravity Control Support` displays mobile sessions live alongside PC sessions!
@@ -317,8 +348,8 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.13.0',
-        protocolVersion: 10,
+        appVersion: '1.14.0',
+        protocolVersion: 11,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -503,12 +534,14 @@ export class DriveSyncEngine extends EventEmitter {
       const affectedProjects = new Set();
       let needFullDiscover = false;
       let androidConversationsChanged = false;
+      let livePrefsChanged = false;
 
       for (const ch of externalChanges) {
         const f = ch.file;
         const name = f?.name || '';
         const parents = f?.parents || [];
         if (parents.includes(liveSessionsRootId)) {
+          if (name === 'prefs.json') livePrefsChanged = true;
           continue;
         }
         if (parents.includes(conversationsRootId)) {
@@ -539,6 +572,9 @@ export class DriveSyncEngine extends EventEmitter {
         }
       }
 
+      if (livePrefsChanged) {
+        await this.pullLivePrefs();
+      }
       if (androidConversationsChanged) {
         await this.pullAndroidConversations();
       }
@@ -588,6 +624,7 @@ export class DriveSyncEngine extends EventEmitter {
         this.publishModelCatalog(),
         this.publishNativeLiveSessions(),
         this.pullAndroidConversations(),
+        this.pullLivePrefs(),
       ]);
 
       // Check remote projects created on Android while PC was off!

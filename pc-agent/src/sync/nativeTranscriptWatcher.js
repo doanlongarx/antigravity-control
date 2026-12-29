@@ -6,10 +6,10 @@ import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('NativeMirror');
 
-const DEFAULT_TAIL_BYTES = 512 * 1024; // Read last 512 KB max -> < 8ms even on 42 MB transcripts
+const DEFAULT_TAIL_BYTES = 768 * 1024; // Read last 768 KB max -> full replies without clipping
 const MAX_TRACKED_SESSIONS = 18;
-const MAX_MESSAGES_PER_SESSION = 28;
-const MAX_ACTIVITIES_PER_SESSION = 24;
+const MAX_MESSAGES_PER_SESSION = 40;
+const MAX_ACTIVITIES_PER_SESSION = 28;
 const POLL_MS = 1200;
 
 export function getDefaultBrainDir() {
@@ -210,7 +210,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
         messages.push({
           id: `u-${entry.step_index ?? messages.length}`,
           role: 'user',
-          text: displayPrompt.slice(0, 4000),
+          text: displayPrompt.slice(0, 16000),
           timestampMs: tsMs,
           toolCalls: [],
           attachmentLabels: mediaLabels,
@@ -306,7 +306,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
         messages.push({
           id: `a-${entry.step_index ?? messages.length}`,
           role: 'assistant',
-          text: contentText.slice(0, 8000),
+          text: contentText.slice(0, 32000),
           timestampMs: tsMs,
           toolCalls: pendingToolCalls.slice(-10),
           attachmentLabels: [],

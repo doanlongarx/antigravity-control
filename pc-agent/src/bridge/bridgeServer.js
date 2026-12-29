@@ -62,7 +62,7 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
@@ -74,10 +74,52 @@ export class DesktopBridgeServer {
     this.internetTunnel = internetTunnel;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
     this.onAndroidReplyReceived = onAndroidReplyReceived;
+    this.onLivePrefsUpdated = onLivePrefsUpdated;
     this.androidInbox = [];
     this.server = null;
     this.wss = null;
     this.clients = new Set();
+  }
+
+  getLivePrefs() {
+    return this.config.livePrefs || {
+      defaultModel: 'gemini-4-neon',
+      defaultEffort: 'xhigh',
+      permissionPreset: 'TURBO',
+      selectedProject: null,
+      updatedAtMs: 0,
+      updatedBy: 'windows',
+    };
+  }
+
+  applyLivePrefsUpdate(patch, { sourceWs = null, publishDrive = true } = {}) {
+    if (!patch || typeof patch !== 'object') return this.getLivePrefs();
+    const cur = this.getLivePrefs();
+    const incomingTs = Number(patch.updatedAtMs || Date.now());
+    if (cur.updatedAtMs && incomingTs < cur.updatedAtMs) {
+      return cur;
+    }
+    const next = {
+      defaultModel: patch.defaultModel ? String(patch.defaultModel) : cur.defaultModel,
+      defaultEffort: patch.defaultEffort ? String(patch.defaultEffort) : cur.defaultEffort,
+      permissionPreset: patch.permissionPreset ? String(patch.permissionPreset) : cur.permissionPreset,
+      selectedProject: patch.selectedProject !== undefined ? (patch.selectedProject || null) : cur.selectedProject,
+      updatedAtMs: Math.round(incomingTs),
+      updatedBy: String(patch.updatedBy || 'unknown'),
+    };
+    this.config.livePrefs = next;
+    try { saveConfig(this.config); } catch { /* ignore */ }
+    const payload = JSON.stringify({ type: 'live_prefs_update', prefs: next });
+    for (const ws of this.clients) {
+      if (ws !== sourceWs && ws.readyState === 1) {
+        ws.send(payload);
+      }
+    }
+    this.onLivePrefsUpdated?.(next);
+    if (publishDrive) {
+      this.syncEngine?.publishLivePrefs?.(next);
+    }
+    return next;
   }
 
   isAuthorized(req, urlObj) {
@@ -274,8 +316,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.13.0',
-        protocolVersion: 10,
+        appVersion: '1.14.0',
+        protocolVersion: 11,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -295,7 +337,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.13.0',
+        appVersion: '1.14.0',
       });
       return;
     }
@@ -587,6 +629,18 @@ export class DesktopBridgeServer {
         return;
       }
 
+      if (pathname === '/api/prefs/live' && req.method === 'GET') {
+        sendJson(res, 200, { prefs: this.getLivePrefs() });
+        return;
+      }
+
+      if (pathname === '/api/prefs/live' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const saved = this.applyLivePrefsUpdate(body.prefs || body);
+        sendJson(res, 200, { ok: true, prefs: saved });
+        return;
+      }
+
       const approveMatch = pathname.match(/^\/api\/runs\/([^/]+)\/approve$/);
       if (approveMatch && req.method === 'POST') {
         const runId = decodeURIComponent(approveMatch[1]);
@@ -658,13 +712,28 @@ export class DesktopBridgeServer {
         deviceName: this.config.deviceName,
         sessions,
         androidSessions,
+        livePrefs: this.getLivePrefs(),
       });
+      return;
+    }
+
+    if (msg.type === 'sync_prefs' && msg.prefs) {
+      const saved = this.applyLivePrefsUpdate(msg.prefs, { sourceWs: ws, publishDrive: true });
+      send({ type: 'live_prefs_ack', prefs: saved });
       return;
     }
 
     if (msg.type === 'agy_run') {
       const project = msg.project ? this.findProject(msg.project) : null;
       const cwd = project?.localPath || this.config.watchRoots?.[0] || process.cwd();
+      let contextSummary = '';
+      if (msg.conversationId && !this.agyRunner.isKnownCliConversation(msg.conversationId) && this.nativeWatcher) {
+        const mirrored = this.nativeWatcher.getSession(msg.conversationId);
+        if (mirrored && Array.isArray(mirrored.messages) && mirrored.messages.length > 0) {
+          const recent = mirrored.messages.slice(-4).map((m) => `[${m.role === 'user' ? 'User' : 'Assistant'}]: ${String(m.text || '').slice(0, 500)}`).join('\n');
+          contextSummary = `Ngữ cảnh gần nhất từ phiên Antigravity trên PC (${mirrored.title || ''}):\n${recent}`;
+        }
+      }
       const runId = this.agyRunner.startAgyRun({
         prompt: msg.prompt || '',
         cwd,
@@ -672,6 +741,7 @@ export class DesktopBridgeServer {
         effort: msg.effort,
         mode: msg.mode,
         conversationId: msg.conversationId,
+        contextSummary,
         onEvent: (ev) => {
           send({ type: 'run_event', ...ev });
           if (ev.kind === 'approval_request') {
@@ -724,7 +794,7 @@ export class DesktopBridgeServer {
   }
 
   start() {
-    const port = this.config.bridge?.port || 4810;
+    const port = this.config.bridge?.port ?? 4810;
     const host = this.config.bridge?.host || '0.0.0.0';
 
     this.server = http.createServer((req, res) => this.handleHttpRequest(req, res));
@@ -755,6 +825,20 @@ export class DesktopBridgeServer {
       this._nativeBound = true;
       this.nativeWatcher.on('sessionUpdated', (session) => {
         this.broadcast({ type: 'native_session_update', session });
+        // Also mirror active PC Antigravity Desktop model/effort/project changes to Android in real time!
+        if (session?.model && session.status === 'RUNNING') {
+          const cur = this.getLivePrefs();
+          if (session.updatedAtMs > (cur.updatedAtMs || 0) &&
+              (session.model !== cur.defaultModel || session.effort !== cur.defaultEffort)) {
+            this.applyLivePrefsUpdate({
+              defaultModel: session.model,
+              defaultEffort: session.effort || cur.defaultEffort,
+              selectedProject: session.projectName || cur.selectedProject,
+              updatedAtMs: session.updatedAtMs,
+              updatedBy: 'pc_native',
+            });
+          }
+        }
       });
     }
 

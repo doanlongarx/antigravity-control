@@ -210,6 +210,7 @@ data class ConversationThread(
     val liveFocus: String? = null,
     val isLiveNative: Boolean = false,
     val nativeConversationId: String? = null,
+    val cliConversationId: String? = null,
     val sourceKind: String = "android", // "pc_native" or "android"
     val messages: List<ChatMessage> = emptyList(),
     val steps: List<StepItem> = emptyList(),
@@ -218,6 +219,16 @@ data class ConversationThread(
 ) {
     fun statusEnum(): ThreadStatus = runCatching { ThreadStatus.valueOf(status) }.getOrDefault(ThreadStatus.IDLE)
 }
+
+@Serializable
+data class LiveSyncedPrefs(
+    val defaultModel: String = "gemini-4-neon",
+    val defaultEffort: String = "xhigh",
+    val permissionPreset: String = "TURBO",
+    val selectedProject: String? = null,
+    val updatedAtMs: Long = 0L,
+    val updatedBy: String = "android"
+)
 
 @Serializable
 data class DriveSyncFileRecord(
