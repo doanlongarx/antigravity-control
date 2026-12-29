@@ -116,7 +116,9 @@ async function initEngine() {
   };
 
   config = configMod.loadConfig();
-  driveAuth = new driveAuthMod.DriveAuth(config);
+  driveAuth = new driveAuthMod.DriveAuth(config, {
+    openExternalUrl: (url) => shell.openExternal(url),
+  });
   driveClient = new driveClientMod.DriveClient(driveAuth);
   watcher = new watcherMod.WorkspaceFileWatcher(config);
   quotaStore = new quotaStoreMod.QuotaStore();
@@ -308,7 +310,9 @@ async function collectFullState() {
     drive: {
       configured: driveAuth.isConfigured(),
       signedIn: driveAuth.isSignedIn(),
+      oidcSignedIn: driveAuth.isOidcSignedIn(),
       account: driveAuth.getAccountInfo(),
+      oidc: driveAuth.getOidcInfo(),
       summary: syncEngine?.lastSummary || { status: 'idle' },
     },
     bridge: {
@@ -438,9 +442,20 @@ function updateTrayIconAndMenu() {
 
   const loginSettings = app.getLoginItemSettings();
   const hoverOn = Boolean(quotaStore?.data?.autoShowOnHover);
+  const oidcInfo = driveAuth?.getOidcInfo?.() || { signedIn: false };
 
   const menu = Menu.buildFromTemplate([
     { label: `Antigravity Control Support v${pkg.version}`, enabled: false },
+    {
+      label: oidcInfo.signedIn
+        ? `● Google (${oidcInfo.oidcSignedIn ? 'OIDC' : 'OAuth'}): ${oidcInfo.email || oidcInfo.name || 'Đã đăng nhập'}`
+        : 'Đăng nhập bằng Google (OAuth 2.0 / OIDC)…',
+      click: () => {
+        mainWindow?.show();
+        mainWindow?.focus();
+        mainWindow?.webContents.send('app:navigateTab', 'account');
+      },
+    },
     { type: 'separator' },
     {
       label: '⚡ Mở bảng Antigravity Quota',
@@ -605,26 +620,69 @@ function registerIpcHandlers() {
     return res.canceled || !res.filePaths?.length ? null : res.filePaths[0];
   });
 
-  ipcMain.handle('drive:signIn', async () => {
+  ipcMain.handle('drive:signIn', async (_ev, loginHint = '') => {
     try {
-      pushLog('INFO', 'DriveAuth', 'Đang mở trình duyệt đăng nhập Google Drive…');
-      await driveAuth.authenticateInteractive();
+      pushLog('INFO', 'GoogleOIDC', 'Đang mở trình duyệt Đăng nhập bằng Google (OAuth 2.0 / OIDC · PKCE S256)…');
+      await driveAuth.authenticateInteractive({ loginHint });
       syncEngine.stop();
       syncEngine.startPeriodicSync();
+      await Promise.allSettled([
+        syncEngine.publishQuotaSnapshot(),
+        syncEngine.publishModelCatalog(),
+      ]);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+      const oidc = driveAuth.getOidcInfo();
+      pushLog('INFO', 'GoogleOIDC', `Đăng nhập thành công: ${oidc.name || oidc.email} (${oidc.email})`);
       updateTrayIconAndMenu();
+      notifyRendererState();
       return { ok: true, state: await collectFullState() };
     } catch (err) {
-      pushLog('ERROR', 'DriveAuth', err.message);
+      pushLog('ERROR', 'GoogleOIDC', err.message);
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('drive:cancelSignIn', async () => {
+    driveAuth?.cancelPendingAuth?.();
+    pushLog('INFO', 'GoogleOIDC', 'Đã hủy phiên chờ đăng nhập Google.');
+    return { ok: true };
+  });
+
+  ipcMain.handle('drive:importCredentialsJson', async () => {
+    try {
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: 'Chọn tệp OAuth Desktop JSON tải từ Google Cloud Console',
+        filters: [{ name: 'Google OAuth JSON', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled || !res.filePaths?.length) return { ok: false, canceled: true };
+      const raw = fs.readFileSync(res.filePaths[0], 'utf8');
+      const parsed = engineModules.driveAuthMod.parseGoogleOAuthCredentialsJson(raw);
+      config.googleOAuth = {
+        ...config.googleOAuth,
+        clientId: parsed.clientId,
+        clientSecret: parsed.clientSecret,
+      };
+      engineModules.configMod.saveConfig(config);
+      pushLog('INFO', 'GoogleOIDC', `Đã nhập Google OAuth Desktop Client ID (${parsed.clientId.slice(0, 20)}…)`);
+      notifyRendererState();
+      return { ok: true, clientId: parsed.clientId, state: await collectFullState() };
+    } catch (err) {
+      pushLog('ERROR', 'GoogleOIDC', `Lỗi nhập tệp JSON: ${err.message}`);
       return { ok: false, error: err.message };
     }
   });
 
   ipcMain.handle('drive:signOut', async () => {
     syncEngine.stop();
-    const tokensPath = engineModules.configMod.TOKENS_PATH;
-    if (fs.existsSync(tokensPath)) fs.unlinkSync(tokensPath);
-    driveAuth.tokens = null;
+    await driveAuth.signOut();
+    pushLog('INFO', 'GoogleOIDC', 'Đã đăng xuất & thu hồi phiên Google OAuth 2.0 / OIDC.');
     updateTrayIconAndMenu();
+    notifyRendererState();
     return collectFullState();
   });
 

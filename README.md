@@ -33,7 +33,7 @@
 
 ## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
 
-Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.5.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.6.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
 - **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
@@ -46,11 +46,12 @@
 - **Danh mục Mô hình AI chuẩn & Tự động cập nhật (Protocol v4):**
   - Cập nhật đúng toàn bộ mô hình Antigravity hiện tại: **Gemini Neon** (`Low / Medium / High / Extra High`, New), **Gemini Carbon**, **Gemini Helium** (New), **Gemini Hydrogen**, **Orchestrator (Gemini Neon & Carbon)**, **Claude Opus 5.5**, **Claude Sonnet 5.5**.
   - **Luôn tự động cập nhật mô hình mới khi Google ra mắt/thay đổi** từ nhiều nguồn đồng thời: `agy models` trên PC → `GET /api/models/catalog` + Google Drive `models/catalog.json` → `https://antigravity.google/api/releases.json` & `docs/models.md` → `https://generativelanguage.googleapis.com/v1beta/models`.
-- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v4) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
+- **Đăng nhập bằng Google chuẩn OAuth 2.0 / OpenID Connect (OIDC):** Hỗ trợ đầy đủ PKCE S256, `state`, OIDC `nonce`, xác thực JWT `id_token`, tự động nhập tệp `client_secret_*.json` từ Google Cloud Console, tự động quay lại ứng dụng sau khi xác thực qua loopback RFC 8252 và thu hồi token khi đăng xuất.
+- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v5) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
-1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.5.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
-2. Mở **Antigravity Control Support** → tab **Google Drive & Cài đặt** → nhập Desktop OAuth Client ID & Secret → nhấn **Đăng nhập Google Drive** và bật **Tự khởi động chạy ngầm cùng Windows**.
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.6.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+2. Mở **Antigravity Control Support** → tab **Tài khoản Google (OIDC)** → nhập Desktop OAuth Client ID (hoặc bấm **Nhập file JSON từ Google Cloud**) → nhấn **Đăng nhập bằng Google** để xác thực OIDC & bật đồng bộ Google Drive 2 chiều.
 3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
 
 ### Hoặc chạy chế độ dòng lệnh thuần (`pc-agent/`)

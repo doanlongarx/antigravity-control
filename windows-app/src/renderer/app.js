@@ -1,5 +1,6 @@
 let appState = null;
 let watchRootsDraft = [];
+let isSigningInGoogle = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -140,14 +141,17 @@ function renderState(s) {
   $('bridgeClientsCount').textContent = String(s.bridge.connectedClients || 0);
 
   // Settings tab (populate once or when not actively typing)
+  const oidc = s.drive.oidc || {};
   $('driveAccountBanner').innerHTML = s.drive.signedIn
-    ? `<strong style="color:#4ade80">● Đã đăng nhập Google Drive:</strong> ${escapeHtml(s.drive.account?.email || 'Google Account')} — Tự đồng bộ 2 chiều vào <code>${escapeHtml(s.config.driveRootFolderName)}/</code>.`
-    : `<strong style="color:#fb923c">● Chưa đăng nhập Google Drive:</strong> Nhập OAuth Desktop Client ID &amp; Secret bên dưới rồi nhấn <strong>Đăng nhập Google Drive</strong>.`;
+    ? `<strong style="color:#4ade80">● Đã đăng nhập bằng Google (${s.drive.oidcSignedIn ? 'OAuth 2.0 / OIDC ✓' : 'OAuth 2.0'}):</strong> ${escapeHtml(oidc.name || '')} ${oidc.email ? `(${escapeHtml(oidc.email)})` : ''} — Tự đồng bộ 2 chiều vào <code>${escapeHtml(s.config.driveRootFolderName)}/</code>.`
+    : `<strong style="color:#fb923c">● Chưa đăng nhập bằng Google (OAuth 2.0 / OIDC):</strong> Nhập Desktop OAuth Client ID (hoặc bấm <strong>Nhập file JSON</strong>) rồi nhấn <strong>Đăng nhập bằng Google (OIDC)</strong>.`;
   $('btnSignOutDrive').classList.toggle('hidden', !s.drive.signedIn);
 
   if (!document.activeElement || document.activeElement === document.body) {
     $('inClientId').value = s.config.googleOAuth?.clientId || '';
     $('inClientSecret').value = s.config.googleOAuth?.clientSecret || '';
+    $('inOidcClientId').value = s.config.googleOAuth?.clientId || '';
+    $('inOidcClientSecret').value = s.config.googleOAuth?.clientSecret || '';
     $('inDeviceName').value = s.config.deviceName || '';
     $('inDriveRoot').value = s.config.driveRootFolderName || 'AntigravityControl';
     $('inSyncInterval').value = s.config.syncIntervalSeconds || 20;
@@ -165,9 +169,60 @@ function renderState(s) {
     .map((d) => `<span class="chip">${escapeHtml(d)}/</span>`)
     .join('');
 
+  renderGoogleOidc(s);
   renderUpdater(s.updater);
   renderQuota(s.quota);
   renderModelsCatalog(s.modelsCatalog);
+}
+
+function renderAvatarHtml(el, oidc) {
+  if (oidc.picture && /^https:\/\/[a-z0-9.-]*googleusercontent\.com\//i.test(oidc.picture)) {
+    el.innerHTML = `<img src="${escapeHtml(oidc.picture)}" alt="" />`;
+  } else {
+    const ch = (oidc.name || oidc.email || 'G').trim().charAt(0).toUpperCase() || 'G';
+    el.textContent = ch;
+  }
+}
+
+function renderGoogleOidc(s) {
+  const signedIn = Boolean(s.drive.signedIn);
+  const oidc = s.drive.oidc || s.drive.account || {};
+
+  $('dashGoogleSignInBanner').classList.toggle('hidden', signedIn);
+  $('oidcNavBadge').classList.toggle('hidden', !signedIn);
+  $('oidcNavBadge').textContent = s.drive.oidcSignedIn ? 'OIDC ✓' : 'OK';
+
+  // Sidebar account pill
+  if (signedIn) {
+    renderAvatarHtml($('sbAvatar'), oidc);
+    $('sbAccName').textContent = oidc.name || oidc.email || 'Tài khoản Google';
+    $('sbAccSub').textContent = oidc.email || 'Google OIDC Verified';
+  } else {
+    $('sbAvatar').textContent = 'G';
+    $('sbAccName').textContent = 'Đăng nhập bằng Google';
+    $('sbAccSub').textContent = 'OAuth 2.0 / OpenID Connect';
+  }
+
+  // Dedicated OIDC Account tab
+  $('oidcSignedInBox').classList.toggle('hidden', !signedIn);
+  $('oidcSignedOutBox').classList.toggle('hidden', signedIn);
+
+  if (signedIn) {
+    renderAvatarHtml($('oidcAvatarLg'), oidc);
+    $('oidcDisplayName').textContent = oidc.name || 'Tài khoản Google';
+    $('oidcEmailText').textContent = oidc.email || 'Đã xác thực Google';
+    $('oidcVerifiedBadge').textContent = s.drive.oidcSignedIn
+      ? (oidc.emailVerified ? 'OIDC Verified ✓' : 'OIDC Active ✓')
+      : 'OAuth 2.0 ✓';
+    $('oidcSubTag').textContent = oidc.sub ? `sub: ${oidc.sub.slice(0, 12)}…` : 'Google Account';
+    $('oidcDriveFolderTag').textContent = `Drive: ${s.config.driveRootFolderName || 'AntigravityControl'}/`;
+  }
+
+  $('btnOidcCancel').classList.toggle('hidden', !isSigningInGoogle);
+  $('btnOidcMainSignIn').disabled = isSigningInGoogle;
+  $('btnOidcMainSignInText').textContent = isSigningInGoogle
+    ? 'Đang chờ xác thực trên trình duyệt…'
+    : 'Đăng nhập bằng Google';
 }
 
 function renderModelsCatalog(cat) {
@@ -403,31 +458,93 @@ $('btnSaveSettings').onclick = async () => {
   showToast('Đã lưu cài đặt thành công!');
 };
 
-$('btnSignInDrive').onclick = async () => {
+async function startGoogleOidcFlow({ clientIdOverride = null, clientSecretOverride = null } = {}) {
+  if (isSigningInGoogle) return;
+  const cid = (clientIdOverride !== null ? clientIdOverride : ($('inOidcClientId').value || $('inClientId').value)).trim();
+  const csec = (clientSecretOverride !== null ? clientSecretOverride : ($('inOidcClientSecret').value || $('inClientSecret').value)).trim();
+
+  if (!cid) {
+    switchTab('account');
+    $('inOidcClientId').focus();
+    showToast('Vui lòng nhập Desktop OAuth Client ID hoặc bấm "Nhập file JSON từ Google Cloud" trước khi đăng nhập.');
+    return;
+  }
+
   await window.antigravityWin.saveConfig({
-    googleOAuth: {
-      clientId: $('inClientId').value,
-      clientSecret: $('inClientSecret').value,
-    },
+    googleOAuth: { clientId: cid, clientSecret: csec },
   });
-  showToast('Đang mở trình duyệt đăng nhập Google Drive…');
-  const res = await window.antigravityWin.signInDrive();
+
+  isSigningInGoogle = true;
+  if (appState) renderGoogleOidc(appState);
+  showToast('Đang mở Google OAuth 2.0 / OIDC trên trình duyệt — hãy chọn tài khoản của bạn…');
+
+  const res = await window.antigravityWin.signInGoogleOidc('');
+  isSigningInGoogle = false;
   if (res.ok) {
     renderState(res.state);
-    showToast('Đã kết nối Google Drive thành công!');
+    const acc = res.state?.drive?.oidc || res.state?.drive?.account;
+    showToast(`Đăng nhập Google (OIDC) thành công: ${acc?.name || acc?.email || 'OK'}!`);
   } else {
-    showToast(`Lỗi đăng nhập Drive: ${res.error}`);
+    if (appState) renderGoogleOidc(appState);
+    showToast(`Đăng nhập Google OIDC thất bại: ${res.error}`);
   }
+}
+
+async function importOAuthCredentialsFile() {
+  const res = await window.antigravityWin.importOAuthJson();
+  if (res.canceled) return;
+  if (res.ok) {
+    renderState(res.state);
+    $('inOidcClientId').value = res.state.config.googleOAuth?.clientId || '';
+    $('inOidcClientSecret').value = res.state.config.googleOAuth?.clientSecret || '';
+    $('inClientId').value = res.state.config.googleOAuth?.clientId || '';
+    $('inClientSecret').value = res.state.config.googleOAuth?.clientSecret || '';
+    showToast('Đã nhập cấu hình Google OAuth Desktop JSON thành công! Bấm "Đăng nhập bằng Google" để tiếp tục.');
+  } else {
+    showToast(`Lỗi nhập tệp JSON: ${res.error}`);
+  }
+}
+
+$('sbAccountCard').onclick = () => switchTab('account');
+$('btnDashGoogleSignIn').onclick = () => startGoogleOidcFlow();
+$('btnOidcMainSignIn').onclick = () => startGoogleOidcFlow();
+$('btnOidcSwitchAccount').onclick = () => startGoogleOidcFlow();
+$('btnOidcSaveAndSignIn').onclick = () =>
+  startGoogleOidcFlow({
+    clientIdOverride: $('inOidcClientId').value,
+    clientSecretOverride: $('inOidcClientSecret').value,
+  });
+
+$('btnOidcCancel').onclick = async () => {
+  await window.antigravityWin.cancelGoogleSignIn();
+  isSigningInGoogle = false;
+  if (appState) renderGoogleOidc(appState);
+  showToast('Đã hủy phiên đăng nhập Google.');
 };
 
-$('btnSignOutDrive').onclick = async () => {
+$('btnOidcImportJson').onclick = importOAuthCredentialsFile;
+$('btnSettingsImportJson').onclick = importOAuthCredentialsFile;
+
+$('btnOidcSyncNow').onclick = () => $('btnQuickSync').click();
+
+$('btnOidcSignOut').onclick = $('btnSignOutDrive').onclick = async () => {
   const next = await window.antigravityWin.signOutDrive();
   renderState(next);
-  showToast('Đã đăng xuất Google Drive.');
+  showToast('Đã đăng xuất tài khoản Google (OAuth 2.0 / OIDC).');
 };
+
+$('btnSignInDrive').onclick = () =>
+  startGoogleOidcFlow({
+    clientIdOverride: $('inClientId').value,
+    clientSecretOverride: $('inClientSecret').value,
+  });
 
 $('btnOpenCloudConsole').onclick = () => {
   window.antigravityWin.openExternal('https://console.cloud.google.com/apis/credentials');
+};
+
+$('btnOidcCreateClient').onclick = () => {
+  window.antigravityWin.openExternal('https://console.cloud.google.com/apis/credentials/oauthclient');
 };
 
 $('btnCheckUpdate').onclick = async () => {

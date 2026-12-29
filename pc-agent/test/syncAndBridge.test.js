@@ -13,6 +13,13 @@ import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner } from '../src/bridge/agyRunner.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
 import { parseAgyModelsOutput, parseOfficialModelsMarkdown } from '../src/models/modelCatalog.js';
+import {
+  buildOidcAuthorizeUrl,
+  parseAndValidateOidcIdToken,
+  parseGoogleOAuthCredentialsJson,
+  isKnownAndroidClientId,
+  ANDROID_ONLY_CLIENT_ID,
+} from '../src/drive/driveAuth.js';
 import { hashBuffer } from '../src/utils/hash.js';
 
 function createTempDir(prefix) {
@@ -325,4 +332,74 @@ test('ModelCatalog parses live agy models output and future Google models from d
   const docParsed = parseOfficialModelsMarkdown(sampleMd, 'gemini-future');
   assert.equal(docParsed.length, 1);
   assert.equal(docParsed[0].displayName, 'Gemini Future');
+});
+
+test('DriveAuth OIDC builds PKCE+nonce URL, validates JWT id_token, and imports Google Cloud JSON', () => {
+  const clientId = '1234567890-desktop.apps.googleusercontent.com';
+  const authUrl = new URL(
+    buildOidcAuthorizeUrl({
+      clientId,
+      redirectUri: 'http://127.0.0.1:54321/oauth2callback',
+      codeChallenge: 'challenge123',
+      state: 'stateXYZ',
+      nonce: 'nonceABC',
+    })
+  );
+  assert.equal(authUrl.searchParams.get('client_id'), clientId);
+  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(authUrl.searchParams.get('nonce'), 'nonceABC');
+  assert.ok(authUrl.searchParams.get('scope').includes('openid'));
+  assert.ok(authUrl.searchParams.get('scope').includes('email'));
+  assert.ok(authUrl.searchParams.get('scope').includes('profile'));
+
+  const b64u = (obj) =>
+    Buffer.from(JSON.stringify(obj), 'utf8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+  const futureExp = Math.floor(Date.now() / 1000) + 3600;
+  const jwt = `${b64u({ alg: 'RS256', typ: 'JWT' })}.${b64u({
+    iss: 'https://accounts.google.com',
+    aud: clientId,
+    sub: '108888888888888',
+    email: 'dev@example.com',
+    email_verified: true,
+    name: 'Long Dev',
+    picture: 'https://lh3.googleusercontent.com/a/photo',
+    nonce: 'nonceABC',
+    exp: futureExp,
+  })}.sig`;
+
+  const claims = parseAndValidateOidcIdToken(jwt, {
+    expectedClientId: clientId,
+    expectedNonce: 'nonceABC',
+  });
+  assert.equal(claims.sub, '108888888888888');
+  assert.equal(claims.email, 'dev@example.com');
+  assert.equal(claims.emailVerified, true);
+  assert.equal(claims.name, 'Long Dev');
+
+  assert.throws(
+    () =>
+      parseAndValidateOidcIdToken(jwt, {
+        expectedClientId: clientId,
+        expectedNonce: 'wrongNonce',
+      }),
+    /nonce/i
+  );
+
+  const imported = parseGoogleOAuthCredentialsJson(
+    JSON.stringify({
+      installed: {
+        client_id: clientId,
+        client_secret: 'GOCSPX-secret',
+      },
+    })
+  );
+  assert.equal(imported.clientId, clientId);
+  assert.equal(imported.clientSecret, 'GOCSPX-secret');
+  assert.equal(imported.clientType, 'desktop');
+  assert.equal(isKnownAndroidClientId(ANDROID_ONLY_CLIENT_ID), true);
+  assert.equal(isKnownAndroidClientId(clientId), false);
 });

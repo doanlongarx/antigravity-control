@@ -138,7 +138,7 @@ export class DesktopBridgeServer {
       <h1>Antigravity Control — PC Sync Agent &amp; Desktop Bridge</h1>
       <p style="color:#9ca3af;margin:0 0 12px">Máy tính: <strong>${this.config.deviceName}</strong> · LAN: <code>${net.primaryLan}:${this.config.bridge.port}</code> ${net.tailscale ? `· Tailscale: <code>${net.tailscale}:${this.config.bridge.port}</code>` : ''}</p>
       <span class="badge ${this.driveAuth.isSignedIn() ? 'ok' : 'warn'}">
-        Google Drive: ${this.driveAuth.isSignedIn() ? `Đã kết nối (${account?.email || 'OK'})` : 'Chưa đăng nhập'}
+        Google (OAuth 2.0 / OIDC): ${this.driveAuth.isSignedIn() ? `${this.driveAuth.isOidcSignedIn() ? 'OIDC ✓ ' : ''}${account?.name ? `${account.name} · ` : ''}${account?.email || 'OK'}` : 'Chưa đăng nhập'}
       </span>
       <span class="badge ok" style="margin-left:8px">Sync: ${syncSummary.status} (${projects.length} dự án)</span>
     </div>
@@ -159,7 +159,7 @@ export class DesktopBridgeServer {
           <input name="geminiKey" value="${this.config.geminiApiKeyForPairing || ''}" placeholder="AIza..." />
           <div style="display:flex;gap:10px;flex-wrap:wrap">
             <button type="submit">Lưu cấu hình</button>
-            <button type="button" class="secondary" onclick="startAuth()">Đăng nhập Google Drive</button>
+            <button type="button" class="secondary" onclick="startAuth()">Đăng nhập bằng Google (OIDC)</button>
             <button type="button" class="secondary" onclick="syncNow()">Đồng bộ ngay</button>
           </div>
         </form>
@@ -270,8 +270,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.5.0',
-        protocolVersion: 4,
+        appVersion: '1.6.0',
+        protocolVersion: 5,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -289,7 +289,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.5.0',
+        appVersion: '1.6.0',
       });
       return;
     }
@@ -364,8 +364,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.5.0',
-          protocolVersion: 4,
+          appVersion: '1.6.0',
+          protocolVersion: 5,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -373,7 +373,9 @@ export class DesktopBridgeServer {
           hostname: os.hostname(),
           agyVersion,
           driveSignedIn: this.driveAuth.isSignedIn(),
+          oidcSignedIn: this.driveAuth.isOidcSignedIn?.() ?? false,
           driveAccount: this.driveAuth.getAccountInfo(),
+          oidc: this.driveAuth.getOidcInfo?.() ?? null,
           sync: this.syncEngine.lastSummary,
           projectCount: projects.length,
           connectedClients: this.clients.size,

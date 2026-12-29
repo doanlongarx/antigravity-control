@@ -367,4 +367,82 @@ label { font-size: 12px; color: var(--muted); }
 .q-metric-row { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; }
 .q-bar { height: 7px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
 .q-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+
+/* Sign in with Google (OAuth 2.0 / OIDC) styles */
+.btn.google-btn.large { padding: 12px 24px; font-size: 14.5px; border-radius: 26px; }
+.sb-account-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  margin-bottom: 4px;
+}
+.sb-account-card:hover { border-color: var(--primary); }
+.sb-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #fff;
+  color: #1f1f1f;
+  font-weight: 800;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.sb-avatar img, .oidc-avatar-lg img { width: 100%; height: 100%; object-fit: cover; }
+.sb-acc-info { min-width: 0; flex: 1; }
+.sb-acc-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-acc-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.google-promo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: linear-gradient(135deg, rgba(59,130,246,0.12), rgba(19,21,26,0.98));
+  border-color: rgba(59,130,246,0.45);
+}
+.google-promo-left { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; }
+.google-promo-title { font-weight: 700; font-size: 14.5px; margin-bottom: 3px; }
+.google-g-circle {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+}
+.google-g-circle.large { width: 64px; height: 64px; margin: 0 auto; }
+
+.oidc-hero-card { padding: 24px; }
+.oidc-signin-center { text-align: center; padding: 10px 0; }
+.oidc-profile-row { display: flex; align-items: center; gap: 16px; }
+.oidc-avatar-lg {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.oidc-profile-meta { flex: 1; min-width: 0; }
+.oidc-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 3px; }
+.oidc-name { font-size: 17px; font-weight: 700; }
+
 .hidden { display: none !important; }
