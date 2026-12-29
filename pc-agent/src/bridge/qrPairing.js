@@ -10,16 +10,11 @@ export function buildPairingUri(config, { includeSecrets = true } = {}) {
     port: String(config.bridge?.port || 4810),
     token: config.bridge?.token || '',
     driveRoot: config.driveRootFolderName || 'AntigravityControl',
+    protocolVersion: '2',
   });
 
   if (net.tailscale) {
     params.set('tailscale', net.tailscale);
-  }
-  if (includeSecrets && config.googleOAuth?.clientId) {
-    params.set('googleClientId', config.googleOAuth.clientId);
-  }
-  if (includeSecrets && config.googleOAuth?.clientSecret) {
-    params.set('googleClientSecret', config.googleOAuth.clientSecret);
   }
   if (includeSecrets && config.geminiApiKeyForPairing) {
     params.set('geminiKey', config.geminiApiKeyForPairing);

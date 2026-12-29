@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data:;" />
+  <title>Antigravity Control Support</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 100 100" aria-hidden="true">
+          <defs>
+            <linearGradient id="agyGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#4285F4" />
+              <stop offset="38%" stop-color="#34A853" />
+              <stop offset="70%" stop-color="#FBBC05" />
+              <stop offset="100%" stop-color="#EA4335" />
+            </linearGradient>
+          </defs>
+          <path fill="url(#agyGrad)" d="M50 12 L88 86 Q89 91 82 89 L59 74 Q50 68 41 74 L18 89 Q11 91 12 86 Z" />
+        </svg>
+        <div>
+          <div class="brand-name">Antigravity Control</div>
+          <div class="brand-sub">Windows Support · <span id="sbVersion">v1.3.0</span></div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="dashboard">
+          <span>📊</span><span>Tổng quan &amp; Dự án</span>
+        </button>
+        <button class="nav-btn" data-tab="pairing">
+          <span>📱</span><span>Ghép đôi Android (QR)</span>
+        </button>
+        <button class="nav-btn" data-tab="bridge">
+          <span>⚡</span><span>Desktop Bridge &amp; agy</span>
+        </button>
+        <button class="nav-btn" data-tab="settings">
+          <span>☁️</span><span>Google Drive &amp; Cài đặt</span>
+        </button>
+        <button class="nav-btn" data-tab="updates">
+          <span>🔄</span><span>Cập nhật song song</span>
+          <span class="nav-badge hidden" id="updateNavBadge">Mới</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-line">
+          <span class="dot" id="dotDrive"></span>
+          <span id="sbDriveStatus">Google Drive…</span>
+        </div>
+        <div class="status-line">
+          <span class="dot" id="dotBridge"></span>
+          <span id="sbBridgeStatus">Desktop Bridge…</span>
+        </div>
+        <button class="btn primary full" id="btnQuickSync">Đồng bộ Drive ngay</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: DASHBOARD -->
+      <section class="tab-panel active" id="tab-dashboard">
+        <header class="page-header">
+          <div>
+            <h1>Tổng quan đồng bộ &amp; Dự án</h1>
+            <p class="muted" id="headerDeviceMeta">Đang tải thông tin thiết bị…</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn secondary" id="btnDashQr">Xem mã QR</button>
+            <button class="btn primary" id="btnDashSync">Đồng bộ 2 chiều</button>
+          </div>
+        </header>
+
+        <div class="kpi-grid">
+          <div class="card kpi">
+            <div class="kpi-label">Google Drive Sync 2 chiều</div>
+            <div class="kpi-value" id="kpiDriveState">—</div>
+            <div class="kpi-sub" id="kpiDriveSub">—</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Dự án đang theo dõi</div>
+            <div class="kpi-value" id="kpiProjectsCount">0</div>
+            <div class="kpi-sub" id="kpiWatchRoots">—</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Desktop Bridge (LAN / Tailscale)</div>
+            <div class="kpi-value" id="kpiBridgeState">—</div>
+            <div class="kpi-sub" id="kpiBridgeEndpoint">—</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Dự án tự động phát hiện</h2>
+            <span class="pill" id="pillIgnoreCount">Bỏ qua build/, .gradle/, node_modules/, .git/</span>
+          </div>
+          <div id="projectsList" class="projects-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Nhật ký hoạt động trực tiếp</h2>
+            <button class="btn ghost small" id="btnClearLogs">Xóa hiển thị</button>
+          </div>
+          <pre id="liveLogs" class="console"></pre>
+        </div>
+      </section>
+
+      <!-- TAB 2: PAIRING QR -->
+      <section class="tab-panel" id="tab-pairing">
+        <header class="page-header">
+          <div>
+            <h1>Ghép đôi Antigravity Control (Android 8+)</h1>
+            <p class="muted">Mở ứng dụng Antigravity Control trên Android → chạm <strong>Quét QR</strong> để kết nối tức thì với PC qua LAN hoặc Tailscale.</p>
+          </div>
+        </header>
+
+        <div class="two-col">
+          <div class="card center">
+            <h2>Mã QR Ghép đôi PC Bridge</h2>
+            <div class="qr-frame" id="pairQrBox"></div>
+            <p class="muted small">Bao gồm IP LAN, IP Tailscale (nếu có), Bridge Token, thư mục Drive &amp; Protocol v2.</p>
+            <div class="btn-row center">
+              <button class="btn secondary" id="btnCopyPairUri">Sao chép URI</button>
+              <button class="btn danger-outline" id="btnRotateToken">Đổi Token mới</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Thông tin kết nối thủ công</h2>
+            <div class="kv-list" id="networkKv"></div>
+
+            <div class="divider"></div>
+            <h2>Tải APK Android 8+ tương thích</h2>
+            <div class="apk-qr-row">
+              <div class="qr-frame small" id="apkQrBox"></div>
+              <div>
+                <p class="muted small">Quét bằng camera điện thoại Android 8.0+ để tải bản <strong>Antigravity Control APK</strong> mới nhất từ GitHub Releases.</p>
+                <button class="btn secondary small" id="btnOpenApkRelease">Mở trang tải APK</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DESKTOP BRIDGE & AGY -->
+      <section class="tab-panel" id="tab-bridge">
+        <header class="page-header">
+          <div>
+            <h1>Desktop Bridge &amp; agy CLI</h1>
+            <p class="muted">Cho phép Android chạy lệnh <code>agy</code> CLI, xem <code>git diff</code> và chạy lệnh build trực tiếp trên máy tính Windows này khi PC đang bật.</p>
+          </div>
+          <label class="switch-label">
+            <input type="checkbox" id="toggleBridgeSwitch" />
+            <span>Bật Desktop Bridge</span>
+          </label>
+        </header>
+
+        <div class="kpi-grid">
+          <div class="card kpi">
+            <div class="kpi-label">Trạng thái Bridge</div>
+            <div class="kpi-value" id="bridgeStatusBig">—</div>
+            <div class="kpi-sub" id="bridgePortInfo">—</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Antigravity CLI (agy)</div>
+            <div class="kpi-value" id="agyVersionVal">—</div>
+            <div class="kpi-sub">Sẵn sàng stream qua WebSocket</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Android đang kết nối</div>
+            <div class="kpi-value" id="bridgeClientsCount">0</div>
+            <div class="kpi-sub">Tự động hỗ trợ LAN &amp; Tailscale</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Kiểm thử chạy lệnh cục bộ trên PC</h2>
+          <div class="form-row">
+            <select id="cmdProjectSelect" class="input"></select>
+            <input id="cmdInput" class="input grow" value="git status" placeholder="Nhập lệnh kiểm thử (vd: agy --version, git status)..." />
+            <button class="btn primary" id="btnRunCmd">Chạy lệnh</button>
+          </div>
+          <pre id="cmdOutput" class="console tall">Chưa chạy lệnh nào.</pre>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS & GOOGLE DRIVE -->
+      <section class="tab-panel" id="tab-settings">
+        <header class="page-header">
+          <div>
+            <h1>Google Drive Sync &amp; Cài đặt Windows</h1>
+            <p class="muted">Tự động đồng bộ 2 chiều dự án lên Google Drive (bỏ qua thư mục rác/build) để Android làm việc kể cả khi PC tắt.</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <h2>1. Tài khoản Google Drive (Đồng bộ 2 chiều)</h2>
+          <div class="drive-banner" id="driveAccountBanner"></div>
+          <div class="form-grid">
+            <div>
+              <label>Google OAuth Client ID (Desktop app)</label>
+              <input id="inClientId" class="input" placeholder="xxxx.apps.googleusercontent.com" />
+            </div>
+            <div>
+              <label>Google OAuth Client Secret</label>
+              <input id="inClientSecret" type="password" class="input" placeholder="GOCSPX-..." />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn google-btn" id="btnSignInDrive">
+              <span class="g-dot">G</span> Đăng nhập Google Drive
+            </button>
+            <button class="btn secondary" id="btnOpenCloudConsole">Mở Google Cloud Console</button>
+            <button class="btn danger-outline hidden" id="btnSignOutDrive">Đăng xuất Drive</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>2. Thư mục dự án đang theo dõi &amp; Bộ lọc rác</h2>
+          <div id="watchRootsList" class="roots-list"></div>
+          <div class="btn-row">
+            <button class="btn secondary" id="btnAddWatchRoot">+ Thêm thư mục dự án…</button>
+          </div>
+
+          <div class="form-grid" style="margin-top:14px">
+            <div>
+              <label>Tên máy tính hiển thị trên Android</label>
+              <input id="inDeviceName" class="input" />
+            </div>
+            <div>
+              <label>Thư mục gốc trên Google Drive</label>
+              <input id="inDriveRoot" class="input" />
+            </div>
+            <div>
+              <label>Chu kỳ quét đồng bộ (giây)</label>
+              <input id="inSyncInterval" type="number" min="10" class="input" />
+            </div>
+            <div>
+              <label>Giới hạn dung lượng tệp (MB)</label>
+              <input id="inMaxSize" type="number" min="1" class="input" />
+            </div>
+          </div>
+
+          <label style="margin-top:10px;display:block">Mẫu bỏ qua bổ sung (mỗi dòng 1 pattern)</label>
+          <textarea id="inExtraIgnore" rows="2" class="input"></textarea>
+
+          <label style="margin-top:10px;display:block">Thư mục rác/build mặc định luôn bỏ qua:</label>
+          <div id="ignoredChips" class="chip-wrap"></div>
+        </div>
+
+        <div class="card">
+          <h2>3. Tùy chọn Windows &amp; Ghép đôi nâng cao</h2>
+          <div class="form-grid">
+            <div>
+              <label>Cổng Desktop Bridge</label>
+              <input id="inBridgePort" type="number" class="input" />
+            </div>
+            <div>
+              <label>Đường dẫn agy CLI</label>
+              <input id="inAgyPath" class="input" />
+            </div>
+          </div>
+          <label style="margin-top:10px;display:block">Gemini API Key (tùy chọn — nhúng vào QR cho Android dùng AI khi PC tắt)</label>
+          <input id="inGeminiKey" type="password" class="input" placeholder="AIza..." />
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="inAutoStart" />
+            <span>Tự khởi động chạy ngầm cùng Windows (khay hệ thống — System Tray)</span>
+          </label>
+
+          <div class="btn-row" style="margin-top:14px">
+            <button class="btn primary" id="btnSaveSettings">Lưu tất cả cài đặt</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: PARALLEL AUTO-UPDATE -->
+      <section class="tab-panel" id="tab-updates">
+        <header class="page-header">
+          <div>
+            <h1>Cập nhật song song (Windows + Android)</h1>
+            <p class="muted">Đồng bộ phiên bản &amp; giao thức giữa <strong>Antigravity Control Support (Windows)</strong> và <strong>Antigravity Control (Android APK)</strong> từ cùng một GitHub Release.</p>
+          </div>
+          <button class="btn primary" id="btnCheckUpdate">Kiểm tra cập nhật</button>
+        </header>
+
+        <div class="kpi-grid">
+          <div class="card kpi">
+            <div class="kpi-label">Windows Support hiện tại</div>
+            <div class="kpi-value" id="updWinCur">v1.3.0</div>
+            <div class="kpi-sub" id="updProto">Protocol v2</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Bản mới nhất trên GitHub</div>
+            <div class="kpi-value" id="updLatestTag">—</div>
+            <div class="kpi-sub" id="updStatusMsg">Chưa kiểm tra</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">APK Android tương ứng</div>
+            <div class="kpi-value" id="updApkStatus">—</div>
+            <div class="kpi-sub">Tự cập nhật đồng thời trên điện thoại</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Chi tiết bản phát hành</h2>
+          <pre id="updChangelog" class="console">Nhấn "Kiểm tra cập nhật" để xem ghi chú phát hành mới nhất từ doanlongarx/antigravity-control.</pre>
+
+          <div id="updProgressWrap" class="progress-wrap hidden">
+            <div class="progress-bar"><div id="updProgressFill" class="progress-fill"></div></div>
+            <div id="updProgressText" class="muted small">Đang tải…</div>
+          </div>
+
+          <div class="btn-row" style="margin-top:12px">
+            <button class="btn primary hidden" id="btnInstallUpdate">Tải &amp; Cài đặt bản cập nhật Windows (.exe)</button>
+            <button class="btn secondary" id="btnOpenGitHubReleases">Mở GitHub Releases</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

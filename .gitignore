@@ -4,8 +4,11 @@ build/
 .gradle/
 dist/
 out/
+windows-app/engine/
+windows-app/dist/
 *.apk
 *.aab
+*.exe
 *.ap_
 *.dex
 *.class

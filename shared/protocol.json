@@ -1,0 +1,23 @@
+{
+  "appVersion": "1.3.0",
+  "androidVersionCode": 4,
+  "protocolVersion": 2,
+  "githubRepo": "doanlongarx/antigravity-control",
+  "androidPackage": "com.antigravity.control",
+  "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
+  "driveRootFolderName": "AntigravityControl",
+  "defaultBridgePort": 4810,
+  "capabilities": [
+    "drive_2way_sync",
+    "ignore_build_junk",
+    "conflict_backup",
+    "qr_pairing",
+    "lan_tailscale_bridge",
+    "agy_cli_stream",
+    "shell_build_stream",
+    "git_unified_diff",
+    "localhost_preview_proxy",
+    "parallel_github_self_update",
+    "oidc_android_signin"
+  ]
+}

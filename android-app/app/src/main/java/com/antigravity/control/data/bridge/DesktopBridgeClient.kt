@@ -26,6 +26,8 @@ data class BridgeHealth(
     val viaTailscale: Boolean,
     val deviceName: String = "",
     val agyVersion: String? = null,
+    val windowsAppVersion: String? = null,
+    val protocolVersion: Int = 1,
     val projectCount: Int = 0
 )
 
@@ -68,6 +70,8 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                         viaTailscale = isTs,
                         deviceName = obj["deviceName"]?.jsonPrimitive?.content ?: pc.name,
                         agyVersion = obj["agyVersion"]?.jsonPrimitive?.content,
+                        windowsAppVersion = obj["appVersion"]?.jsonPrimitive?.content,
+                        protocolVersion = obj["protocolVersion"]?.jsonPrimitive?.intOrNull ?: 1,
                         projectCount = obj["projectCount"]?.jsonPrimitive?.intOrNull ?: 0
                     )
                 }

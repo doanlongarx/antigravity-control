@@ -31,35 +31,29 @@
 
 ---
 
-## 1. Phía PC — Windows Sync Agent & Desktop Bridge (`pc-agent/`)
+## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
+
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.3.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
-- **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`).
+- **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
 - **Đồng bộ 2 chiều Google Drive** sử dụng mã băm MD5 và sao lưu xung đột (`.antigravity-conflict-backup/`) để không bao giờ mất dữ liệu khi sửa ngoại tuyến ở cả 2 phía.
 - **Lọc sạch thư mục rác / build**: bỏ qua `build/`, `.gradle/`, `node_modules/`, `.git/`, `.dart_tool/`, `dist/`, `.next/`, `__pycache__/`, `.venv/`, `target/`, `*.apk`, `*.jar`, `*.class`, `*.exe`, `*.dll`, các quy tắc trong `.gitignore` / `.antigravityignore` và tệp quá 10 MB.
-- **Desktop Bridge tùy chọn (LAN & Tailscale)**: chạy lệnh `agy` CLI trực tiếp, xem `git diff`, chạy lệnh build (`gradlew`, `npm`, `flutter`), và tạo **mã QR ghép đôi nhanh** tại `http://localhost:4810/setup`.
+- **Desktop Bridge tùy chọn (LAN & Tailscale)**: chạy lệnh `agy` CLI trực tiếp, xem `git diff`, chạy lệnh build (`gradlew`, `npm`, `flutter`), và tạo **mã QR ghép đôi nhanh** ngay trong ứng dụng Windows (và tại `http://localhost:4810/setup`).
+- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v2) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
-### Cách chạy trên Windows
+### Cài đặt trên Windows (Khuyên dùng)
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.3.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+2. Mở **Antigravity Control Support** → tab **Google Drive & Cài đặt** → nhập Desktop OAuth Client ID & Secret → nhấn **Đăng nhập Google Drive** và bật **Tự khởi động chạy ngầm cùng Windows**.
+3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
+
+### Hoặc chạy chế độ dòng lệnh thuần (`pc-agent/`)
 ```powershell
 cd "d:\Antigravity all APP\Antigravity Remote\pc-agent"
 npm install
 npm start
 ```
-Sau đó mở trình duyệt tới **`http://localhost:4810/setup`** để:
-1. Nhập **Google OAuth Client ID** (tạo miễn phí trên Google Cloud Console > APIs & Services > Credentials > OAuth Client ID kiểu *Desktop App*, bật *Google Drive API*).
-2. (Tùy chọn) Nhập **Gemini API Key** để nhúng vào mã QR ghép đôi cho Android.
-3. Nhấn **Đăng nhập Google Drive** và **Đồng bộ ngay**.
-4. Quét **Mã QR** hiển thị trên màn hình bằng app Android 8+!
-
-### Cài đặt chạy ngầm tự khởi động cùng Windows
-```powershell
-cd "d:\Antigravity all APP\Antigravity Remote\pc-agent"
-.\scripts\install-startup.ps1
-```
-Để gỡ bỏ chạy ngầm:
-```powershell
-.\scripts\uninstall-startup.ps1
-```
+Cài chạy ngầm bằng Task Scheduler (nếu dùng bản CLI): `.\scripts\install-startup.ps1` / gỡ bỏ: `.\scripts\uninstall-startup.ps1`.
 
 ---
 

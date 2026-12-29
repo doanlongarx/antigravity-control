@@ -168,11 +168,17 @@ fun DevicesBottomSheet(
                 ) {
                     onlinePcs.forEachIndexed { idx, pc ->
                         val transport = if (pc.isTailscaleActive) "Tailscale" else "LAN Trực tiếp"
+                        val verNote = pc.windowsAppVersion?.let { " · Win v$it" } ?: ""
+                        val needsWinUpdate = pc.protocolVersion < com.antigravity.control.BuildConfig.PROTOCOL_VERSION
                         DeviceRow(
                             icon = Icons.Outlined.Computer,
                             title = pc.name,
-                            subtitle = "• Đã kết nối · $transport${pc.agyVersion?.let { " · agy $it" } ?: ""}",
-                            statusColor = AgyColors.ConnectedGreen,
+                            subtitle = if (needsWinUpdate) {
+                                "• $transport · Cần cập nhật Antigravity Control Support trên Windows"
+                            } else {
+                                "• Đã kết nối · $transport$verNote${pc.agyVersion?.let { " · agy $it" } ?: ""}"
+                            },
+                            statusColor = if (needsWinUpdate) AgyColors.NeedsYouOrange else AgyColors.ConnectedGreen,
                             selected = selectedDeviceId == pc.id,
                             onClick = { onSelectDevice(pc.id); onDismiss() }
                         )

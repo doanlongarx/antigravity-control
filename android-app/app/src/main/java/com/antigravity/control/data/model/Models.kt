@@ -55,7 +55,9 @@ data class PairedComputer(
     val lastSeenIso: String? = null,
     val isOnline: Boolean = false,
     val isTailscaleActive: Boolean = false,
-    val agyVersion: String? = null
+    val agyVersion: String? = null,
+    val windowsAppVersion: String? = null,
+    val protocolVersion: Int = 1
 ) {
     fun activeBaseUrl(): String {
         val host = if (isTailscaleActive && !tailscaleHost.isNullOrBlank()) tailscaleHost else lanHost

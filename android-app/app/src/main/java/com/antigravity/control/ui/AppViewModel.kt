@@ -277,7 +277,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pc.copy(
                     isOnline = health.online,
                     isTailscaleActive = health.viaTailscale,
-                    agyVersion = health.agyVersion ?: pc.agyVersion
+                    agyVersion = health.agyVersion ?: pc.agyVersion,
+                    windowsAppVersion = health.windowsAppVersion ?: pc.windowsAppVersion,
+                    protocolVersion = if (health.online) health.protocolVersion else pc.protocolVersion
                 )
             }
             app.prefs.update { it.copy(pairedComputers = updated) }

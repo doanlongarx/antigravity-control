@@ -277,6 +277,9 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
+          appVersion: '1.3.0',
+          protocolVersion: 2,
+          githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
           platform: process.platform,
@@ -286,6 +289,7 @@ export class DesktopBridgeServer {
           driveAccount: this.driveAuth.getAccountInfo(),
           sync: this.syncEngine.lastSummary,
           projectCount: projects.length,
+          connectedClients: this.clients.size,
           network: detectNetworkAddresses(),
           timestamp: new Date().toISOString(),
         });
