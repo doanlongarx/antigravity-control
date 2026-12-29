@@ -25,6 +25,8 @@ let driveClient = null;
 let watcher = null;
 let quotaStore = null;
 let quotaRunner = null;
+let modelCatalog = null;
+let modelRefreshTimer = null;
 let syncEngine = null;
 let agyRunner = null;
 let bridgeServer = null;
@@ -78,6 +80,7 @@ async function initEngine() {
     netMod,
     quotaStoreMod,
     quotaDomMod,
+    modelCatalogMod,
   ] = await Promise.all([
     importEngineModule('config.js'),
     importEngineModule('drive/driveAuth.js'),
@@ -92,6 +95,7 @@ async function initEngine() {
     importEngineModule('utils/network.js'),
     importEngineModule('quota/quotaStore.js'),
     importEngineModule('quota/quotaDomScript.js'),
+    importEngineModule('models/modelCatalog.js'),
   ]);
 
   engineModules = {
@@ -108,6 +112,7 @@ async function initEngine() {
     netMod,
     quotaStoreMod,
     quotaDomMod,
+    modelCatalogMod,
   };
 
   config = configMod.loadConfig();
@@ -115,7 +120,8 @@ async function initEngine() {
   driveClient = new driveClientMod.DriveClient(driveAuth);
   watcher = new watcherMod.WorkspaceFileWatcher(config);
   quotaStore = new quotaStoreMod.QuotaStore();
-  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore });
+  modelCatalog = new modelCatalogMod.ModelCatalogService();
+  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog });
   agyRunner = new agyRunnerMod.AgyRunner(config);
 
   quotaRunner = new StandaloneQuotaRunner({
@@ -156,6 +162,17 @@ async function initEngine() {
   watcher.start();
   quotaRunner.startPeriodicRefresh();
   quotaRunner.startLegacyCompatListeners();
+  // Auto-update live AI models catalog from agy CLI + antigravity.google on startup & every 6h
+  modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => {
+    syncEngine?.publishModelCatalog?.();
+    notifyRendererState();
+  });
+  modelRefreshTimer = setInterval(() => {
+    modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => {
+      syncEngine?.publishModelCatalog?.();
+      notifyRendererState();
+    });
+  }, 6 * 3600_000);
   pushLog('INFO', 'Agent', `Đang theo dõi: ${(config.watchRoots || []).join(', ')}`);
 
   cachedAgyVersion = await agyRunner.getVersion().catch(() => null);
@@ -182,6 +199,7 @@ async function startBridgeServer() {
       agyRunner,
       driveAuth,
       quotaStore,
+      modelCatalog,
       onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
     });
     await bridgeServer.start();
@@ -216,7 +234,7 @@ async function restartWatcherAndSync() {
   syncEngine?.stop();
 
   watcher = new engineModules.watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore });
+  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog });
 
   watcher.on('projectDiscovered', ({ name }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name}`);
@@ -301,6 +319,7 @@ async function collectFullState() {
       network: net,
     },
     quota: quotaStore ? quotaStore.getSnapshot() : { accounts: [], allAccounts: [] },
+    modelsCatalog: modelCatalog ? modelCatalog.getCatalog() : { models: [], source: 'builtin' },
     pairing: { uri: pairUri, qrSvg, apkUrl, apkQrSvg },
     defaultIgnoredDirs: Array.from(engineModules.ignoreMod.DEFAULT_IGNORED_DIRS),
     projects,
@@ -679,6 +698,14 @@ function registerIpcHandlers() {
     return collectFullState();
   });
 
+  ipcMain.handle('models:refresh', async () => {
+    await modelCatalog.refresh(config.bridge?.agyPath || 'agy');
+    await syncEngine?.publishModelCatalog?.();
+    pushLog('INFO', 'Models', `Đã cập nhật ${modelCatalog.getCatalog().models.length} mô hình AI mới nhất.`);
+    notifyRendererState();
+    return collectFullState();
+  });
+
   ipcMain.handle('shell:openPath', async (_ev, targetPath) => {
     if (targetPath && fs.existsSync(targetPath)) await shell.openPath(targetPath);
   });
@@ -732,6 +759,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  if (modelRefreshTimer) clearInterval(modelRefreshTimer);
   quotaRunner?.stop();
   syncEngine?.stop();
   watcher?.stop();

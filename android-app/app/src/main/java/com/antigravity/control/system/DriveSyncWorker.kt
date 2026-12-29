@@ -18,15 +18,22 @@ class DriveSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? AntigravityApp ?: return Result.success()
-        if (!app.prefs.settings.value.isDriveSignedIn()) return Result.success()
+        val s = app.prefs.settings.value
 
         return runCatching {
-            app.driveSyncManager.syncAll()
-            val s = app.prefs.settings.value
+            // Always auto-refresh live Google Antigravity + Gemini model catalog in the background
+            runCatching {
+                val onlinePc = s.pairedComputers.firstOrNull { it.isOnline }
+                app.modelCatalogManager.refreshAll(onlinePc)
+            }
+
+            if (s.isDriveSignedIn()) {
+                app.driveSyncManager.syncAll()
+            }
             val pcSynced = if (s.lastQuotaPcHost.isNotBlank()) {
                 app.quotaRepository.fetchFromHost(s.lastQuotaPcHost, s.lastQuotaPcPort).isSuccess
             } else false
-            if (!pcSynced) {
+            if (!pcSynced && s.isDriveSignedIn()) {
                 app.quotaRepository.fetchFromGoogleDrive()
             }
             QuotaWidgetProvider.updateAllWidgets(applicationContext)

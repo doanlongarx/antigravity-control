@@ -167,6 +167,36 @@ function renderState(s) {
 
   renderUpdater(s.updater);
   renderQuota(s.quota);
+  renderModelsCatalog(s.modelsCatalog);
+}
+
+function renderModelsCatalog(cat) {
+  if (!cat) return;
+  const models = cat.models || [];
+  const updated = cat.updatedAtIso ? new Date(cat.updatedAtIso).toLocaleTimeString('vi-VN') : '—';
+  $('modelsCatalogMeta').textContent = `${models.length} mô hình · Nguồn: ${cat.source || 'builtin'} · Cập nhật lúc ${updated}`;
+
+  const el = $('modelsCatalogList');
+  el.innerHTML = '';
+  const labels = cat.effortLabels || { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' };
+  for (const m of models) {
+    const row = document.createElement('div');
+    row.className = 'proj-row';
+    const effortsHtml = (m.supportedEfforts || [])
+      .map((e) => `<span class="tag${e === m.defaultEffort ? ' green' : ''}">${escapeHtml(labels[e] || e)}</span>`)
+      .join('');
+    row.innerHTML = `
+      <div class="proj-main">
+        <div class="proj-name">
+          ${escapeHtml(m.displayName)}
+          ${m.isNew ? '<span class="tag green" style="margin-left:6px">New</span>' : ''}
+        </div>
+        <div class="proj-meta">${effortsHtml}</div>
+      </div>
+      <span class="pill">${escapeHtml(m.id)}</span>
+    `;
+    el.appendChild(row);
+  }
 }
 
 function quotaColor(pct) {
@@ -322,6 +352,13 @@ $('toggleBridgeSwitch').onchange = async (e) => {
   const next = await window.antigravityWin.toggleBridge(e.target.checked);
   renderState(next);
   showToast(e.target.checked ? 'Đã bật Desktop Bridge' : 'Đã tắt Desktop Bridge');
+};
+
+$('btnRefreshModels').onclick = async () => {
+  showToast('Đang tải danh sách mô hình AI mới nhất từ agy CLI & Google…');
+  const next = await window.antigravityWin.refreshModelsCatalog();
+  renderState(next);
+  showToast(`Đã cập nhật ${next.modelsCatalog?.models?.length || 0} mô hình AI mới nhất!`);
 };
 
 $('btnRunCmd').onclick = async () => {

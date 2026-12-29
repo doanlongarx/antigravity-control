@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.ai.ApprovalDecision
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ConversationThread
+import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
@@ -80,6 +81,9 @@ import com.antigravity.control.ui.theme.AgyColors
 fun ThreadScreen(
     thread: ConversationThread,
     projects: List<ProjectInfo>,
+    modelCatalog: ModelCatalogSnapshot,
+    isRefreshingModels: Boolean,
+    onRefreshModels: () -> Unit,
     mentionableFiles: List<String>,
     composerText: String,
     onComposerTextChange: (String) -> Unit,
@@ -236,10 +240,14 @@ fun ThreadScreen(
             projects = projects,
             selectedProject = thread.projectName,
             onSelectProject = { onUpdateThreadScope(it, thread.model, thread.effort, preset) },
+            modelCatalog = modelCatalog,
             selectedModel = thread.model,
-            onSelectModel = { onUpdateThreadScope(thread.projectName, it, thread.effort, preset) },
             selectedEffort = thread.effort,
-            onSelectEffort = { onUpdateThreadScope(thread.projectName, thread.model, it, preset) },
+            isRefreshingModels = isRefreshingModels,
+            onRefreshModels = onRefreshModels,
+            onSelectModelAndEffort = { model, eff ->
+                onUpdateThreadScope(thread.projectName, model, eff, preset)
+            },
             permissionPreset = preset,
             onTogglePermission = {
                 val next = if (preset == PermissionPreset.TURBO) PermissionPreset.REQUEST_REVIEW else PermissionPreset.TURBO

@@ -15,6 +15,7 @@ import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.DiscoveredQuotaHost
 import com.antigravity.control.data.model.GroupByMode
+import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
@@ -60,7 +61,8 @@ data class UiState(
     val prefilledPrompt: String = "",
     val isRefreshingQuota: Boolean = false,
     val isScanningLaptops: Boolean = false,
-    val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList()
+    val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList(),
+    val isRefreshingModels: Boolean = false
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -69,6 +71,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<AppSettings> = app.prefs.settings
     val threads: StateFlow<List<ConversationThread>> = app.conversationStore.threads
     val quotaAccounts: StateFlow<List<QuotaAccount>> = app.quotaRepository.accounts
+    val modelCatalog: StateFlow<ModelCatalogSnapshot> = app.modelCatalogManager.catalog
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -91,6 +94,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             checkForUpdates(silent = true)
         }
         refreshQuotaAll(silent = true)
+        refreshModelCatalog(silent = true)
     }
 
     private fun observeNotificationDirectReplies() {
@@ -152,7 +156,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val oldKey = settings.value.geminiApiKey
         app.prefs.update(transform)
+        if (settings.value.geminiApiKey != oldKey && settings.value.geminiApiKey.isNotBlank()) {
+            refreshModelCatalog(silent = true)
+        }
+    }
+
+    fun refreshModelCatalog(silent: Boolean = false) {
+        if (_ui.value.isRefreshingModels) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isRefreshingModels = true) }
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            runCatching { app.modelCatalogManager.refreshAll(onlinePc) }
+                .onSuccess { snap ->
+                    _ui.update { it.copy(isRefreshingModels = false) }
+                    if (!silent) {
+                        val apiExtra = if (snap.liveGeminiApiModels.isNotEmpty()) {
+                            " + ${snap.liveGeminiApiModels.size} Gemini API"
+                        } else ""
+                        showMessage("Đã cập nhật ${snap.models.size} mô hình$apiExtra (${snap.source})")
+                    }
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(isRefreshingModels = false) }
+                    if (!silent) showMessage("Không cập nhật được danh sách mô hình: ${err.message}")
+                }
+        }
+    }
+
+    fun resolveCloudApiModelPreview(modelId: String): String =
+        app.modelCatalogManager.resolveCloudApiModelId(modelId)
+
+    fun resolveCliModelPreview(modelId: String, effort: String): String =
+        app.modelCatalogManager.resolveCliModelId(modelId, effort)
+
+    fun updateThreadScope(
+        threadId: String,
+        projectName: String?,
+        model: String,
+        effort: String,
+        preset: PermissionPreset
+    ) {
+        app.conversationStore.updateById(threadId) { cur ->
+            cur.copy(
+                projectName = projectName,
+                model = model,
+                effort = effort,
+                permissionPreset = preset.name
+            )
+        }
+        setSelectedProject(projectName)
+        app.prefs.update {
+            it.copy(defaultModel = model, defaultEffort = effort, defaultPermission = preset.name)
+        }
     }
 
     fun signInWithGoogle(context: Context, onSignedIn: () -> Unit = {}) {
@@ -244,6 +301,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     refreshLocalProjects()
                     refreshPcHealth()
+                    refreshModelCatalog(silent = true)
                     val msg = "Đồng bộ Drive xong: ${summary.projectsSynced} dự án (↓${summary.downloaded} ↑${summary.uploaded})"
                     _ui.update { it.copy(isSyncingDrive = false, syncStatusBanner = msg) }
                     showMessage(msg)
@@ -291,6 +349,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             app.prefs.update { it.copy(pairedComputers = updated) }
+            if (updated.any { it.isOnline }) {
+                refreshModelCatalog(silent = true)
+            }
         }
     }
 
@@ -591,10 +652,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val payload = if (prompt.startsWith("/build ")) {
             app.desktopBridgeClient.buildShellExecPayload(thread.projectName, prompt.removePrefix("/build ").trim())
         } else {
+            val resolvedCliModel = app.modelCatalogManager.resolveCliModelId(thread.model, thread.effort)
             app.desktopBridgeClient.buildAgyRunPayload(
                 project = thread.projectName,
                 prompt = prompt,
-                model = null,
+                model = resolvedCliModel,
                 effort = thread.effort,
                 mode = preset.cliMode
             )

@@ -50,16 +50,19 @@ class PreferencesStore(context: Context) {
         val raw = prefs.getString(KEY_SETTINGS, null) ?: return AppSettings()
         val parsed = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
 
-        // Seamless migration from v1.0.0 / v1.1.0 -> v1.2.0: populate embedded Android OIDC Client ID
+        // Seamless migration across upgrades: Android OIDC Client ID + latest Antigravity default model
         val needsClientMigration = parsed.googleClientId.isBlank()
         val needsModeMigration = parsed.googleClientId.isBlank() ||
             (parsed.googleClientId == OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID && parsed.oauthRedirectMode == "LOOPBACK") ||
             parsed.oauthRedirectMode == "CUSTOM_SCHEME"
+        val needsModelMigration = parsed.defaultModel == "gemini-2.5-flash"
 
-        return if (needsClientMigration || needsModeMigration) {
+        return if (needsClientMigration || needsModeMigration || needsModelMigration) {
             val migrated = parsed.copy(
                 googleClientId = parsed.googleClientId.ifBlank { OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID },
-                oauthRedirectMode = if (needsModeMigration) "ANDROID_OIDC" else parsed.oauthRedirectMode
+                oauthRedirectMode = if (needsModeMigration) "ANDROID_OIDC" else parsed.oauthRedirectMode,
+                defaultModel = if (needsModelMigration) "gemini-4-neon" else parsed.defaultModel,
+                defaultEffort = if (needsModelMigration) "xhigh" else parsed.defaultEffort
             )
             prefs.edit().putString(KEY_SETTINGS, json.encodeToString(migrated)).apply()
             migrated

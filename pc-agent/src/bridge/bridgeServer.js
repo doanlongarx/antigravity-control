@@ -62,13 +62,14 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, onQuotaRefreshRequested = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, onQuotaRefreshRequested = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
     this.agyRunner = agyRunner;
     this.driveAuth = driveAuth;
     this.quotaStore = quotaStore;
+    this.modelCatalog = modelCatalog;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
     this.server = null;
     this.wss = null;
@@ -269,8 +270,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.4.0',
-        protocolVersion: 3,
+        appVersion: '1.5.0',
+        protocolVersion: 4,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -288,8 +289,30 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.4.0',
+        appVersion: '1.5.0',
       });
+      return;
+    }
+
+    if (pathname === '/api/models/catalog' && req.method === 'GET') {
+      if (this.modelCatalog) {
+        sendJson(res, 200, this.modelCatalog.getCatalog());
+      } else {
+        sendJson(res, 200, { models: [], source: 'unavailable' });
+      }
+      return;
+    }
+
+    if (pathname === '/api/models/refresh' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      const catalog = this.modelCatalog
+        ? await this.modelCatalog.refresh(this.config.bridge?.agyPath || 'agy')
+        : { models: [] };
+      await this.syncEngine?.publishModelCatalog?.();
+      sendJson(res, 200, catalog);
       return;
     }
 
@@ -341,8 +364,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.4.0',
-          protocolVersion: 3,
+          appVersion: '1.5.0',
+          protocolVersion: 4,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,

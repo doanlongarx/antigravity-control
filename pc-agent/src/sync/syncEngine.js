@@ -12,12 +12,13 @@ const log = createLogger('SyncEngine');
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 export class DriveSyncEngine extends EventEmitter {
-  constructor({ config, driveClient, watcher, quotaStore = null }) {
+  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null }) {
     super();
     this.config = config;
     this.drive = driveClient;
     this.watcher = watcher;
     this.quotaStore = quotaStore;
+    this.modelCatalog = modelCatalog;
     this.stateStore = new SyncStateStore();
     this.rootIds = null;
     this.isSyncing = false;
@@ -43,9 +44,20 @@ export class DriveSyncEngine extends EventEmitter {
     const devicesRootId = await this.drive.ensureFolder(rootId, 'devices');
     const conversationsRootId = await this.drive.ensureFolder(rootId, 'conversations');
     const quotaRootId = await this.drive.ensureFolder(rootId, 'quota');
+    const modelsRootId = await this.drive.ensureFolder(rootId, 'models');
 
-    this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId, quotaRootId };
+    this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId, quotaRootId, modelsRootId };
     return this.rootIds;
+  }
+
+  async publishModelCatalog() {
+    if (!this.modelCatalog || !this.drive.auth.isSignedIn()) return;
+    try {
+      const { modelsRootId } = await this.ensureDriveRoots();
+      await this.drive.upsertJsonFile(modelsRootId, 'catalog.json', this.modelCatalog.getCatalog());
+    } catch (err) {
+      log.warn('Không thể đẩy danh mục mô hình lên Google Drive:', err.message);
+    }
   }
 
   async publishQuotaSnapshot() {
@@ -65,8 +77,8 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.4.0',
-        protocolVersion: 3,
+        appVersion: '1.5.0',
+        protocolVersion: 4,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -135,6 +147,7 @@ export class DriveSyncEngine extends EventEmitter {
 
       await this.publishDeviceHeartbeat();
       await this.publishQuotaSnapshot();
+      await this.publishModelCatalog();
 
       this.lastSummary = {
         status: 'synced',

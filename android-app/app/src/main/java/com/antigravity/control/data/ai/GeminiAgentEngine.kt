@@ -3,6 +3,7 @@ package com.antigravity.control.data.ai
 import com.antigravity.control.data.drive.DriveSyncManager
 import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
+import com.antigravity.control.data.models.ModelCatalogManager
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PermissionPreset
@@ -49,6 +50,7 @@ class GeminiAgentEngine(
     private val prefs: PreferencesStore,
     private val storage: WorkspaceStorage,
     private val driveSync: DriveSyncManager,
+    private val modelCatalog: ModelCatalogManager,
     private val http: OkHttpClient
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -114,9 +116,19 @@ class GeminiAgentEngine(
 
         val maxRounds = 8
         var finalAssistantText = ""
+        var resolvedApiModel = modelCatalog.resolveCloudApiModelId(model)
 
         for (round in 1..maxRounds) {
-            val responseJson = callGeminiApi(apiKey, model, effort, systemText, contents, !projectName.isNullOrBlank())
+            val responseJson = try {
+                callGeminiApi(apiKey, resolvedApiModel, effort, systemText, contents, !projectName.isNullOrBlank())
+            } catch (err: Exception) {
+                if (err.message?.contains("(404)") == true) {
+                    // Model retired/renamed by Google -> live-refresh public API catalog and retry seamlessly!
+                    modelCatalog.refreshGeminiDeveloperModels()
+                    resolvedApiModel = modelCatalog.resolveCloudApiModelId(model)
+                    callGeminiApi(apiKey, resolvedApiModel, effort, systemText, contents, !projectName.isNullOrBlank())
+                } else throw err
+            }
             val candidate = responseJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                 ?: error("Gemini không trả về phản hồi hợp lệ.")
             val contentObj = candidate["content"]?.jsonObject ?: error("Thiếu nội dung phản hồi.")
@@ -402,7 +414,7 @@ class GeminiAgentEngine(
                     "xhigh" -> 16384
                     else -> null
                 }
-                if (budget != null && model.contains("2.5")) {
+                if (budget != null && (model.contains("2.5") || model.contains("3.") || model.contains("4."))) {
                     put("thinkingConfig", buildJsonObject {
                         put("thinkingBudget", budget)
                     })

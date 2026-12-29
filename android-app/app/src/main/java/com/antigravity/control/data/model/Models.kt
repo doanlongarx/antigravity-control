@@ -146,8 +146,8 @@ data class ConversationThread(
     val projectName: String? = null,
     val deviceId: String = "cloud-drive", // "cloud-drive" or paired PC id
     val deviceLabel: String = "Cloud · Google Drive",
-    val model: String = "gemini-2.5-flash",
-    val effort: String = "high",
+    val model: String = "gemini-4-neon",
+    val effort: String = "xhigh",
     val permissionPreset: String = "REQUEST_REVIEW",
     val status: String = "IDLE", // NEEDS_YOU, RUNNING, UNREAD, IDLE
     val pinned: Boolean = false,
@@ -193,8 +193,8 @@ data class AppSettings(
     val driveTokenExpiryMs: Long = 0L,
     val hasCompletedWelcome: Boolean = false,
     val geminiApiKey: String = "",
-    val defaultModel: String = "gemini-2.5-flash",
-    val defaultEffort: String = "high",
+    val defaultModel: String = "gemini-4-neon",
+    val defaultEffort: String = "xhigh",
     val defaultPermission: String = "REQUEST_REVIEW",
     val requireBiometricForPc: Boolean = true,
     val redactLockScreenNotifications: Boolean = true,
@@ -277,4 +277,26 @@ data class DiscoveredQuotaHost(
     val port: Int,
     val deviceName: String,
     val accountCount: Int
+)
+
+@Serializable
+data class AiModelOption(
+    val id: String,
+    val displayName: String,
+    val provider: String = "gemini", // gemini, orchestrator, claude, gpt
+    val isNew: Boolean = false,
+    val defaultEffort: String = "high",
+    val supportedEfforts: List<String> = listOf("low", "medium", "high"),
+    val variantIds: Map<String, String> = emptyMap(),
+    val cloudApiTier: String = "pro", // pro, flash, flash_lite
+    val directApiModelId: String? = null
+)
+
+@Serializable
+data class ModelCatalogSnapshot(
+    val source: String = "builtin",
+    val updatedAtIso: String = "",
+    val latestReleaseModel: String = "gemini-helium",
+    val models: List<AiModelOption> = emptyList(),
+    val liveGeminiApiModels: List<String> = emptyList()
 )

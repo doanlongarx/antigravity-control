@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.AppThemeMode
 import com.antigravity.control.data.model.LogoStyle
+import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
 import com.antigravity.control.ui.components.GoogleSignInPillButton
@@ -58,6 +59,9 @@ import com.antigravity.control.ui.theme.AgyColors
 fun SettingsScreen(
     settings: AppSettings,
     updateState: UpdateState,
+    modelCatalog: ModelCatalogSnapshot = ModelCatalogSnapshot(),
+    isRefreshingModels: Boolean = false,
+    onRefreshModels: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSignInDrive: () -> Unit,
     onOpenGoogleAccountScreen: () -> Unit,
@@ -202,12 +206,14 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 2: Cloud AI Agent (Works when PC is OFF)
-            SettingsCard(title = "2. AI Agent Cloud (Hoạt động khi PC tắt)") {
+            // Section 2: Cloud AI Agent & Auto-Updating Model Catalog (Works when PC is OFF)
+            SettingsCard(title = "2. AI Agent & Tự động cập nhật Mô hình") {
                 Text(
-                    text = "Nhập Gemini API Key (Google AI Studio) để AI đọc, tìm kiếm, chỉnh sửa dự án Google Drive trực tiếp trên Android 8+.",
+                    text = "Danh mục hiện có ${modelCatalog.models.size} mô hình Antigravity (${modelCatalog.source})" +
+                        (if (modelCatalog.liveGeminiApiModels.isNotEmpty()) " + ${modelCatalog.liveGeminiApiModels.size} Gemini API trực tiếp" else "") +
+                        ". Tự động cập nhật mỗi khi Google ra mắt hoặc đổi tên mô hình mới.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant
+                    color = AgyColors.ConnectedGreen
                 )
                 OutlinedTextField(
                     value = geminiKey,
@@ -217,11 +223,23 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Button(
-                    onClick = { onUpdateSettings { it.copy(geminiApiKey = geminiKey.trim()) } },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Lưu API Key")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onUpdateSettings { it.copy(geminiApiKey = geminiKey.trim()) } },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Lưu API Key")
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshModels,
+                        enabled = !isRefreshingModels,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isRefreshingModels) "Đang tải…" else "Cập nhật mô hình")
+                    }
                 }
             }
 

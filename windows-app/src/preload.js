@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('antigravityWin', {
   quotaRemoveAccount: (id) => ipcRenderer.invoke('quota:removeAccount', id),
   quotaToggleHideAccount: (id, hidden) => ipcRenderer.invoke('quota:toggleHide', { id, hidden }),
   quotaUpdatePrefs: (patch) => ipcRenderer.invoke('quota:updatePrefs', patch),
+  refreshModelsCatalog: () => ipcRenderer.invoke('models:refresh'),
   openMainWindow: (tab) => ipcRenderer.invoke('app:openMainWindow', tab),
   onStateChanged: (cb) => {
     const handler = (_ev, data) => cb(data);

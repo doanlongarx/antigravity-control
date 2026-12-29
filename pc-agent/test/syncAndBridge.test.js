@@ -12,6 +12,7 @@ import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner } from '../src/bridge/agyRunner.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
+import { parseAgyModelsOutput, parseOfficialModelsMarkdown } from '../src/models/modelCatalog.js';
 import { hashBuffer } from '../src/utils/hash.js';
 
 function createTempDir(prefix) {
@@ -292,4 +293,36 @@ test('QuotaStore manages multi-account Gemini quotas and legacy PascalCase paylo
   assert.equal(legacy.accounts[0].Gemini5h.PercentLeft, 72);
 
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ModelCatalog parses live agy models output and future Google models from docs', () => {
+  const sampleCli = [
+    'gemini-4-neon-xhigh\tGemini Neon (XHigh)',
+    'gemini-4-neon-high\tGemini Neon (High)',
+    'gemini-4-neon-medium\tGemini Neon (Medium)',
+    'gemini-4-neon-low\tGemini Neon (Low)',
+    'gemini-5-krypton-xhigh\tGemini Krypton (XHigh)',
+    'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+    'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+  ].join('\n');
+
+  const parsed = parseAgyModelsOutput(sampleCli, 'gemini-5-krypton');
+  const neon = parsed.find((m) => m.id === 'gemini-4-neon');
+  assert.ok(neon);
+  assert.deepEqual(neon.supportedEfforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(neon.variantIds.xhigh, 'gemini-4-neon-xhigh');
+
+  const future = parsed.find((m) => m.id === 'gemini-5-krypton');
+  assert.ok(future);
+  assert.equal(future.displayName, 'Gemini Krypton');
+  assert.equal(future.isNew, true);
+
+  const sampleMd = `
+| Model | Free & Google AI Plus | Google AI Pro | Google AI Ultra | Enterprise |
+| --- | --- | --- | --- | --- |
+| ![](x)[Gemini Future](/blog/x) | ❌ | ✅ | ✅ | ✅ |
+`;
+  const docParsed = parseOfficialModelsMarkdown(sampleMd, 'gemini-future');
+  assert.equal(docParsed.length, 1);
+  assert.equal(docParsed[0].displayName, 'Gemini Future');
 });

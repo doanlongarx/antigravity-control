@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.4.0",
-  "androidVersionCode": 5,
-  "protocolVersion": 3,
+  "appVersion": "1.5.0",
+  "androidVersionCode": 6,
+  "protocolVersion": 4,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -9,6 +9,12 @@
   "defaultBridgePort": 4810,
   "legacyQuotaExtensionPort": 47821,
   "legacyQuotaLanPort": 47822,
+  "modelCatalogSources": [
+    "agy_cli",
+    "https://antigravity.google/docs/models.md",
+    "https://antigravity.google/api/releases.json",
+    "https://generativelanguage.googleapis.com/v1beta/models"
+  ],
   "capabilities": [
     "drive_2way_sync",
     "ignore_build_junk",
@@ -25,6 +31,7 @@
     "quota_agy_cli_live",
     "quota_drive_sync",
     "quota_tray_ring_popup",
-    "quota_android_widget_pinned"
+    "quota_android_widget_pinned",
+    "dynamic_model_catalog_auto_update"
   ]
 }

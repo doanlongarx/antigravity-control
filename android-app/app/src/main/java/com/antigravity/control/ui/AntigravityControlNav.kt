@@ -78,6 +78,7 @@ fun AntigravityControlRoot(
     val threads by viewModel.threads.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val quotaAccounts by viewModel.quotaAccounts.collectAsState()
+    val modelCatalog by viewModel.modelCatalog.collectAsState()
 
     val themeMode = runCatching { AppThemeMode.valueOf(settings.themeMode) }.getOrDefault(AppThemeMode.DARK)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -208,10 +209,15 @@ fun AntigravityControlRoot(
                                 threads = threads,
                                 composerText = if (route is ActiveRoute.Home) composerText else "",
                                 onComposerTextChange = { composerText = it },
+                                modelCatalog = modelCatalog,
                                 selectedModel = selectedModel,
-                                onSelectModel = { selectedModel = it },
                                 selectedEffort = selectedEffort,
-                                onSelectEffort = { selectedEffort = it },
+                                onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
+                                onSelectModelAndEffort = { model, eff ->
+                                    selectedModel = model
+                                    selectedEffort = eff
+                                    viewModel.updateSettings { it.copy(defaultModel = model, defaultEffort = eff) }
+                                },
                                 permissionPreset = permissionPreset,
                                 onTogglePermission = {
                                     permissionPreset = if (permissionPreset == PermissionPreset.TURBO) {
@@ -304,10 +310,15 @@ fun AntigravityControlRoot(
                             threads = threads,
                             composerText = composerText,
                             onComposerTextChange = { composerText = it },
+                            modelCatalog = modelCatalog,
                             selectedModel = selectedModel,
-                            onSelectModel = { selectedModel = it },
                             selectedEffort = selectedEffort,
-                            onSelectEffort = { selectedEffort = it },
+                            onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
+                            onSelectModelAndEffort = { model, eff ->
+                                selectedModel = model
+                                selectedEffort = eff
+                                viewModel.updateSettings { it.copy(defaultModel = model, defaultEffort = eff) }
+                            },
                             permissionPreset = permissionPreset,
                             onTogglePermission = {
                                 permissionPreset = if (permissionPreset == PermissionPreset.TURBO) {
@@ -385,6 +396,9 @@ fun AntigravityControlRoot(
                         is ActiveRoute.Settings -> SettingsScreen(
                             settings = settings,
                             updateState = updateState,
+                            modelCatalog = modelCatalog,
+                            isRefreshingModels = ui.isRefreshingModels,
+                            onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
                             onUpdateSettings = { viewModel.updateSettings(it) },
                             onSignInDrive = { viewModel.signInWithGoogle(context) },
                             onOpenGoogleAccountScreen = { route = ActiveRoute.GoogleSignIn },
@@ -490,9 +504,13 @@ private fun SecondaryPaneContent(
             if (thread == null) {
                 onBack()
             } else {
+                val modelCatalog by viewModel.modelCatalog.collectAsState()
                 ThreadScreen(
                     thread = thread,
                     projects = ui.projects,
+                    modelCatalog = modelCatalog,
+                    isRefreshingModels = ui.isRefreshingModels,
+                    onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
                     mentionableFiles = if (!thread.projectName.isNullOrBlank()) {
                         viewModel.listAllRelativeFiles(thread.projectName)
                     } else mentionableFiles,
@@ -520,11 +538,7 @@ private fun SecondaryPaneContent(
                     },
                     onStop = { viewModel.stopThread(thread.id) },
                     onUpdateThreadScope = { proj, model, eff, preset ->
-                        viewModel.setSelectedProject(proj)
-                        // Keep latest choice on thread via ViewModel settings update
-                        viewModel.updateSettings {
-                            it.copy(defaultModel = model, defaultEffort = eff, defaultPermission = preset.name)
-                        }
+                        viewModel.updateThreadScope(thread.id, proj, model, eff, preset)
                     },
                     showBackButton = showBackButton
                 )

@@ -64,6 +64,7 @@ import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.LogoStyle
+import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.ThreadStatus
@@ -83,10 +84,11 @@ fun HomeScreen(
     threads: List<ConversationThread>,
     composerText: String,
     onComposerTextChange: (String) -> Unit,
+    modelCatalog: ModelCatalogSnapshot,
     selectedModel: String,
-    onSelectModel: (String) -> Unit,
     selectedEffort: String,
-    onSelectEffort: (String) -> Unit,
+    onRefreshModels: () -> Unit,
+    onSelectModelAndEffort: (modelId: String, effort: String) -> Unit,
     permissionPreset: PermissionPreset,
     onTogglePermission: () -> Unit,
     mentionableFiles: List<String>,
@@ -550,10 +552,12 @@ fun HomeScreen(
                 projects = ui.projects,
                 selectedProject = ui.selectedProjectName,
                 onSelectProject = onSelectProject,
+                modelCatalog = modelCatalog,
                 selectedModel = selectedModel,
-                onSelectModel = onSelectModel,
                 selectedEffort = selectedEffort,
-                onSelectEffort = onSelectEffort,
+                isRefreshingModels = ui.isRefreshingModels,
+                onRefreshModels = onRefreshModels,
+                onSelectModelAndEffort = onSelectModelAndEffort,
                 permissionPreset = permissionPreset,
                 onTogglePermission = onTogglePermission,
                 mentionableFiles = mentionableFiles,

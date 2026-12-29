@@ -7,6 +7,7 @@ import { DriveSyncEngine } from './sync/syncEngine.js';
 import { AgyRunner } from './bridge/agyRunner.js';
 import { DesktopBridgeServer } from './bridge/bridgeServer.js';
 import { QuotaStore } from './quota/quotaStore.js';
+import { ModelCatalogService } from './models/modelCatalog.js';
 import { buildPairingUri, renderTerminalQr } from './bridge/qrPairing.js';
 import { detectNetworkAddresses } from './utils/network.js';
 import { createLogger } from './utils/logger.js';
@@ -38,8 +39,15 @@ async function main() {
   const driveClient = new DriveClient(driveAuth);
   const watcher = new WorkspaceFileWatcher(config);
   const quotaStore = new QuotaStore();
-  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore });
+  const modelCatalog = new ModelCatalogService();
+  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog });
   const agyRunner = new AgyRunner(config);
+
+  // Auto-refresh live Antigravity models (agy CLI + antigravity.google) on startup & every 6h
+  modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishModelCatalog());
+  setInterval(() => {
+    modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishModelCatalog());
+  }, 6 * 3600_000);
 
   // Refresh Desktop (agy) quota immediately and periodically
   quotaStore.refreshFromAgyCli(config.bridge?.agyPath || 'agy');
@@ -103,6 +111,7 @@ async function main() {
       agyRunner,
       driveAuth,
       quotaStore,
+      modelCatalog,
     });
     await bridgeServer.start();
 

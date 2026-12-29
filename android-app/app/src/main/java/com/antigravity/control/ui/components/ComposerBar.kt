@@ -44,8 +44,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.models.ModelCatalogManager
 import com.antigravity.control.ui.theme.AgyColors
 
 private val SLASH_COMMANDS = listOf(
@@ -57,12 +59,6 @@ private val SLASH_COMMANDS = listOf(
     "/build" to "Chạy lệnh build trên PC Bridge (khi máy tính bật)"
 )
 
-private val AVAILABLE_MODELS = listOf(
-    "gemini-2.5-flash" to "Gemini 2.5 Flash (Nhanh)",
-    "gemini-2.5-pro" to "Gemini 2.5 Pro (Chuyên sâu)",
-    "gemini-2.5-flash-lite" to "Gemini 2.5 Flash-Lite (Siêu nhẹ)"
-)
-
 @Composable
 fun ComposerBar(
     text: String,
@@ -72,10 +68,12 @@ fun ComposerBar(
     projects: List<ProjectInfo>,
     selectedProject: String?,
     onSelectProject: (String?) -> Unit,
+    modelCatalog: ModelCatalogSnapshot,
     selectedModel: String,
-    onSelectModel: (String) -> Unit,
     selectedEffort: String,
-    onSelectEffort: (String) -> Unit,
+    isRefreshingModels: Boolean,
+    onRefreshModels: () -> Unit,
+    onSelectModelAndEffort: (modelId: String, effort: String) -> Unit,
     permissionPreset: PermissionPreset,
     onTogglePermission: () -> Unit,
     mentionableFiles: List<String>,
@@ -86,8 +84,16 @@ fun ComposerBar(
 ) {
     val cs = MaterialTheme.colorScheme
     var showProjectMenu by remember { mutableStateOf(false) }
-    var showModelMenu by remember { mutableStateOf(false) }
-    var showEffortMenu by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+
+    val modelsList = modelCatalog.models.ifEmpty { ModelCatalogManager.builtinModels() }
+    val matchedModel = modelsList.find {
+        it.id.equals(selectedModel, ignoreCase = true) ||
+            it.variantIds.values.any { v -> v.equals(selectedModel, ignoreCase = true) }
+    }
+    val modelDisplayName = matchedModel?.displayName ?: selectedModel
+    val modelProvider = matchedModel?.provider ?: if (selectedModel.contains("claude", true)) "claude" else "gemini"
+    val effortLabel = ModelCatalogManager.effortLabel(selectedEffort)
 
     // Detect inline "@" mention or "/" slash command popups
     val lastWord = text.substringAfterLast(' ').substringAfterLast('\n')
@@ -195,36 +201,25 @@ fun ComposerBar(
                 }
             }
 
-            Box {
-                MiniScopeChip(
-                    icon = Icons.Outlined.SmartToy,
-                    label = selectedModel.removePrefix("gemini-"),
-                    onClick = { showModelMenu = true }
+            // Antigravity Live Model + Thinking Effort Picker Chip
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(cs.surface)
+                    .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
+                    .clickable { showModelPicker = true }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ModelProviderGlyph(provider = modelProvider, size = 14.dp)
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "$modelDisplayName · $effortLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                    AVAILABLE_MODELS.forEach { (id, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            onClick = { onSelectModel(id); showModelMenu = false }
-                        )
-                    }
-                }
-            }
-
-            Box {
-                MiniScopeChip(
-                    icon = null,
-                    label = "Tư duy: ${selectedEffort.uppercase()}",
-                    onClick = { showEffortMenu = true }
-                )
-                DropdownMenu(expanded = showEffortMenu, onDismissRequest = { showEffortMenu = false }) {
-                    listOf("low", "medium", "high", "xhigh").forEach { eff ->
-                        DropdownMenuItem(
-                            text = { Text(eff.uppercase()) },
-                            onClick = { onSelectEffort(eff); showEffortMenu = false }
-                        )
-                    }
-                }
             }
 
             MiniScopeChip(
@@ -232,6 +227,18 @@ fun ComposerBar(
                 label = if (permissionPreset == PermissionPreset.TURBO) "Turbo" else "Hỏi duyệt",
                 accent = permissionPreset == PermissionPreset.TURBO,
                 onClick = onTogglePermission
+            )
+        }
+
+        if (showModelPicker) {
+            ModelPickerSheet(
+                catalog = modelCatalog,
+                selectedModelId = selectedModel,
+                selectedEffort = selectedEffort,
+                isRefreshing = isRefreshingModels,
+                onRefresh = onRefreshModels,
+                onSelect = onSelectModelAndEffort,
+                onDismiss = { showModelPicker = false }
             )
         }
 

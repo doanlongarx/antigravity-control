@@ -33,7 +33,7 @@
 
 ## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
 
-Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.3.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.5.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
 - **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
@@ -43,10 +43,13 @@
 - **Tích hợp đầy đủ Antigravity Quota (Đa tài khoản):**
   - **Windows (`Antigravity Control Support`):** Phiên độc lập riêng cho từng tài khoản Google (không cần Chrome/Cốc Cốc/Extension), tự đọc `agy usage --json` + tự làm mới ngầm định kỳ, **icon vòng tròn động ở khay hệ thống** theo `%` Gemini còn lại, **popup khay hệ thống** (bật/tắt `Tự hiện khi rê chuột`, `Khởi động cùng Windows`, `+ Thêm tài khoản`, `Làm mới`), tự đồng bộ `quota/accounts.json` lên Google Drive và giữ tương thích cổng `47821`/`47822`.
   - **Android 8+ (`Antigravity Control`):** Màn hình **⚡ Antigravity Quota** đầy đủ 3 tab (**Hạn mức**, **Đồng bộ PC / Tự tìm Laptop** quét cổng `4810` & `47822` + kéo từ Google Drive khi tắt PC, **Đăng nhập Web độc lập**), kèm **Widget màn hình chính** và **Ghim thanh thông báo** có nút Làm mới trực tiếp.
-- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v3) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
+- **Danh mục Mô hình AI chuẩn & Tự động cập nhật (Protocol v4):**
+  - Cập nhật đúng toàn bộ mô hình Antigravity hiện tại: **Gemini Neon** (`Low / Medium / High / Extra High`, New), **Gemini Carbon**, **Gemini Helium** (New), **Gemini Hydrogen**, **Orchestrator (Gemini Neon & Carbon)**, **Claude Opus 5.5**, **Claude Sonnet 5.5**.
+  - **Luôn tự động cập nhật mô hình mới khi Google ra mắt/thay đổi** từ nhiều nguồn đồng thời: `agy models` trên PC → `GET /api/models/catalog` + Google Drive `models/catalog.json` → `https://antigravity.google/api/releases.json` & `docs/models.md` → `https://generativelanguage.googleapis.com/v1beta/models`.
+- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v4) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
-1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.3.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.5.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
 2. Mở **Antigravity Control Support** → tab **Google Drive & Cài đặt** → nhập Desktop OAuth Client ID & Secret → nhấn **Đăng nhập Google Drive** và bật **Tự khởi động chạy ngầm cùng Windows**.
 3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
 
@@ -69,7 +72,7 @@ Cài chạy ngầm bằng Task Scheduler (nếu dùng bản CLI): `.\scripts\ins
 - **Làm việc Cloud-First khi tắt PC**:
   - Kết nối trực tiếp **Google Drive REST API v3** (OAuth 2.0 PKCE qua Chrome Custom Tabs).
   - Trình duyệt **Tệp & Trình soạn thảo code** tích hợp sẵn (lưu cục bộ + **Lưu & Đẩy Drive**).
-  - **Cloud AI Agent (Gemini 2.5 Flash / Pro)** với bộ công cụ thật (`list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `delete_file`, `sync_to_drive`, `ask_user`), thẻ **Cho phép / Từ chối** kèm diff xem trước, danh sách bước tiến độ (`3/5 bước`), gợi ý `@tệp` và `/lệnh`, nhập giọng nói.
+  - **Cloud AI Agent & Tự động cập nhật Mô hình** hỗ trợ đầy đủ **Gemini Neon / Carbon / Helium / Hydrogen, Orchestrator, Claude Opus/Sonnet 5.5** kèm bảng chọn **Model + Thinking effort** có nút `↻` làm mới trực tiếp và bộ công cụ thật (`list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `delete_file`, `sync_to_drive`, `ask_user`), thẻ **Cho phép / Từ chối** kèm diff xem trước, danh sách bước tiến độ (`3/5 bước`), gợi ý `@tệp` và `/lệnh`, nhập giọng nói.
   - **Review Changes** xem unified diff (`+` xanh / `-` đỏ) ngay cả khi ngoại tuyến và đẩy thẳng lên Google Drive.
   - **Live Preview (`Preview / Code`)** hiển thị HTML/SVG tương tác trong WebView sandbox.
 - **Tích hợp hệ thống Android 8+**:
