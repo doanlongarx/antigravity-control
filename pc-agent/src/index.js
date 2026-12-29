@@ -6,6 +6,7 @@ import { WorkspaceFileWatcher } from './sync/fileWatcher.js';
 import { DriveSyncEngine } from './sync/syncEngine.js';
 import { AgyRunner } from './bridge/agyRunner.js';
 import { DesktopBridgeServer } from './bridge/bridgeServer.js';
+import { InternetTunnelManager } from './bridge/internetTunnel.js';
 import { QuotaStore } from './quota/quotaStore.js';
 import { ModelCatalogService } from './models/modelCatalog.js';
 import { NativeTranscriptWatcher } from './sync/nativeTranscriptWatcher.js';
@@ -43,7 +44,15 @@ async function main() {
   const modelCatalog = new ModelCatalogService();
   const nativeWatcher = new NativeTranscriptWatcher(config);
   const agyRunner = new AgyRunner(config);
-  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher });
+  const internetTunnel = new InternetTunnelManager({
+    port: config.bridge?.port || 4810,
+    enabled: config.internetRemote?.enabled !== false,
+  });
+  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel });
+
+  internetTunnel.on('tunnelReady', () => {
+    syncEngine.publishDeviceHeartbeat();
+  });
 
   nativeWatcher.on('sessionUpdated', (session) => {
     syncEngine.scheduleLiveSessionPublish(session);
@@ -120,8 +129,12 @@ async function main() {
       quotaStore,
       modelCatalog,
       nativeWatcher,
+      internetTunnel,
     });
     await bridgeServer.start();
+    if (config.internetRemote?.enabled !== false) {
+      internetTunnel.start();
+    }
 
     if (!args.includes('--daemon')) {
       const uri = buildPairingUri(config, { includeSecrets: true });
@@ -136,6 +149,7 @@ async function main() {
     syncEngine.stop();
     watcher.stop();
     nativeWatcher.stop();
+    internetTunnel.stop();
     bridgeServer?.stop();
     process.exit(0);
   };

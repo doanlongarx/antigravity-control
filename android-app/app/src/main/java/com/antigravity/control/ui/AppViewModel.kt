@@ -96,6 +96,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val activeJobs = mutableMapOf<String, Job>()
     private val activeBridgeSockets = mutableMapOf<String, WebSocket>()
+    private val activeBridgeRunIds = mutableMapOf<String, String>()
     private val pendingApprovals = mutableMapOf<String, CompletableDeferred<ApprovalDecision>>()
     private var liveMirrorSocket: WebSocket? = null
     private var liveMirrorPcId: String? = null
@@ -147,7 +148,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val old = byId[d.id]
                 byId[d.id] = d.copy(
                     token = d.token.ifBlank { old?.token.orEmpty() },
-                    isOnline = old?.isOnline ?: d.isOnline
+                    tunnelUrl = d.tunnelUrl ?: old?.tunnelUrl,
+                    isOnline = old?.isOnline ?: d.isOnline,
+                    isTailscaleActive = old?.isTailscaleActive ?: false,
+                    isInternetTunnelActive = old?.isInternetTunnelActive ?: false
                 )
             }
             cur.copy(pairedComputers = byId.values.toList())
@@ -196,8 +200,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         liveDrivePollerJob?.cancel()
         liveDrivePollerJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(800L)
+            var ticks = 0
             while (true) {
+                ticks++
                 runCatching {
+                    // Refresh Drive PC heartbeat (picks up new Cloudflare HTTPS tunnel URLs when away from home!)
+                    if (ticks % 5 == 0 && liveMirrorSocket == null && settings.value.isDriveSignedIn()) {
+                        val discovered = app.driveSyncManager.discoverPcDevicesFast()
+                        if (discovered.isNotEmpty()) {
+                            mergeDiscoveredComputers(discovered)
+                            refreshPcHealth()
+                        }
+                    }
                     val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
                     if (onlinePc != null && liveMirrorSocket == null) {
                         connectLiveMirrorSocket(onlinePc)
@@ -537,6 +551,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pc.copy(
                     isOnline = health.online,
                     isTailscaleActive = health.viaTailscale,
+                    isInternetTunnelActive = health.viaInternetTunnel,
+                    tunnelUrl = health.tunnelUrl ?: pc.tunnelUrl,
                     agyVersion = health.agyVersion ?: pc.agyVersion,
                     windowsAppVersion = health.windowsAppVersion ?: pc.windowsAppVersion,
                     protocolVersion = if (health.online) health.protocolVersion else pc.protocolVersion
@@ -874,7 +890,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         val resolvedDeviceId = if (usePcBridge) pc!!.id else "cloud-drive"
         val resolvedLabel = if (usePcBridge) {
-            if (pc!!.isTailscaleActive) "${pc.name} · Tailscale" else "${pc.name} · LAN trực tiếp"
+            when {
+                pc!!.isInternetTunnelActive -> "${pc.name} · 🌐 Internet trực tiếp"
+                pc.isTailscaleActive -> "${pc.name} · Tailscale"
+                else -> "${pc.name} · LAN trực tiếp"
+            }
         } else {
             "Cloud · Google Drive"
         }
@@ -1166,7 +1186,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val streamMsgId = UUID.randomUUID().toString()
         val buffer = StringBuilder()
         val liveActivities = mutableListOf<com.antigravity.control.data.model.ActivityItem>()
-        val modeLabel = if (pc.isTailscaleActive) "${pc.name} · Tailscale" else "${pc.name} · LAN trực tiếp"
+        val modeLabel = when {
+            pc.isInternetTunnelActive -> "${pc.name} · 🌐 Internet trực tiếp"
+            pc.isTailscaleActive -> "${pc.name} · Tailscale"
+            else -> "${pc.name} · LAN trực tiếp"
+        }
 
         app.conversationStore.updateById(thread.id) { cur ->
             cur.copy(
@@ -1200,6 +1224,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pc = pc,
             payloadJson = payload,
             onEvent = { ev ->
+                if (!ev.runId.isNullOrBlank()) {
+                    activeBridgeRunIds[thread.id] = ev.runId
+                }
+                if (ev.pendingApproval != null) {
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(
+                            status = "NEEDS_YOU",
+                            pendingApproval = ev.pendingApproval,
+                            liveFocus = "Cần bạn xác nhận: ${ev.pendingApproval.title}"
+                        )
+                    }
+                    NotificationHelper.notifyNeedsYou(
+                        context = app,
+                        threadId = thread.id,
+                        title = thread.title,
+                        summary = ev.pendingApproval.description,
+                        redactOnLockScreen = settings.value.redactLockScreenNotifications
+                    )
+                    return@openStreamingSession
+                }
                 if (!ev.conversationId.isNullOrBlank()) {
                     app.conversationStore.updateById(thread.id) { cur ->
                         cur.copy(nativeConversationId = ev.conversationId)
@@ -1278,6 +1322,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             },
             onClosed = {
                 activeBridgeSockets.remove(thread.id)
+                activeBridgeRunIds.remove(thread.id)
                 app.conversationStore.updateById(thread.id) { cur ->
                     if (cur.status == "RUNNING") {
                         cur.copy(
@@ -1291,6 +1336,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFailure = { err ->
                 activeBridgeSockets.remove(thread.id)
+                activeBridgeRunIds.remove(thread.id)
                 app.conversationStore.updateById(thread.id) { cur ->
                     cur.copy(
                         status = "IDLE",
@@ -1310,7 +1356,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resolveApproval(threadId: String, decision: ApprovalDecision) {
-        pendingApprovals[threadId]?.complete(decision)
+        val localPending = pendingApprovals[threadId]
+        if (localPending != null) {
+            localPending.complete(decision)
+            return
+        }
+        // Remote 2-way approval over LAN / Global Internet WSS back to PC `agy.exe`!
+        val runId = activeBridgeRunIds[threadId]
+        val thread = app.conversationStore.getById(threadId)
+        val approvalId = thread?.pendingApproval?.id.orEmpty()
+        app.conversationStore.updateById(threadId) { cur ->
+            cur.copy(status = "RUNNING", pendingApproval = null, liveFocus = "Đã gửi xác nhận về Antigravity PC…")
+        }
+        if (!runId.isNullOrBlank()) {
+            val ws = activeBridgeSockets[threadId]
+            val payload = app.desktopBridgeClient.buildApprovalResponsePayload(
+                runId = runId,
+                approvalId = approvalId,
+                approved = decision.approved,
+                allowForConversation = decision.allowForConversation,
+                instruction = decision.instruction
+            )
+            ws?.send(payload)
+            val pc = settings.value.pairedComputers.find { it.id == thread?.deviceId && it.isOnline }
+                ?: settings.value.pairedComputers.firstOrNull { it.isOnline }
+            if (pc != null) {
+                viewModelScope.launch {
+                    app.desktopBridgeClient.sendApprovalResponse(
+                        pc = pc,
+                        runId = runId,
+                        approvalId = approvalId,
+                        approved = decision.approved,
+                        allowForConversation = decision.allowForConversation,
+                        instruction = decision.instruction
+                    )
+                }
+            }
+        }
     }
 
     fun stopThread(threadId: String) {

@@ -52,6 +52,10 @@ function defaultConfig() {
       token: crypto.randomBytes(24).toString('hex'),
       agyPath: detectAgyBinary(),
     },
+    internetRemote: {
+      enabled: true,
+      keepAwake: true,
+    },
     geminiApiKeyForPairing: process.env.GEMINI_API_KEY || '',
   };
 }
@@ -73,6 +77,7 @@ export function loadConfig(customPath) {
       ...raw,
       googleOAuth: { ...base.googleOAuth, ...(raw.googleOAuth || {}) },
       bridge: { ...base.bridge, ...(raw.bridge || {}) },
+      internetRemote: { ...base.internetRemote, ...(raw.internetRemote || {}) },
     };
     if (!merged.deviceId) merged.deviceId = base.deviceId;
     if (!merged.bridge.token) merged.bridge.token = base.bridge.token;

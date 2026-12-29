@@ -10,7 +10,8 @@ import { DriveSyncEngine } from '../src/sync/syncEngine.js';
 import { SyncStateStore } from '../src/sync/syncState.js';
 import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
-import { AgyRunner } from '../src/bridge/agyRunner.js';
+import { AgyRunner, resolveAgyBinaryPath } from '../src/bridge/agyRunner.js';
+import { InternetTunnelManager, findExistingCloudflared } from '../src/bridge/internetTunnel.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
 import { NativeTranscriptWatcher, parseTranscriptText } from '../src/sync/nativeTranscriptWatcher.js';
 import { parseGithubRepoFromRemote } from '../src/bridge/gitService.js';
@@ -585,5 +586,45 @@ test('NativeTranscriptWatcher parses Antigravity steps/focus/activities and publ
   assert.equal(doneSession.messages.length, 1);
 
   nativeWatcher.stop();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl and RDP metadata', async () => {
+  const root = createTempDir('agy-inet-');
+  const mgr = new InternetTunnelManager({ port: 4810, dataDir: root, enabled: false });
+  assert.equal(mgr.getStatus().enabled, false);
+  assert.equal(mgr.getStatus().ready, false);
+
+  // Simulate ready tunnel URL & verify heartbeat carries it to Android
+  mgr.enabled = true;
+  mgr.tunnelUrl = 'https://antigravity-global-test.trycloudflare.com';
+  assert.equal(mgr.getStatus().ready, true);
+
+  const config = {
+    deviceId: 'pc-global-1',
+    deviceName: 'Home-PC',
+    watchRoots: [root],
+    driveRootFolderName: 'AntigravityControl',
+    bridge: { enabled: true, port: 4810, token: 'tok-global-xyz' },
+    internetRemote: { enabled: true, keepAwake: true },
+  };
+  const drive = new MockDriveClient();
+  const watcher = new WorkspaceFileWatcher(config);
+  const engine = new DriveSyncEngine({ config, driveClient: drive, watcher, internetTunnel: mgr });
+  await engine.publishDeviceHeartbeat();
+
+  const rootFolder = Array.from(drive.nodes.values()).find((n) => n.name === 'AntigravityControl');
+  const devFolder = Array.from(drive.nodes.values()).find((n) => n.parentId === rootFolder.id && n.name === 'devices');
+  const hbNode = Array.from(drive.nodes.values()).find((n) => n.parentId === devFolder.id && n.name === 'pc-global-1.json');
+  assert.ok(hbNode);
+  const hb = JSON.parse(hbNode.buf.toString('utf8'));
+  assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
+  assert.equal(hb.internetReady, true);
+  assert.equal(hb.bridgeToken, 'tok-global-xyz');
+  assert.equal(hb.protocolVersion, 10);
+  assert.ok(typeof resolveAgyBinaryPath('') === 'string');
+  assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
+
+  mgr.stop();
   fs.rmSync(root, { recursive: true, force: true });
 });

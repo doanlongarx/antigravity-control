@@ -154,7 +154,7 @@ fun HomeScreen(
     }
 
     val devicePillTitle = when {
-        activeLanPc != null -> if (activeLanPc.isTailscaleActive) "TS · ${activeLanPc.name}" else "LAN · ${activeLanPc.name}"
+        activeLanPc != null -> activeLanPc.transportLabel()
         ui.selectedDeviceId == "cloud-drive" -> "Cloud · Drive"
         selectedPc != null -> selectedPc.name
         else -> "Cloud · Drive"
@@ -634,7 +634,13 @@ fun HomeScreen(
                                 append("${activeProjectObj.fileCount} tệp")
                                 if (!activeProjectObj.gitBranch.isNullOrBlank()) append(" · ${activeProjectObj.gitBranch}")
                                 if (activeProjectObj.dirtyCount > 0) append(" · +${activeProjectObj.dirtyCount} sửa")
-                                append(if (activeLanPc != null) " · LAN Live" else " · ☁ Drive")
+                                append(
+                                    when {
+                                        activeLanPc?.isInternetTunnelActive == true -> " · 🌐 Internet Live"
+                                        activeLanPc != null -> " · LAN Live"
+                                        else -> " · ☁ Drive"
+                                    }
+                                )
                             }
                         } else {
                             "Đang hiện tất cả dự án · Chạm để lọc & xem tiến trình"

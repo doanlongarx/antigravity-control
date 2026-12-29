@@ -176,6 +176,27 @@ function renderState(s) {
   renderQuota(s.quota);
   renderModelsCatalog(s.modelsCatalog);
   renderLiveMirror(s.liveMirror);
+  renderInternetRemote(s.internet);
+}
+
+function renderInternetRemote(inet) {
+  if (!inet) return;
+  const sw = $('toggleInternetSwitch');
+  if (sw) sw.checked = Boolean(inet.enabled);
+  const ka = $('toggleKeepAwakeSwitch');
+  if (ka) ka.checked = Boolean(inet.keepAwake);
+  const st = $('inetStatusText');
+  if (st) st.textContent = inet.statusMessage || '';
+
+  const kv = $('inetKvList');
+  if (kv) {
+    const rdp = inet.rdp || {};
+    kv.innerHTML = `
+      <div class="kv"><span>Đường hầm toàn cầu (HTTPS/WSS)</span><code>${escapeHtml(inet.tunnelUrl || (inet.enabled ? 'Đang khởi tạo…' : 'Đang tắt'))}</code></div>
+      <div class="kv"><span>Trạng thái</span><code style="color:${inet.ready ? '#4ade80' : '#fb923c'}">${inet.ready ? '● Sẵn sàng Internet mọi nơi trên thế giới' : escapeHtml(inet.state || 'idle')}</code></div>
+      <div class="kv"><span>Windows RDP (:3389)</span><code>${rdp.enabled ? `● Sẵn sàng (User: ${escapeHtml(rdp.username || 'ADMIN')})` : 'Chưa bật — bấm nút Tự động bật Windows RDP'}</code></div>
+    `;
+  }
 }
 
 function renderLiveMirror(live) {
@@ -629,6 +650,36 @@ $('btnSettingsImportJson').onclick = importOAuthCredentialsFile;
 
 $('btnOidcSyncNow').onclick = () => $('btnQuickSync').click();
 if ($('btnLiveSyncNow')) $('btnLiveSyncNow').onclick = () => $('btnQuickSync').click();
+
+if ($('toggleInternetSwitch')) {
+  $('toggleInternetSwitch').onchange = async (e) => {
+    showToast(e.target.checked ? 'Đang mở đường hầm Internet toàn cầu (Cloudflare HTTPS/WSS)…' : 'Đã tắt đường hầm Internet.');
+    const next = await window.antigravityWin.toggleInternetTunnel(e.target.checked);
+    renderState(next);
+  };
+}
+if ($('toggleKeepAwakeSwitch')) {
+  $('toggleKeepAwakeSwitch').onchange = async (e) => {
+    const next = await window.antigravityWin.toggleKeepAwake(e.target.checked);
+    renderState(next);
+    showToast(e.target.checked ? 'Đã bật Keep-Awake (máy tính ở nhà luôn sẵn sàng nhận lệnh).' : 'Đã tắt Keep-Awake.');
+  };
+}
+if ($('btnRestartTunnel')) {
+  $('btnRestartTunnel').onclick = async () => {
+    showToast('Đang tạo lại đường hầm Cloudflare HTTPS/WSS…');
+    const next = await window.antigravityWin.restartInternetTunnel();
+    renderState(next);
+  };
+}
+if ($('btnEnableWinRdp')) {
+  $('btnEnableWinRdp').onclick = async () => {
+    showToast('Đang mở quyền Administrator để tự động bật Windows Remote Desktop (RDP)…');
+    const res = await window.antigravityWin.enableWindowsRdp();
+    if (res.state) renderState(res.state);
+    showToast(res.ok ? 'Đã bật Windows RDP (:3389) thành công!' : `Lỗi bật RDP: ${res.error || 'Đã hủy'}`);
+  };
+}
 
 $('btnOidcSignOut').onclick = $('btnSignOutDrive').onclick = async () => {
   const next = await window.antigravityWin.signOutDrive();

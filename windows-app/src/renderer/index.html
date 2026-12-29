@@ -410,7 +410,29 @@
           <div class="card kpi">
             <div class="kpi-label">Android đang kết nối</div>
             <div class="kpi-value" id="bridgeClientsCount">0</div>
-            <div class="kpi-sub">Tự động hỗ trợ LAN &amp; Tailscale</div>
+            <div class="kpi-sub">Tự động hỗ trợ LAN, VPN &amp; Internet</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head">
+            <div>
+              <h2>🌐 Điều khiển từ xa qua Internet toàn cầu (kế thừa DUO + Windows RDP)</h2>
+              <p class="muted small" id="inetStatusText">Mở đường hầm HTTPS/WSS Cloudflare miễn phí xuyên 4G/5G/NAT — ra khỏi nhà vẫn gửi lệnh &amp; duyệt xác nhận 2 chiều thời gian thực với Antigravity trên PC này.</p>
+            </div>
+            <label class="switch-label">
+              <input type="checkbox" id="toggleInternetSwitch" />
+              <span>Bật Internet toàn cầu</span>
+            </label>
+          </div>
+          <div class="kv-list" id="inetKvList" style="margin-top:8px"></div>
+          <div class="btn-row" style="margin-top:10px;align-items:center;flex-wrap:wrap;gap:10px">
+            <label class="switch-label">
+              <input type="checkbox" id="toggleKeepAwakeSwitch" />
+              <span>🔋 Giữ máy tính thức khi ở nhà (Keep-Awake)</span>
+            </label>
+            <button class="btn secondary small" id="btnRestartTunnel">↻ Tạo lại đường hầm</button>
+            <button class="btn secondary small" id="btnEnableWinRdp">🖥 Tự động bật Windows RDP</button>
           </div>
         </div>
 

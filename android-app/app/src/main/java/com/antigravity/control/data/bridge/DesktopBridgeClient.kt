@@ -3,6 +3,7 @@ package com.antigravity.control.data.bridge
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.PairedComputer
+import com.antigravity.control.data.model.PendingApproval
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -26,6 +27,8 @@ import java.util.concurrent.TimeUnit
 data class BridgeHealth(
     val online: Boolean,
     val viaTailscale: Boolean,
+    val viaInternetTunnel: Boolean = false,
+    val tunnelUrl: String? = null,
     val deviceName: String = "",
     val agyVersion: String? = null,
     val windowsAppVersion: String? = null,
@@ -44,7 +47,8 @@ data class BridgeStreamEvent(
     val stepType: String? = null,
     val stepState: String? = null,
     val focusHint: String? = null,
-    val finalResponse: String? = null
+    val finalResponse: String? = null,
+    val pendingApproval: PendingApproval? = null
 )
 
 class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
@@ -55,27 +59,42 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         .readTimeout(4000, TimeUnit.MILLISECONDS)
         .build()
 
+    private val tunnelHttp = baseHttp.newBuilder()
+        .connectTimeout(4500, TimeUnit.MILLISECONDS)
+        .readTimeout(6000, TimeUnit.MILLISECONDS)
+        .build()
+
     /**
-     * Checks LAN IP first; if unreachable (e.g. away from home Wi-Fi), automatically tries Tailscale IP!
+     * 3-Tier Smart Auto-Failover Health Check:
+     * 1) Direct LAN (< 5ms at home Wi-Fi)
+     * 2) Direct Tailscale VPN (encrypted mesh)
+     * 3) Worldwide Cloudflare HTTPS/WSS Tunnel (`https://<id>.trycloudflare.com`, works anywhere on Earth over 4G/5G!)
      */
     suspend fun checkHealth(pc: PairedComputer): BridgeHealth = withContext(Dispatchers.IO) {
-        val candidates = buildList {
-            if (pc.lanHost.isNotBlank()) add(pc.lanHost to false)
-            if (!pc.tailscaleHost.isNullOrBlank()) add(pc.tailscaleHost to true)
+        data class ProbeTarget(val baseUrl: String, val viaTs: Boolean, val viaInet: Boolean, val client: OkHttpClient)
+        val targets = buildList {
+            if (pc.lanHost.isNotBlank()) add(ProbeTarget("http://${pc.lanHost}:${pc.port}", false, false, fastHttp))
+            if (!pc.tailscaleHost.isNullOrBlank()) add(ProbeTarget("http://${pc.tailscaleHost}:${pc.port}", true, false, fastHttp))
+            if (!pc.tunnelUrl.isNullOrBlank() && pc.tunnelUrl.startsWith("http", ignoreCase = true)) {
+                add(ProbeTarget(pc.tunnelUrl.trim().trimEnd('/'), false, true, tunnelHttp))
+            }
         }
 
-        for ((host, isTs) in candidates) {
+        for (target in targets) {
             val req = Request.Builder()
-                .url("http://$host:${pc.port}/api/health")
+                .url("${target.baseUrl}/api/health")
                 .header("Authorization", "Bearer ${pc.token}")
                 .build()
             val health = runCatching {
-                fastHttp.newCall(req).execute().use { res ->
+                target.client.newCall(req).execute().use { res ->
                     if (!res.isSuccessful) return@use null
                     val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+                    val liveTunnel = obj["tunnelUrl"]?.jsonPrimitive?.content?.takeIf { it.startsWith("http", true) }
                     BridgeHealth(
                         online = true,
-                        viaTailscale = isTs,
+                        viaTailscale = target.viaTs,
+                        viaInternetTunnel = target.viaInet,
+                        tunnelUrl = liveTunnel ?: pc.tunnelUrl,
                         deviceName = obj["deviceName"]?.jsonPrimitive?.content ?: pc.name,
                         agyVersion = obj["agyVersion"]?.jsonPrimitive?.content,
                         windowsAppVersion = obj["appVersion"]?.jsonPrimitive?.content,
@@ -87,7 +106,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
             if (health != null) return@withContext health
         }
 
-        BridgeHealth(online = false, viaTailscale = false, deviceName = pc.name)
+        BridgeHealth(online = false, viaTailscale = false, viaInternetTunnel = false, tunnelUrl = pc.tunnelUrl, deviceName = pc.name)
     }
 
     suspend fun listProjects(pc: PairedComputer): List<String> = withContext(Dispatchers.IO) {
@@ -271,6 +290,24 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                     val kind = obj["kind"]?.jsonPrimitive?.content
                     val exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull
 
+                    if (kind == "approval_request" || type == "approval_request") {
+                        val ap = obj["approval"]?.jsonObject
+                        if (ap != null) {
+                            val opts = ap["options"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content }.orEmpty()
+                            val pending = PendingApproval(
+                                id = ap["approvalId"]?.jsonPrimitive?.content ?: (runId ?: "ap"),
+                                kind = ap["kind"]?.jsonPrimitive?.content ?: "SHELL_COMMAND",
+                                title = ap["title"]?.jsonPrimitive?.content ?: "Antigravity PC cần xác nhận",
+                                description = ap["description"]?.jsonPrimitive?.content ?: "Xác nhận thao tác từ xa",
+                                targetPath = ap["targetPath"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" },
+                                previewDiff = ap["previewDiff"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" },
+                                options = opts
+                            )
+                            onEvent(BridgeStreamEvent(type = "approval_request", runId = runId, kind = "approval_request", pendingApproval = pending))
+                            return
+                        }
+                    }
+
                     if (kind == "agy_json" && obj["data"] != null) {
                         val d = obj["data"]!!.jsonObject
                         val agyEvent = d["event"]?.jsonPrimitive?.content.orEmpty()
@@ -383,6 +420,46 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         put("type", "shell_exec")
         if (!project.isNullOrBlank()) put("project", project)
         put("command", command)
+    }.toString()
+
+    suspend fun sendApprovalResponse(
+        pc: PairedComputer,
+        runId: String,
+        approvalId: String,
+        approved: Boolean,
+        allowForConversation: Boolean,
+        instruction: String?
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = URLEncoder.encode(runId, "UTF-8")
+            val body = buildJsonObject {
+                put("approvalId", approvalId)
+                put("approved", approved)
+                put("allowForConversation", allowForConversation)
+                if (!instruction.isNullOrBlank()) put("instruction", instruction)
+            }.toString()
+            val req = Request.Builder()
+                .url("${pc.activeBaseUrl()}/api/runs/$encoded/approve")
+                .header("Authorization", "Bearer ${pc.token}")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            baseHttp.newCall(req).execute().use { res -> res.isSuccessful }
+        }
+    }
+
+    fun buildApprovalResponsePayload(
+        runId: String,
+        approvalId: String,
+        approved: Boolean,
+        allowForConversation: Boolean,
+        instruction: String?
+    ): String = buildJsonObject {
+        put("type", "approval_response")
+        put("runId", runId)
+        put("approvalId", approvalId)
+        put("approved", approved)
+        put("allowForConversation", allowForConversation)
+        if (!instruction.isNullOrBlank()) put("instruction", instruction)
     }.toString()
 
     fun buildStopPayload(runId: String): String = buildJsonObject {

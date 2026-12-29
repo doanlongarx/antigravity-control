@@ -62,7 +62,7 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
@@ -71,6 +71,7 @@ export class DesktopBridgeServer {
     this.quotaStore = quotaStore;
     this.modelCatalog = modelCatalog;
     this.nativeWatcher = nativeWatcher;
+    this.internetTunnel = internetTunnel;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
     this.onAndroidReplyReceived = onAndroidReplyReceived;
     this.androidInbox = [];
@@ -273,11 +274,13 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.12.0',
-        protocolVersion: 9,
+        appVersion: '1.13.0',
+        protocolVersion: 10,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
+        tunnelUrl: this.internetTunnel?.tunnelUrl || null,
+        internetReady: Boolean(this.internetTunnel?.tunnelUrl),
         refreshNonce: this.quotaStore?.refreshNonce || 1,
       });
       return;
@@ -292,7 +295,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.12.0',
+        appVersion: '1.13.0',
       });
       return;
     }
@@ -573,7 +576,27 @@ export class DesktopBridgeServer {
         return;
       }
 
-      // 6. Stop active run
+      // 6. Stop active run & 2-way interactive approval endpoints (works over LAN & Global Internet HTTPS!)
+      if (pathname === '/api/runs/active' && req.method === 'GET') {
+        sendJson(res, 200, { runs: this.agyRunner?.listActiveRuns?.() || [] });
+        return;
+      }
+
+      if (pathname === '/api/internet/status' && req.method === 'GET') {
+        sendJson(res, 200, this.internetTunnel ? this.internetTunnel.getStatus() : { enabled: false, ready: false });
+        return;
+      }
+
+      const approveMatch = pathname.match(/^\/api\/runs\/([^/]+)\/approve$/);
+      if (approveMatch && req.method === 'POST') {
+        const runId = decodeURIComponent(approveMatch[1]);
+        const body = await readJsonBody(req);
+        const ok = this.agyRunner.respondToApproval(runId, body);
+        this.broadcast({ type: 'approval_resolved', runId, approvalId: body.approvalId, approved: Boolean(body.approved) });
+        sendJson(res, 200, { ok, runId });
+        return;
+      }
+
       if (pathname === '/api/runs/stop' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const stopped = this.agyRunner.stopRun(body.runId);
@@ -649,7 +672,12 @@ export class DesktopBridgeServer {
         effort: msg.effort,
         mode: msg.mode,
         conversationId: msg.conversationId,
-        onEvent: (ev) => send({ type: 'run_event', ...ev }),
+        onEvent: (ev) => {
+          send({ type: 'run_event', ...ev });
+          if (ev.kind === 'approval_request') {
+            this.broadcast({ type: 'approval_request', ...ev });
+          }
+        },
         onClose: (info) => {
           send({ type: 'run_complete', ...info });
           if (project) this.syncEngine.syncProjects([project.name]);
@@ -665,10 +693,27 @@ export class DesktopBridgeServer {
       const runId = this.agyRunner.startShellCommand({
         command: msg.command || '',
         cwd,
-        onEvent: (ev) => send({ type: 'run_event', ...ev }),
+        onEvent: (ev) => {
+          send({ type: 'run_event', ...ev });
+          if (ev.kind === 'approval_request') {
+            this.broadcast({ type: 'approval_request', ...ev });
+          }
+        },
         onClose: (info) => send({ type: 'run_complete', ...info }),
       });
       send({ type: 'run_started', runId, kind: 'shell', command: msg.command });
+      return;
+    }
+
+    if (msg.type === 'approval_response' && msg.runId) {
+      const ok = this.agyRunner.respondToApproval(msg.runId, {
+        approvalId: msg.approvalId,
+        approved: msg.approved,
+        allowForConversation: msg.allowForConversation,
+        instruction: msg.instruction,
+      });
+      this.broadcast({ type: 'approval_resolved', runId: msg.runId, approvalId: msg.approvalId, approved: Boolean(msg.approved) });
+      send({ type: 'approval_ack', runId: msg.runId, ok });
       return;
     }
 

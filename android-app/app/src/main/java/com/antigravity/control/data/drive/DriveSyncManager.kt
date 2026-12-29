@@ -667,6 +667,7 @@ class DriveSyncManager(
                 val name = obj["deviceName"]?.jsonPrimitive?.content ?: "Windows PC"
                 val lanIp = obj["lanIp"]?.jsonPrimitive?.content ?: "127.0.0.1"
                 val tailscaleIp = obj["tailscaleIp"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+                val tunnelUrl = obj["tunnelUrl"]?.jsonPrimitive?.content?.takeIf { it.startsWith("http", true) }
                 val port = obj["bridgePort"]?.jsonPrimitive?.intOrNull ?: 4810
                 val driveToken = obj["bridgeToken"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val lastSeen = obj["lastSeen"]?.jsonPrimitive?.content
@@ -674,6 +675,9 @@ class DriveSyncManager(
                 val agyVer = obj["agyVersion"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val winVer = obj["appVersion"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val protoVer = obj["protocolVersion"]?.jsonPrimitive?.intOrNull ?: 1
+                val rdpEnabled = obj["rdpEnabled"]?.jsonPrimitive?.booleanOrNull ?: false
+                val rdpPort = obj["rdpPort"]?.jsonPrimitive?.intOrNull ?: 3389
+                val rdpUser = obj["rdpUser"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val existing = existingById[id]
 
                 out.add(
@@ -682,13 +686,17 @@ class DriveSyncManager(
                         name = name,
                         lanHost = lanIp,
                         tailscaleHost = tailscaleIp,
+                        tunnelUrl = tunnelUrl ?: existing?.tunnelUrl,
                         port = port,
                         token = driveToken ?: existing?.token.orEmpty(),
                         lastSeenIso = lastSeen,
                         isOnline = online,
                         agyVersion = agyVer ?: existing?.agyVersion,
                         windowsAppVersion = winVer ?: existing?.windowsAppVersion,
-                        protocolVersion = protoVer
+                        protocolVersion = protoVer,
+                        rdpEnabled = rdpEnabled,
+                        rdpPort = rdpPort,
+                        rdpUser = rdpUser ?: existing?.rdpUser
                     )
                 )
             }

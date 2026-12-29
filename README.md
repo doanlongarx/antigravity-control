@@ -33,7 +33,7 @@
 
 ## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
 
-Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.12.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.13.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
 - **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
@@ -50,7 +50,7 @@
 - **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v7) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
-1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.12.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.13.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
 2. Mở **Antigravity Control Support** → tab **Tài khoản Google (OIDC)** → nhập Desktop OAuth Client ID (hoặc bấm **Nhập file JSON từ Google Cloud**) → nhấn **Đăng nhập bằng Google** để xác thực OIDC & bật đồng bộ Google Drive 2 chiều.
 3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
 
@@ -68,6 +68,9 @@ Cài chạy ngầm bằng Task Scheduler (nếu dùng bản CLI): `.\scripts\ins
 
 ### Tính năng nổi bật (tương thích từ Android 8.0 / API 26 đến Android 16)
 - **Đăng nhập với tài khoản Google (Account Chooser):** Mở trực tiếp trang chọn tài khoản `accounts.google.com` qua Chrome Custom Tabs (hiển thị sẵn danh sách tài khoản Google trên máy, chọn 1 chạm không cần nhập lại mật khẩu), hỗ trợ cả **Google OAuth 2.0 PKCE Loopback** (dùng chung 1 Desktop Client ID với PC không cần SHA-1) lẫn **Android Account Picker** trên máy.
+- **Điều khiển & Đồng bộ thời gian thực qua Internet toàn cầu (kế thừa DUO + Windows RDP · Protocol v10):**
+  - Tự động mở đường hầm mã hóa **Cloudflare HTTPS/WSS (`--protocol http2`)** miễn phí xuyên 4G/5G/NAT/Firewall (tận dụng ngay `cloudflared.exe` của DUO hoặc tự tải 1 lần) kèm Watchdog tự nối lại và chế độ **Keep-Awake** giữ máy tính ở nhà không ngủ + kiểm tra/bật nhanh **Windows RDP (:3389)**.
+  - Trên Android 8+, tự động chuyển mạch thông minh **3 tầng**: **LAN (< 5ms)** → **Tailscale VPN** → **🌐 Internet toàn cầu (`wss://*.trycloudflare.com`)** → dự phòng **Cloud · Google Drive** khi tắt PC. Hỗ trợ **duyệt xác nhận 2 chiều (`Cho phép / Luôn cho phép / Từ chối / Trả lời câu hỏi`)** thời gian thực với `agy.exe` từ bất kỳ đâu trên thế giới!
 - **Đồng bộ thời gian thực 2 chiều với Antigravity gốc trên PC (`Live Mirror` · Protocol v8):**
   - Theo dõi trực tiếp tiến trình chạy của **Antigravity Desktop nguyên bản trên Windows** (`~/.gemini/antigravity/brain/`) và phát trực tiếp sang điện thoại qua **LAN/Tailscale WebSocket (< 0.5s)** lẫn **Google Drive `live_sessions/` (4G mọi nơi)**, đồng thời đồng bộ ngược hội thoại từ Android về tab **Live Mirror** trên Windows.
   - **Hiển thị chuẩn 1:1 Google Antigravity Desktop:** thẻ danh sách bước viền mảnh có biểu tượng 4 chấm động **`∷`** cho bước đang chạy, dòng hoạt động thu gọn (`Ran ... >`, `Edited ... >`, `Analyzed ... >`) nhấn để mở rộng chi tiết, và dòng trạng thái Focus trực tiếp kèm bộ đếm thời gian (`2m 18s ›`).

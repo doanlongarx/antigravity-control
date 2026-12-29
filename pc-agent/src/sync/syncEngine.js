@@ -7,6 +7,7 @@ import { SyncStateStore } from './syncState.js';
 import { getGitInfo } from '../bridge/gitService.js';
 import { hashFile } from '../utils/hash.js';
 import { detectNetworkAddresses } from '../utils/network.js';
+import { inspectWindowsRdpQuick } from '../bridge/internetTunnel.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('SyncEngine');
@@ -32,7 +33,7 @@ async function runWithConcurrency(items, limit, worker) {
 }
 
 export class DriveSyncEngine extends EventEmitter {
-  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null, nativeWatcher = null }) {
+  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null, nativeWatcher = null, internetTunnel = null }) {
     super();
     this.config = config;
     this.drive = driveClient;
@@ -41,6 +42,7 @@ export class DriveSyncEngine extends EventEmitter {
     this.modelCatalog = modelCatalog;
     this.agyRunner = agyRunner;
     this.nativeWatcher = nativeWatcher;
+    this.internetTunnel = internetTunnel;
     this.androidConversations = [];
     this.liveSyncTimer = null;
     this.pendingLiveSessionIds = new Set();
@@ -310,11 +312,13 @@ export class DriveSyncEngine extends EventEmitter {
       const { devicesRootId } = await this.ensureDriveRoots();
       const net = detectNetworkAddresses();
       const agyVersion = await this.agyRunner?.getVersion?.().catch(() => null);
+      const rdp = await inspectWindowsRdpQuick().catch(() => ({ enabled: false, port: 3389, username: '' }));
+      const tunnelUrl = this.internetTunnel?.tunnelUrl || '';
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.12.0',
-        protocolVersion: 9,
+        appVersion: '1.13.0',
+        protocolVersion: 10,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -324,6 +328,12 @@ export class DriveSyncEngine extends EventEmitter {
         lanIp: net.primaryLan,
         tailscaleIp: net.tailscale,
         allLanIps: net.allLan,
+        tunnelUrl: tunnelUrl || null,
+        internetReady: Boolean(tunnelUrl),
+        keepAwake: Boolean(this.config.internetRemote?.keepAwake !== false),
+        rdpEnabled: Boolean(rdp.enabled),
+        rdpPort: rdp.port || 3389,
+        rdpUser: rdp.username || '',
         projects: this.watcher.discoverProjects().map((p) => p.name),
         online: true,
         lastSeen: new Date().toISOString(),

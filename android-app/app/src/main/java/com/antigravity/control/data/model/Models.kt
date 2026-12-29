@@ -50,23 +50,46 @@ data class PairedComputer(
     val name: String,
     val lanHost: String,
     val tailscaleHost: String? = null,
+    val tunnelUrl: String? = null,
     val port: Int = 4810,
     val token: String = "",
     val lastSeenIso: String? = null,
     val isOnline: Boolean = false,
     val isTailscaleActive: Boolean = false,
+    val isInternetTunnelActive: Boolean = false,
     val agyVersion: String? = null,
     val windowsAppVersion: String? = null,
-    val protocolVersion: Int = 1
+    val protocolVersion: Int = 1,
+    val rdpEnabled: Boolean = false,
+    val rdpPort: Int = 3389,
+    val rdpUser: String? = null
 ) {
     fun activeBaseUrl(): String {
+        if (isInternetTunnelActive && !tunnelUrl.isNullOrBlank()) {
+            return tunnelUrl.trim().trimEnd('/')
+        }
         val host = if (isTailscaleActive && !tailscaleHost.isNullOrBlank()) tailscaleHost else lanHost
         return "http://$host:$port"
     }
 
     fun activeWsUrl(): String {
+        if (isInternetTunnelActive && !tunnelUrl.isNullOrBlank()) {
+            val clean = tunnelUrl.trim().trimEnd('/')
+            val wsBase = when {
+                clean.startsWith("https://", ignoreCase = true) -> "wss://" + clean.substring(8)
+                clean.startsWith("http://", ignoreCase = true) -> "ws://" + clean.substring(7)
+                else -> "wss://$clean"
+            }
+            return "$wsBase/ws?token=$token"
+        }
         val host = if (isTailscaleActive && !tailscaleHost.isNullOrBlank()) tailscaleHost else lanHost
         return "ws://$host:$port/ws?token=$token"
+    }
+
+    fun transportLabel(): String = when {
+        isInternetTunnelActive -> "Internet · $name"
+        isTailscaleActive -> "VPN · $name"
+        else -> "LAN · $name"
     }
 }
 

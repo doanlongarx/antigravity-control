@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, nativeImage, screen, powerSaveBlocker } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -27,6 +27,9 @@ let quotaStore = null;
 let quotaRunner = null;
 let modelCatalog = null;
 let nativeWatcher = null;
+let internetTunnel = null;
+let keepAwakeBlockerId = null;
+let cachedRdpState = { supported: false, enabled: false, listening: false, port: 3389, username: '' };
 let modelRefreshTimer = null;
 let syncEngine = null;
 let agyRunner = null;
@@ -83,6 +86,7 @@ async function initEngine() {
     quotaDomMod,
     modelCatalogMod,
     nativeWatcherMod,
+    internetTunnelMod,
   ] = await Promise.all([
     importEngineModule('config.js'),
     importEngineModule('drive/driveAuth.js'),
@@ -99,6 +103,7 @@ async function initEngine() {
     importEngineModule('quota/quotaDomScript.js'),
     importEngineModule('models/modelCatalog.js'),
     importEngineModule('sync/nativeTranscriptWatcher.js'),
+    importEngineModule('bridge/internetTunnel.js'),
   ]);
 
   engineModules = {
@@ -117,6 +122,7 @@ async function initEngine() {
     quotaDomMod,
     modelCatalogMod,
     nativeWatcherMod,
+    internetTunnelMod,
   };
 
   config = configMod.loadConfig();
@@ -129,7 +135,24 @@ async function initEngine() {
   modelCatalog = new modelCatalogMod.ModelCatalogService();
   nativeWatcher = new nativeWatcherMod.NativeTranscriptWatcher(config);
   agyRunner = new agyRunnerMod.AgyRunner(config);
-  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher });
+  internetTunnel = new internetTunnelMod.InternetTunnelManager({
+    port: config.bridge?.port || 4810,
+    dataDir: app.getPath('userData'),
+    enabled: config.internetRemote?.enabled !== false,
+  });
+  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel });
+
+  internetTunnel.on('tunnelReady', (url) => {
+    pushLog('INFO', 'Internet', `Đường hầm Internet toàn cầu sẵn sàng: ${url}`);
+    syncEngine?.publishDeviceHeartbeat?.();
+    notifyRendererState();
+  });
+  internetTunnel.on('statusChanged', () => {
+    notifyRendererState();
+  });
+
+  applyKeepAwakeSetting(config.internetRemote?.keepAwake !== false);
+  cachedRdpState = await internetTunnelMod.inspectWindowsRdpQuick().catch(() => cachedRdpState);
 
   nativeWatcher.on('sessionUpdated', (session) => {
     syncEngine?.scheduleLiveSessionPublish?.(session);
@@ -205,6 +228,20 @@ async function initEngine() {
   }
 }
 
+function applyKeepAwakeSetting(enabled) {
+  if (enabled) {
+    if (keepAwakeBlockerId === null || !powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
+      keepAwakeBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+      pushLog('INFO', 'Power', 'Đã bật Keep-Awake (giữ máy tính thức khi chạy ngầm ở nhà).');
+    }
+  } else if (keepAwakeBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
+      powerSaveBlocker.stop(keepAwakeBlockerId);
+    }
+    keepAwakeBlockerId = null;
+  }
+}
+
 async function startBridgeServer() {
   if (bridgeRunning && bridgeServer) return;
   try {
@@ -217,6 +254,7 @@ async function startBridgeServer() {
       quotaStore,
       modelCatalog,
       nativeWatcher,
+      internetTunnel,
       onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
       onAndroidReplyReceived: (entry) => {
         pushLog('INFO', 'LiveMirror', `Nhận lệnh từ Android [${entry.projectName || 'Chung'}]: ${entry.prompt.slice(0, 80)}`);
@@ -231,6 +269,9 @@ async function startBridgeServer() {
       'Bridge',
       `Desktop Bridge sẵn sàng tại http://${net.primaryLan}:${config.bridge.port}${net.tailscale ? ` · Tailscale ${net.tailscale}` : ''}`
     );
+    if (internetTunnel && config.internetRemote?.enabled !== false) {
+      internetTunnel.start();
+    }
   } catch (err) {
     bridgeRunning = false;
     pushLog('ERROR', 'Bridge', `Không thể bật Desktop Bridge: ${err.message}`);
@@ -255,7 +296,7 @@ async function restartWatcherAndSync() {
   syncEngine?.stop();
 
   watcher = new engineModules.watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher });
+  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel });
 
   watcher.on('projectDiscovered', ({ name }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name}`);
@@ -340,6 +381,11 @@ async function collectFullState() {
       connectedClients: bridgeServer?.clients?.size || 0,
       agyVersion: cachedAgyVersion,
       network: net,
+    },
+    internet: {
+      ...(internetTunnel ? internetTunnel.getStatus() : { enabled: false, ready: false, state: 'disabled', tunnelUrl: '' }),
+      keepAwake: Boolean(config.internetRemote?.keepAwake !== false),
+      rdp: cachedRdpState,
     },
     quota: quotaStore ? quotaStore.getSnapshot() : { accounts: [], allAccounts: [] },
     modelsCatalog: modelCatalog ? modelCatalog.getCatalog() : { models: [], source: 'builtin' },
@@ -726,7 +772,37 @@ function registerIpcHandlers() {
   ipcMain.handle('bridge:rotateToken', async () => {
     config.bridge.token = crypto.randomBytes(24).toString('hex');
     engineModules.configMod.saveConfig(config);
+    syncEngine?.publishDeviceHeartbeat?.();
     return collectFullState();
+  });
+
+  ipcMain.handle('internet:toggle', async (_ev, enabled) => {
+    config.internetRemote = { ...(config.internetRemote || {}), enabled: Boolean(enabled) };
+    engineModules.configMod.saveConfig(config);
+    await internetTunnel?.setEnabled(Boolean(enabled));
+    syncEngine?.publishDeviceHeartbeat?.();
+    return collectFullState();
+  });
+
+  ipcMain.handle('internet:restart', async () => {
+    await internetTunnel?.restart();
+    return collectFullState();
+  });
+
+  ipcMain.handle('internet:keepAwake', async (_ev, enabled) => {
+    config.internetRemote = { ...(config.internetRemote || {}), keepAwake: Boolean(enabled) };
+    engineModules.configMod.saveConfig(config);
+    applyKeepAwakeSetting(Boolean(enabled));
+    syncEngine?.publishDeviceHeartbeat?.();
+    return collectFullState();
+  });
+
+  ipcMain.handle('rdp:enable', async () => {
+    const res = await engineModules.internetTunnelMod.enableWindowsRdpElevated();
+    cachedRdpState = await engineModules.internetTunnelMod.inspectWindowsRdpQuick().catch(() => cachedRdpState);
+    syncEngine?.publishDeviceHeartbeat?.();
+    notifyRendererState();
+    return { ...res, state: await collectFullState() };
   });
 
   ipcMain.handle('bridge:runCommand', async (_ev, { projectName, command }) => {
@@ -846,6 +922,8 @@ app.on('before-quit', () => {
   syncEngine?.stop();
   watcher?.stop();
   nativeWatcher?.stop();
+  internetTunnel?.stop();
+  applyKeepAwakeSetting(false);
   bridgeServer?.stop();
 });
 
