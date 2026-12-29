@@ -1,6 +1,6 @@
 {
-  "appVersion": "1.10.0",
-  "androidVersionCode": 12,
+  "appVersion": "1.10.1",
+  "androidVersionCode": 13,
   "protocolVersion": 7,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
@@ -47,6 +47,7 @@
     "drive_fulltext_cloud_search",
     "desktop_composer_add_context",
     "multimodal_attachments",
-    "message_copy_select_undo"
+    "message_copy_select_undo",
+    "gemini_429_auto_fallback"
   ]
 }

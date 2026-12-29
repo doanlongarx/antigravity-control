@@ -280,6 +280,16 @@ class ModelCatalogManager(
         return pickBestLiveApiModel(live, tier)
     }
 
+    /**
+     * Ordered deduplicated Gemini Developer API fallback chain for Cloud-First mode.
+     * Ensures Free-Tier API keys (where `gemini-2.5-pro` / `gemini-3.1-pro` often return HTTP 429 limit=0)
+     * automatically cascade to working Flash / Flash-Lite models without failing the user's prompt.
+     */
+    fun resolveCloudApiFallbackChain(modelId: String): List<String> {
+        val primary = resolveCloudApiModelId(modelId)
+        return buildCloudApiFallbackChain(primary, _catalog.value.liveGeminiApiModels)
+    }
+
     companion object {
         fun effortLabel(effortKey: String): String = when (effortKey.lowercase()) {
             "low" -> "Low"
@@ -317,6 +327,24 @@ class ModelCatalogManager(
                 "flash" -> "gemini-2.5-flash"
                 else -> "gemini-2.5-pro"
             }
+        }
+
+        fun buildCloudApiFallbackChain(primaryModel: String, liveModels: List<String>): List<String> {
+            val chain = LinkedHashSet<String>()
+            if (primaryModel.isNotBlank()) chain.add(primaryModel)
+            chain.add(pickBestLiveApiModel(liveModels, "flash"))
+            chain.add(pickBestLiveApiModel(liveModels, "flash_lite"))
+            listOf(
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash",
+                "gemini-2.0-flash-lite",
+                "gemini-flash-latest"
+            ).forEach { chain.add(it) }
+            liveModels
+                .filter { it.contains("flash", ignoreCase = true) }
+                .forEach { chain.add(it) }
+            return chain.filter { it.isNotBlank() }.take(7)
         }
 
         fun parseOfficialDocsMarkdown(markdown: String, latestReleaseSlug: String = ""): List<AiModelOption> {

@@ -239,11 +239,12 @@ fun ThreadScreen(
             }
 
             // Live Step Checklist Card inline inside the conversation (matches Antigravity Desktop screenshot!)
-            if (thread.steps.isNotEmpty()) {
+            val isThreadRunning = thread.statusEnum() == ThreadStatus.RUNNING
+            if (thread.steps.isNotEmpty() && (isThreadRunning || thread.steps.any { it.done })) {
                 item(key = "live_steps_card") {
                     DesktopStepsCard(
                         steps = thread.steps,
-                        isRunning = thread.statusEnum() == ThreadStatus.RUNNING
+                        isRunning = isThreadRunning
                     )
                 }
             }
@@ -536,7 +537,7 @@ private fun DesktopStepsCard(
                 ) {
                     when {
                         st.done -> Icon(Icons.Outlined.CheckCircle, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                        st.active -> CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = cs.onSurface)
+                        isRunning && st.active -> CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = cs.onSurface)
                         else -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = cs.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
                     }
                     Text(

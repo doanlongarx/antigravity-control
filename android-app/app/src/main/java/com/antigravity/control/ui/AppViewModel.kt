@@ -762,8 +762,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         effort: String,
         permissionPreset: PermissionPreset
     ): String {
-        val deviceId = if (_ui.value.selectedDeviceId == "all") "cloud-drive" else _ui.value.selectedDeviceId
-        val pc = settings.value.pairedComputers.find { it.id == deviceId }
+        val selected = _ui.value.selectedDeviceId
+        val pc = if (selected == "all") {
+            if (settings.value.geminiApiKey.isBlank()) {
+                settings.value.pairedComputers.firstOrNull { it.isOnline }
+            } else null
+        } else {
+            settings.value.pairedComputers.find { it.id == selected }
+        }
         val usePcBridge = pc != null && pc.isOnline
 
         val resolvedDeviceId = if (usePcBridge) pc!!.id else "cloud-drive"
@@ -1011,6 +1017,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 app.conversationStore.updateById(thread.id) { cur ->
                     cur.copy(
                         messages = cur.messages + errMsg,
+                        steps = emptyList(),
                         status = "IDLE",
                         updatedAtMs = System.currentTimeMillis(),
                         pendingApproval = null
@@ -1086,7 +1093,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onClosed = {
                 activeBridgeSockets.remove(thread.id)
                 app.conversationStore.updateById(thread.id) { cur ->
-                    if (cur.status == "RUNNING") cur.copy(status = "IDLE") else cur
+                    if (cur.status == "RUNNING") {
+                        cur.copy(
+                            status = "IDLE",
+                            steps = cur.steps.map { it.copy(active = false) }
+                        )
+                    } else cur
                 }
             },
             onFailure = { err ->
@@ -1094,6 +1106,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 app.conversationStore.updateById(thread.id) { cur ->
                     cur.copy(
                         status = "IDLE",
+                        steps = emptyList(),
                         messages = cur.messages.map { m ->
                             if (m.id == streamMsgId) {
                                 m.copy(text = "⚠️ Lỗi Desktop Bridge (${pc.name}): $err\n\nBạn có thể chuyển sang **Cloud · Google Drive** để tiếp tục làm việc ngay cả khi PC tắt.")
@@ -1117,7 +1130,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         activeBridgeSockets.remove(threadId)
         pendingApprovals[threadId]?.complete(ApprovalDecision(approved = false, instruction = "Người dùng đã dừng tác vụ"))
         app.conversationStore.updateById(threadId) {
-            it.copy(status = "IDLE", pendingApproval = null)
+            it.copy(
+                status = "IDLE",
+                pendingApproval = null,
+                steps = it.steps.map { s -> s.copy(active = false) }
+            )
         }
     }
 

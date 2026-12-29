@@ -170,18 +170,34 @@ class GeminiAgentEngine(
 
         val maxRounds = 8
         var finalAssistantText = ""
-        var resolvedApiModel = modelCatalog.resolveCloudApiModelId(model)
+        val primaryApiModel = modelCatalog.resolveCloudApiModelId(model)
+        var activeApiModel = primaryApiModel
+        var fallbackNotice: String? = null
 
         for (round in 1..maxRounds) {
-            val responseJson = try {
-                callGeminiApi(apiKey, resolvedApiModel, effort, systemText, contents, !projectName.isNullOrBlank())
-            } catch (err: Exception) {
-                if (err.message?.contains("(404)") == true) {
-                    // Model retired/renamed by Google -> live-refresh public API catalog and retry seamlessly!
-                    modelCatalog.refreshGeminiDeveloperModels()
-                    resolvedApiModel = modelCatalog.resolveCloudApiModelId(model)
-                    callGeminiApi(apiKey, resolvedApiModel, effort, systemText, contents, !projectName.isNullOrBlank())
-                } else throw err
+            val (responseJson, usedModel) = callGeminiApiWithFallback(
+                apiKey = apiKey,
+                preferredModelId = model,
+                currentApiModel = activeApiModel,
+                effort = effort,
+                systemInstruction = systemText,
+                contents = contents,
+                enableWorkspaceTools = !projectName.isNullOrBlank(),
+                onModelSwitched = { fromModel, nextModel, reason ->
+                    val label = "Hết hạn mức $fromModel ($reason) → chuyển sang $nextModel…"
+                    if (steps.isNotEmpty() && !steps[0].done) {
+                        steps[0] = steps[0].copy(title = label, active = true)
+                    } else {
+                        steps.add(StepItem(label, done = false, active = true))
+                    }
+                    onStepUpdate(steps.toList())
+                }
+            )
+            if (usedModel != activeApiModel) {
+                activeApiModel = usedModel
+            }
+            if (usedModel != primaryApiModel && fallbackNotice == null) {
+                fallbackNotice = "> ⚡ `$primaryApiModel` hết hạn mức API Key (429/không khả dụng) — đã tự động chuyển sang **`$usedModel`** để hoàn tất."
             }
             val candidate = responseJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                 ?: error("Gemini không trả về phản hồi hợp lệ.")
@@ -271,9 +287,14 @@ class GeminiAgentEngine(
         if (finalAssistantText.isBlank()) {
             finalAssistantText = "Đã hoàn tất xử lý tác vụ trên dự án ${projectName ?: ""}."
         }
+        val outputText = if (!fallbackNotice.isNullOrBlank()) {
+            "$fallbackNotice\n\n$finalAssistantText"
+        } else {
+            finalAssistantText
+        }
 
         AgentRunResult(
-            finalText = finalAssistantText,
+            finalText = outputText,
             toolCalls = executedTools,
             modifiedPaths = modifiedPaths,
             artifactPath = detectedArtifact
@@ -444,13 +465,105 @@ class GeminiAgentEngine(
         }.getOrElse { err -> "ERROR: ${err.message}" }
     }
 
+    private class GeminiHttpException(
+        val statusCode: Int,
+        val rawBody: String,
+        message: String
+    ) : IllegalStateException(message)
+
+    private suspend fun callGeminiApiWithFallback(
+        apiKey: String,
+        preferredModelId: String,
+        currentApiModel: String?,
+        effort: String,
+        systemInstruction: String,
+        contents: List<JsonObject>,
+        enableWorkspaceTools: Boolean,
+        onModelSwitched: (from: String, to: String, reason: String) -> Unit = { _, _, _ -> }
+    ): Pair<JsonObject, String> {
+        val candidates = LinkedHashSet<String>()
+        if (!currentApiModel.isNullOrBlank()) candidates.add(currentApiModel)
+        candidates.addAll(modelCatalog.resolveCloudApiFallbackChain(preferredModelId))
+        val list = candidates.toList()
+
+        var refreshedOn404 = false
+        var sawRateLimit = false
+        var lastError: Throwable? = null
+        val tried = mutableListOf<String>()
+
+        for (i in list.indices) {
+            val candidate = list[i]
+            tried.add(candidate)
+            try {
+                val res = callGeminiApi(
+                    apiKey = apiKey,
+                    model = candidate,
+                    effort = effort,
+                    systemInstruction = systemInstruction,
+                    contents = contents,
+                    enableWorkspaceTools = enableWorkspaceTools,
+                    includeThinking = true
+                )
+                return res to candidate
+            } catch (e: GeminiHttpException) {
+                lastError = e
+                // Some Flash/2.0 models reject thinkingConfig with HTTP 400 -> retry once without thinkingConfig
+                if (e.statusCode == 400 && e.rawBody.contains("thinking", ignoreCase = true)) {
+                    runCatching {
+                        return callGeminiApi(
+                            apiKey = apiKey,
+                            model = candidate,
+                            effort = effort,
+                            systemInstruction = systemInstruction,
+                            contents = contents,
+                            enableWorkspaceTools = enableWorkspaceTools,
+                            includeThinking = false
+                        ) to candidate
+                    }.onFailure { lastError = it }
+                }
+                if (e.statusCode == 401 || e.statusCode == 403) {
+                    error("Gemini API Key không hợp lệ hoặc không có quyền truy cập (HTTP ${e.statusCode}). Vào Cài đặt > AI & Mô hình để kiểm tra lại key.")
+                }
+                if (e.statusCode == 404 && !refreshedOn404) {
+                    refreshedOn404 = true
+                    runCatching { modelCatalog.refreshGeminiDeveloperModels() }
+                }
+                val canCascade = e.statusCode == 429 || e.statusCode == 404 || e.statusCode == 503 || e.statusCode == 500
+                if (e.statusCode == 429) sawRateLimit = true
+                if (canCascade && i < list.lastIndex) {
+                    onModelSwitched(candidate, list[i + 1], "HTTP ${e.statusCode}")
+                    continue
+                }
+                if (!canCascade) throw e
+            }
+        }
+
+        if (sawRateLimit) {
+            val onlinePc = prefs.settings.value.pairedComputers.firstOrNull { it.isOnline }
+            val pcTip = if (onlinePc != null) {
+                "\n3. PC **${onlinePc.name}** hiện đang trực tuyến — hãy chọn thiết bị này ở góc trên trái để chạy trực tiếp bằng gói **Google AI Pro** (Antigravity Quota) không cần Gemini API Key!"
+            } else {
+                "\n3. Nếu máy tính đang bật, ghép đôi & chọn **PC Desktop Bridge** ở góc trên trái để chạy bằng gói **Google AI Pro** (Antigravity Quota) không tốn giới hạn API Key."
+            }
+            error(
+                "Gemini API Key hiện đã hết hạn mức (HTTP 429) trên tất cả mô hình dự phòng (đã thử: ${tried.joinToString(", ")}).\n\n" +
+                    "**Cách xử lý nhanh:**\n" +
+                    "1. Chờ khoảng 30–60 giây (nếu là giới hạn lượt/phút RPM) rồi nhấn **Chạy lại**.\n" +
+                    "2. Vào **Cài đặt > AI & Mô hình** kiểm tra hoặc đổi sang Gemini API Key khác tại `aistudio.google.com` (tạo dự án mới hoặc bật Billing).$pcTip"
+            )
+        }
+
+        throw (lastError ?: IllegalStateException("Không thể kết nối Gemini API."))
+    }
+
     private fun callGeminiApi(
         apiKey: String,
         model: String,
         effort: String,
         systemInstruction: String,
         contents: List<JsonObject>,
-        enableWorkspaceTools: Boolean
+        enableWorkspaceTools: Boolean,
+        includeThinking: Boolean = true
     ): JsonObject {
         val body = buildJsonObject {
             put("systemInstruction", buildJsonObject {
@@ -471,7 +584,7 @@ class GeminiAgentEngine(
                     "xhigh" -> 16384
                     else -> null
                 }
-                if (budget != null && (model.contains("2.5") || model.contains("3.") || model.contains("4."))) {
+                if (includeThinking && budget != null && (model.contains("2.5") || model.contains("3.") || model.contains("4."))) {
                     put("thinkingConfig", buildJsonObject {
                         put("thinkingBudget", budget)
                     })
@@ -488,11 +601,22 @@ class GeminiAgentEngine(
         val raw = http.newCall(req).execute().use { res ->
             val str = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                error("Gemini API lỗi (${res.code}): ${str.take(300)}")
+                throw GeminiHttpException(
+                    statusCode = res.code,
+                    rawBody = str,
+                    message = "Gemini API lỗi (${res.code}): ${extractReadableApiError(str)}"
+                )
             }
             str
         }
         return json.parseToJsonElement(raw).jsonObject
+    }
+
+    private fun extractReadableApiError(rawBody: String): String {
+        return runCatching {
+            val msg = json.parseToJsonElement(rawBody).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+            msg?.lines()?.firstOrNull()?.take(220) ?: rawBody.take(220)
+        }.getOrElse { rawBody.take(220) }
     }
 
     /**
@@ -526,7 +650,15 @@ class GeminiAgentEngine(
                 put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
             }
         )
-        val res = callGeminiApi(apiKey, resolvedModel, "medium", systemText, contents, false)
+        val (res, _) = callGeminiApiWithFallback(
+            apiKey = apiKey,
+            preferredModelId = model,
+            currentApiModel = resolvedModel,
+            effort = "medium",
+            systemInstruction = systemText,
+            contents = contents,
+            enableWorkspaceTools = false
+        )
         val raw = res["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
             ?.get("content")?.jsonObject?.get("parts")?.jsonArray
             ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }

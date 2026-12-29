@@ -37,4 +37,20 @@ class ModelCatalogTest {
         assertEquals("gemini-3.5-pro", ModelCatalogManager.pickBestLiveApiModel(liveApi, "pro"))
         assertEquals("gemini-3.5-flash", ModelCatalogManager.pickBestLiveApiModel(liveApi, "flash"))
     }
+
+    @Test
+    fun buildsFallbackChainFromProToFlashOnFreeTier429() {
+        val liveApi = listOf(
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash"
+        )
+        val chain = ModelCatalogManager.buildCloudApiFallbackChain("gemini-2.5-pro", liveApi)
+        assertEquals("gemini-2.5-pro", chain[0])
+        assertEquals("gemini-2.5-flash", chain[1])
+        assertTrue(chain.contains("gemini-2.5-flash-lite"))
+        assertTrue(chain.contains("gemini-2.0-flash"))
+        assertEquals(chain.distinct().size, chain.size)
+    }
 }
