@@ -1,0 +1,236 @@
+package com.antigravity.control.data.model
+
+import kotlinx.serialization.Serializable
+
+enum class ExecutionTarget {
+    ALL_DEVICES,
+    CLOUD_DRIVE,
+    PC_BRIDGE
+}
+
+enum class ConnectionState {
+    CONNECTED_DIRECT,
+    CONNECTED_TAILSCALE,
+    CLOUD_ONLINE,
+    CONNECTING,
+    LOCKED,
+    OFFLINE
+}
+
+enum class ThreadStatus {
+    NEEDS_YOU,
+    RUNNING,
+    UNREAD,
+    IDLE
+}
+
+enum class GroupByMode {
+    STATUS,
+    PROJECT
+}
+
+enum class PermissionPreset(val label: String, val cliMode: String) {
+    REQUEST_REVIEW("Hỏi duyệt trước", "plan"),
+    TURBO("Turbo (Tự động)", "auto")
+}
+
+enum class ThinkingEffort(val label: String, val apiValue: String) {
+    LOW("Low", "low"),
+    MEDIUM("Medium", "medium"),
+    HIGH("High", "high"),
+    EXTRA("Extra", "xhigh")
+}
+
+enum class AppThemeMode { SYSTEM, DARK, LIGHT }
+enum class LogoStyle { FULL_COLOR, ZENITH, GRAPHITE }
+
+@Serializable
+data class PairedComputer(
+    val id: String,
+    val name: String,
+    val lanHost: String,
+    val tailscaleHost: String? = null,
+    val port: Int = 4810,
+    val token: String = "",
+    val lastSeenIso: String? = null,
+    val isOnline: Boolean = false,
+    val isTailscaleActive: Boolean = false,
+    val agyVersion: String? = null
+) {
+    fun activeBaseUrl(): String {
+        val host = if (isTailscaleActive && !tailscaleHost.isNullOrBlank()) tailscaleHost else lanHost
+        return "http://$host:$port"
+    }
+
+    fun activeWsUrl(): String {
+        val host = if (isTailscaleActive && !tailscaleHost.isNullOrBlank()) tailscaleHost else lanHost
+        return "ws://$host:$port/ws?token=$token"
+    }
+}
+
+@Serializable
+data class ProjectInfo(
+    val name: String,
+    val driveFolderId: String? = null,
+    val fileCount: Int = 0,
+    val dirtyCount: Int = 0,
+    val lastSyncTimeMs: Long = 0L,
+    val gitBranch: String? = null,
+    val source: String = "Google Drive"
+)
+
+@Serializable
+data class ProjectFileNode(
+    val path: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long = 0L,
+    val isDirty: Boolean = false,
+    val changeStatus: String? = null // ADDED, MODIFIED, DELETED
+)
+
+@Serializable
+data class DiffFile(
+    val path: String,
+    val status: String, // MODIFIED, ADDED, DELETED
+    val additions: Int,
+    val deletions: Int,
+    val diff: String
+)
+
+@Serializable
+data class StepItem(
+    val title: String,
+    val done: Boolean = false,
+    val active: Boolean = false
+)
+
+@Serializable
+data class ToolCallRecord(
+    val id: String,
+    val name: String,
+    val summary: String,
+    val output: String = "",
+    val status: String = "done" // running, waiting, done, denied, error
+)
+
+@Serializable
+data class PendingApproval(
+    val id: String,
+    val kind: String, // WRITE_FILE, EDIT_FILE, DELETE_FILE, SHELL_COMMAND, QUESTION
+    val title: String,
+    val description: String,
+    val targetPath: String? = null,
+    val previewDiff: String? = null,
+    val options: List<String> = emptyList()
+)
+
+@Serializable
+data class ChatMessage(
+    val id: String,
+    val role: String, // user, assistant, system
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val toolCalls: List<ToolCallRecord> = emptyList(),
+    val artifactPath: String? = null,
+    val artifactTitle: String? = null,
+    val diffSummary: String? = null
+)
+
+@Serializable
+data class ConversationThread(
+    val id: String,
+    val title: String,
+    val projectName: String? = null,
+    val deviceId: String = "cloud-drive", // "cloud-drive" or paired PC id
+    val deviceLabel: String = "Cloud · Google Drive",
+    val model: String = "gemini-2.5-flash",
+    val effort: String = "high",
+    val permissionPreset: String = "REQUEST_REVIEW",
+    val status: String = "IDLE", // NEEDS_YOU, RUNNING, UNREAD, IDLE
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val messages: List<ChatMessage> = emptyList(),
+    val steps: List<StepItem> = emptyList(),
+    val pendingApproval: PendingApproval? = null
+) {
+    fun statusEnum(): ThreadStatus = runCatching { ThreadStatus.valueOf(status) }.getOrDefault(ThreadStatus.IDLE)
+}
+
+@Serializable
+data class DriveSyncFileRecord(
+    val relPath: String,
+    val driveFileId: String,
+    val md5: String,
+    val modifiedTime: String
+)
+
+@Serializable
+data class DriveProjectManifest(
+    val projectName: String,
+    val driveFolderId: String,
+    val lastSyncMs: Long,
+    val files: Map<String, DriveSyncFileRecord> = emptyMap()
+)
+
+@Serializable
+data class AppSettings(
+    val googleClientId: String = "",
+    val googleClientSecret: String = "",
+    val driveRootFolderName: String = "AntigravityControl",
+    val driveAccountEmail: String = "",
+    val driveAccessToken: String = "",
+    val driveRefreshToken: String = "",
+    val driveTokenExpiryMs: Long = 0L,
+    val geminiApiKey: String = "",
+    val defaultModel: String = "gemini-2.5-flash",
+    val defaultEffort: String = "high",
+    val defaultPermission: String = "REQUEST_REVIEW",
+    val requireBiometricForPc: Boolean = true,
+    val redactLockScreenNotifications: Boolean = true,
+    val autoSyncOnWifi: Boolean = true,
+    val themeMode: String = "DARK",
+    val logoStyle: String = "FULL_COLOR",
+    val pairedComputers: List<PairedComputer> = emptyList(),
+    val githubRepo: String = "doanlongarx/antigravity-control",
+    val githubToken: String = "",
+    val autoCheckUpdates: Boolean = true
+) {
+    fun isDriveSignedIn(): Boolean = driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
+}
+
+@Serializable
+data class ReleaseInfo(
+    val tagName: String,
+    val versionName: String,
+    val title: String,
+    val changelog: String,
+    val apkName: String,
+    val apkDownloadUrl: String,
+    val apkSizeBytes: Long,
+    val publishedAt: String,
+    val htmlUrl: String
+)
+
+enum class UpdateStatus {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    UPDATE_AVAILABLE,
+    DOWNLOADING,
+    READY_TO_INSTALL,
+    NEEDS_INSTALL_PERMISSION,
+    ERROR
+}
+
+data class UpdateState(
+    val status: UpdateStatus = UpdateStatus.IDLE,
+    val currentVersion: String = "1.0.0",
+    val latestRelease: ReleaseInfo? = null,
+    val downloadProgress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadedApkPath: String? = null,
+    val message: String? = null
+)

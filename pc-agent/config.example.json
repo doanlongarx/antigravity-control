@@ -1,0 +1,25 @@
+{
+  "deviceName": "My-Windows-PC",
+  "watchRoots": [
+    "D:\\Antigravity all APP"
+  ],
+  "driveRootFolderName": "AntigravityControl",
+  "syncIntervalSeconds": 20,
+  "debounceMs": 1200,
+  "maxFileSizeMB": 10,
+  "extraIgnorePatterns": [
+    "*.log",
+    "*.tmp"
+  ],
+  "googleOAuth": {
+    "clientId": "",
+    "clientSecret": ""
+  },
+  "bridge": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 4810,
+    "agyPath": "agy"
+  },
+  "geminiApiKeyForPairing": ""
+}

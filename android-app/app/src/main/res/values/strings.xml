@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Antigravity Control</string>
+    <string name="tile_new_run">Tác vụ mới</string>
+    <string name="shortcut_new_run">Tác vụ mới</string>
+    <string name="shortcut_scan_qr">Quét mã QR</string>
+    <string name="channel_needs_you_name">Cần bạn duyệt</string>
+    <string name="channel_needs_you_desc">Thông báo khi AI cần xác nhận sửa file, chạy lệnh hoặc trả lời câu hỏi</string>
+    <string name="channel_finished_name">Tác vụ hoàn tất</string>
+    <string name="channel_finished_desc">Thông báo khi tác vụ AI hoặc đồng bộ Google Drive hoàn tất</string>
+</resources>

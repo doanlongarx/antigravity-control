@@ -1,0 +1,270 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import WebSocket from 'ws';
+
+import { IgnoreFilter, listProjectFiles } from '../src/sync/ignoreFilter.js';
+import { DriveSyncEngine } from '../src/sync/syncEngine.js';
+import { SyncStateStore } from '../src/sync/syncState.js';
+import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
+import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
+import { AgyRunner } from '../src/bridge/agyRunner.js';
+import { hashBuffer } from '../src/utils/hash.js';
+
+function createTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+class MockDriveClient {
+  constructor() {
+    this.auth = { isSignedIn: () => true, getAccountInfo: () => ({ email: 'dev@example.com' }) };
+    this.nextId = 1;
+    this.nodes = new Map(); // id -> { id, parentId, name, mimeType, buf, md5Checksum, modifiedTime, trashed }
+  }
+
+  async ensureFolder(parentId, name) {
+    for (const node of this.nodes.values()) {
+      if (!node.trashed && node.parentId === parentId && node.name === name && node.mimeType === 'application/vnd.google-apps.folder') {
+        return node.id;
+      }
+    }
+    const id = `folder_${this.nextId++}`;
+    this.nodes.set(id, {
+      id,
+      parentId,
+      name,
+      mimeType: 'application/vnd.google-apps.folder',
+      modifiedTime: new Date().toISOString(),
+      trashed: false,
+    });
+    return id;
+  }
+
+  async ensureFolderPath(rootId, segments) {
+    let cur = rootId;
+    for (const s of segments) cur = await this.ensureFolder(cur, s);
+    return cur;
+  }
+
+  async listChildren(folderId) {
+    return Array.from(this.nodes.values()).filter((n) => !n.trashed && n.parentId === folderId);
+  }
+
+  async listTreeFiles(folderId, prefix = '') {
+    const out = [];
+    for (const child of await this.listChildren(folderId)) {
+      const relPath = prefix ? `${prefix}/${child.name}` : child.name;
+      if (child.mimeType === 'application/vnd.google-apps.folder') {
+        out.push(...(await this.listTreeFiles(child.id, relPath)));
+      } else {
+        out.push({
+          id: child.id,
+          name: child.name,
+          relPath,
+          md5Checksum: child.md5Checksum,
+          modifiedTime: child.modifiedTime,
+          size: child.buf.length,
+        });
+      }
+    }
+    return out;
+  }
+
+  async uploadFile(parentId, name, buffer, existingFileId = null) {
+    const id = existingFileId || `file_${this.nextId++}`;
+    const md5Checksum = hashBuffer(buffer, 'md5');
+    const modifiedTime = new Date(Date.now() + 1000).toISOString();
+    const existing = existingFileId ? this.nodes.get(existingFileId) : null;
+    const node = {
+      id,
+      parentId: existing ? existing.parentId : parentId,
+      name,
+      mimeType: 'text/plain',
+      buf: Buffer.from(buffer),
+      md5Checksum,
+      modifiedTime,
+      trashed: false,
+    };
+    this.nodes.set(id, node);
+    return { id, name, md5Checksum, modifiedTime, size: buffer.length };
+  }
+
+  async uploadLocalFile(projectFolderId, relPath, localFullPath, existingFileId = null) {
+    const parts = relPath.split('/');
+    const fileName = parts.pop();
+    const parentId = parts.length ? await this.ensureFolderPath(projectFolderId, parts) : projectFolderId;
+    return this.uploadFile(parentId, fileName, fs.readFileSync(localFullPath), existingFileId);
+  }
+
+  async downloadFileToPath(fileId, destFullPath) {
+    const node = this.nodes.get(fileId);
+    fs.mkdirSync(path.dirname(destFullPath), { recursive: true });
+    fs.writeFileSync(destFullPath, node.buf);
+    return node.buf;
+  }
+
+  async trashFile(fileId) {
+    const node = this.nodes.get(fileId);
+    if (node) node.trashed = true;
+  }
+
+  async upsertJsonFile(parentId, fileName, obj) {
+    const existing = (await this.listChildren(parentId)).find((c) => c.name === fileName);
+    return this.uploadFile(parentId, fileName, Buffer.from(JSON.stringify(obj)), existing?.id || null);
+  }
+}
+
+test('IgnoreFilter skips build/, .gradle/, node_modules/, .git/, .gitignore, and large files', () => {
+  const dir = createTempDir('agy-ignore-');
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'secrets.env\ncustom_out/\n');
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'build', 'outputs'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.gradle', 'caches'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'node_modules', 'ws'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.git', 'objects'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'custom_out'), { recursive: true });
+
+  fs.writeFileSync(path.join(dir, 'src', 'Main.kt'), 'fun main() {}');
+  fs.writeFileSync(path.join(dir, 'build', 'outputs', 'app.apk'), 'bin');
+  fs.writeFileSync(path.join(dir, '.gradle', 'caches', 'x.bin'), 'bin');
+  fs.writeFileSync(path.join(dir, 'node_modules', 'ws', 'index.js'), 'js');
+  fs.writeFileSync(path.join(dir, '.git', 'objects', 'abc'), 'git');
+  fs.writeFileSync(path.join(dir, 'secrets.env'), 'SECRET=1');
+  fs.writeFileSync(path.join(dir, 'custom_out', 'gen.txt'), 'out');
+
+  const { files } = listProjectFiles(dir);
+  const rels = files.map((f) => f.relPath).sort();
+  assert.deepEqual(rels, ['.gitignore', 'src/Main.kt']);
+
+  const filter = new IgnoreFilter({ projectRoot: dir, maxFileSizeMB: 1 });
+  assert.equal(filter.shouldIgnore('src/big.bin', false, 2 * 1024 * 1024), true);
+  assert.equal(filter.shouldIgnore('src/small.kt', false, 1024), false);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('DriveSyncEngine performs 2-way sync (PC -> Drive -> Android edits -> PC)', async () => {
+  const root = createTempDir('agy-sync-root-');
+  const statePath = path.join(root, '.state.json');
+  const projDir = path.join(root, 'DemoApp');
+  fs.mkdirSync(path.join(projDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(projDir, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'src', 'App.kt'), 'val v = 1\n');
+  fs.writeFileSync(path.join(projDir, 'node_modules', 'pkg', 'junk.js'), 'ignore me');
+
+  const config = {
+    deviceId: 'test-pc-1',
+    deviceName: 'Test-PC',
+    watchRoots: [root],
+    driveRootFolderName: 'AntigravityControl',
+    bridge: { enabled: true, port: 4810 },
+  };
+  const drive = new MockDriveClient();
+  const watcher = new WorkspaceFileWatcher(config);
+  const engine = new DriveSyncEngine({ config, driveClient: drive, watcher });
+  engine.stateStore = new SyncStateStore(statePath);
+
+  // 1. Initial sync uploads src/App.kt and ignores node_modules
+  const r1 = await engine.syncAll();
+  assert.equal(r1.status, 'synced');
+  assert.equal(r1.uploaded, 1);
+  assert.equal(r1.downloaded, 0);
+
+  // 2. Simulate Android editing src/App.kt and adding README.md directly on Google Drive while PC is off
+  const { projectsRootId } = await engine.ensureDriveRoots();
+  const demoFolderId = await drive.ensureFolder(projectsRootId, 'DemoApp');
+  const tree = await drive.listTreeFiles(demoFolderId);
+  const appFile = tree.find((f) => f.relPath === 'src/App.kt');
+  assert.ok(appFile);
+  await drive.uploadFile(null, 'App.kt', Buffer.from('val v = 2 // edited on Android\n'), appFile.id);
+  await drive.uploadFile(demoFolderId, 'README.md', Buffer.from('# Created on Android\n'), null);
+
+  // 3. PC boots back up and syncs -> pulls both changes!
+  const r2 = await engine.syncAll();
+  assert.equal(r2.downloaded, 2);
+  assert.equal(fs.readFileSync(path.join(projDir, 'src', 'App.kt'), 'utf8'), 'val v = 2 // edited on Android\n');
+  assert.equal(fs.readFileSync(path.join(projDir, 'README.md'), 'utf8'), '# Created on Android\n');
+
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('DesktopBridgeServer serves REST API, auth, file read/write, and WebSocket shell execution', async () => {
+  const root = createTempDir('agy-bridge-root-');
+  const projDir = path.join(root, 'HelloProj');
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'hello.txt'), 'world');
+
+  const config = {
+    deviceId: 'bridge-test',
+    deviceName: 'Bridge-PC',
+    watchRoots: [root],
+    bridge: { enabled: true, host: '127.0.0.1', port: 0, token: 'secret-token-123', agyPath: 'agy' },
+  };
+  const drive = new MockDriveClient();
+  const watcher = new WorkspaceFileWatcher(config);
+  const engine = new DriveSyncEngine({ config, driveClient: drive, watcher });
+  const agyRunner = new AgyRunner(config);
+  const bridge = new DesktopBridgeServer({
+    config,
+    watcher,
+    syncEngine: engine,
+    agyRunner,
+    driveAuth: drive.auth,
+  });
+
+  await bridge.start();
+  const port = bridge.server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Unauthorized check
+    const unauth = await fetch(`${baseUrl}/api/health`);
+    assert.equal(unauth.status, 401);
+
+    // Authorized health check
+    const healthRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Authorization: 'Bearer secret-token-123' },
+    });
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.deviceName, 'Bridge-PC');
+    assert.equal(health.projectCount, 1);
+
+    // File read & write
+    const putRes = await fetch(`${baseUrl}/api/projects/HelloProj/file`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer secret-token-123', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'notes.md', content: 'Updated via Bridge' }),
+    });
+    assert.equal(putRes.status, 200);
+    assert.equal(fs.readFileSync(path.join(projDir, 'notes.md'), 'utf8'), 'Updated via Bridge');
+
+    // WebSocket ping & shell_exec
+    const events = [];
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=secret-token-123`);
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'ping' }));
+        ws.send(JSON.stringify({ type: 'shell_exec', project: 'HelloProj', command: 'echo BRIDGE_OK' }));
+      });
+      ws.on('message', (data) => {
+        const msg = JSON.parse(data.toString());
+        events.push(msg);
+        if (msg.type === 'run_complete') {
+          ws.close();
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+
+    assert.ok(events.some((e) => e.type === 'pong'));
+    assert.ok(events.some((e) => e.type === 'run_event' && (e.text || '').includes('BRIDGE_OK')));
+  } finally {
+    watcher.stop();
+    bridge.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

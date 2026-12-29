@@ -1,0 +1,31 @@
+# Dependencies & Build outputs
+node_modules/
+build/
+.gradle/
+dist/
+out/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.log
+*.tmp
+
+# Local environment & secrets
+local.properties
+*.keystore
+*.jks
+.env
+.env.local
+config.json
+tokens.json
+sync-state.json
+
+# IDE & OS metadata
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+.antigravity-conflict-backup/

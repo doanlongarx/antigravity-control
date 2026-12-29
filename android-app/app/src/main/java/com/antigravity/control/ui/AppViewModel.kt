@@ -1,0 +1,845 @@
+package com.antigravity.control.ui
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.antigravity.control.AntigravityApp
+import com.antigravity.control.BuildConfig
+import com.antigravity.control.data.ai.ApprovalDecision
+import com.antigravity.control.data.model.AppSettings
+import com.antigravity.control.data.model.ChatMessage
+import com.antigravity.control.data.model.ConversationThread
+import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.GroupByMode
+import com.antigravity.control.data.model.PairedComputer
+import com.antigravity.control.data.model.PermissionPreset
+import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.model.StepItem
+import com.antigravity.control.data.model.ToolCallRecord
+import com.antigravity.control.data.model.UpdateState
+import com.antigravity.control.data.model.UpdateStatus
+import com.antigravity.control.system.AppUpdateManager
+import com.antigravity.control.system.NotificationHelper
+import com.antigravity.control.system.NotificationReplyBus
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.WebSocket
+import java.util.UUID
+
+data class UiState(
+    val selectedDeviceId: String = "all", // "all", "cloud-drive", or PC id
+    val selectedProjectName: String? = null,
+    val groupBy: GroupByMode = GroupByMode.STATUS,
+    val onlyNeedsYou: Boolean = false,
+    val showArchived: Boolean = false,
+    val searchQuery: String = "",
+    val projects: List<ProjectInfo> = emptyList(),
+    val isSyncingDrive: Boolean = false,
+    val syncStatusBanner: String? = null,
+    val snackbarMessage: String? = null,
+    val activeThreadId: String? = null,
+    val currentDiffs: List<DiffFile> = emptyList(),
+    val terminalOutput: String = "",
+    val terminalRunning: Boolean = false,
+    val unlockedPcIds: Set<String> = emptySet(),
+    val prefilledPrompt: String = ""
+)
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as AntigravityApp
+    val settings: StateFlow<AppSettings> = app.prefs.settings
+    val threads: StateFlow<List<ConversationThread>> = app.conversationStore.threads
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateState(currentVersion = BuildConfig.VERSION_NAME))
+    val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
+
+    private val activeJobs = mutableMapOf<String, Job>()
+    private val activeBridgeSockets = mutableMapOf<String, WebSocket>()
+    private val pendingApprovals = mutableMapOf<String, CompletableDeferred<ApprovalDecision>>()
+    private var terminalSocket: WebSocket? = null
+    private var terminalRunId: String? = null
+    private var updateDownloadJob: Job? = null
+
+    init {
+        refreshLocalProjects()
+        refreshPcHealth()
+        observeNotificationDirectReplies()
+        if (settings.value.autoCheckUpdates) {
+            checkForUpdates(silent = true)
+        }
+    }
+
+    private fun observeNotificationDirectReplies() {
+        viewModelScope.launch {
+            NotificationReplyBus.replies.collect { reply ->
+                val pending = pendingApprovals[reply.threadId]
+                if (pending != null) {
+                    val approved = !reply.text.lowercase().startsWith("từ chối") &&
+                        !reply.text.lowercase().startsWith("deny")
+                    resolveApproval(reply.threadId, ApprovalDecision(approved = approved, instruction = reply.text))
+                } else {
+                    sendMessageInThread(reply.threadId, reply.text)
+                }
+            }
+        }
+    }
+
+    fun showMessage(msg: String) {
+        _ui.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun clearMessage() {
+        _ui.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun setSearchQuery(q: String) = _ui.update { it.copy(searchQuery = q) }
+    fun setGroupBy(mode: GroupByMode) = _ui.update { it.copy(groupBy = mode) }
+    fun setOnlyNeedsYou(v: Boolean) = _ui.update { it.copy(onlyNeedsYou = v) }
+    fun setShowArchived(v: Boolean) = _ui.update { it.copy(showArchived = v) }
+    fun setSelectedDevice(id: String) = _ui.update { it.copy(selectedDeviceId = id) }
+    fun setSelectedProject(name: String?) = _ui.update { it.copy(selectedProjectName = name) }
+    fun setActiveThread(id: String?) {
+        _ui.update { it.copy(activeThreadId = id) }
+        if (id != null) {
+            app.conversationStore.updateById(id) { t ->
+                if (t.status == "UNREAD") t.copy(status = "IDLE") else t
+            }
+        }
+    }
+
+    fun markPcUnlocked(pcId: String) {
+        _ui.update { it.copy(unlockedPcIds = it.unlockedPcIds + pcId) }
+    }
+
+    fun setPrefilledPrompt(text: String) {
+        _ui.update { it.copy(prefilledPrompt = text) }
+    }
+
+    fun refreshLocalProjects() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = app.workspaceStorage.listProjects()
+            _ui.update { state ->
+                state.copy(
+                    projects = list,
+                    selectedProjectName = state.selectedProjectName ?: list.firstOrNull()?.name
+                )
+            }
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        app.prefs.update(transform)
+    }
+
+    fun launchGoogleDriveSignIn(context: Context) {
+        runCatching { app.googleDriveAuth.launchSignIn(context) }
+            .onFailure { showMessage(it.message ?: "Không thể mở trang đăng nhập Google") }
+    }
+
+    fun handleOAuthRedirect(uri: Uri) {
+        viewModelScope.launch {
+            val res = app.googleDriveAuth.handleAuthRedirect(uri)
+            res.onSuccess { email ->
+                showMessage("Đã đăng nhập Google Drive: $email")
+                syncWithGoogleDrive()
+            }.onFailure { err ->
+                showMessage("Đăng nhập Google thất bại: ${err.message}")
+            }
+        }
+    }
+
+    fun signOutGoogleDrive() {
+        app.googleDriveAuth.signOut()
+        showMessage("Đã đăng xuất Google Drive")
+    }
+
+    fun syncWithGoogleDrive() {
+        if (!settings.value.isDriveSignedIn()) {
+            showMessage("Chưa đăng nhập Google Drive. Vào Cài đặt để kết nối.")
+            return
+        }
+        if (_ui.value.isSyncingDrive) return
+
+        viewModelScope.launch {
+            _ui.update { it.copy(isSyncingDrive = true, syncStatusBanner = "Đang đồng bộ 2 chiều Google Drive…") }
+            runCatching { app.driveSyncManager.syncAll() }
+                .onSuccess { summary ->
+                    // Merge discovered PC devices from Drive into settings!
+                    if (summary.discoveredDevices.isNotEmpty()) {
+                        app.prefs.update { cur ->
+                            val merged = cur.pairedComputers.associateBy { it.id }.toMutableMap()
+                            for (d in summary.discoveredDevices) {
+                                val old = merged[d.id]
+                                merged[d.id] = if (old != null) {
+                                    old.copy(
+                                        name = d.name,
+                                        lanHost = d.lanHost,
+                                        tailscaleHost = d.tailscaleHost ?: old.tailscaleHost,
+                                        port = d.port,
+                                        lastSeenIso = d.lastSeenIso
+                                    )
+                                } else d
+                            }
+                            cur.copy(pairedComputers = merged.values.toList())
+                        }
+                    }
+                    refreshLocalProjects()
+                    refreshPcHealth()
+                    val msg = "Đồng bộ Drive xong: ${summary.projectsSynced} dự án (↓${summary.downloaded} ↑${summary.uploaded})"
+                    _ui.update { it.copy(isSyncingDrive = false, syncStatusBanner = msg) }
+                    showMessage(msg)
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(isSyncingDrive = false, syncStatusBanner = "Lỗi đồng bộ: ${err.message}") }
+                    showMessage("Lỗi đồng bộ Drive: ${err.message}")
+                }
+        }
+    }
+
+    fun pushProjectToDrive(projectName: String) {
+        if (!settings.value.isDriveSignedIn()) {
+            showMessage("Thay đổi đã lưu cục bộ. Đăng nhập Google Drive để đẩy lên đám mây.")
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isSyncingDrive = true) }
+            runCatching { app.driveSyncManager.syncSingleProject(projectName) }
+                .onSuccess { (dl, ul, del) ->
+                    refreshLocalProjects()
+                    loadProjectDiffs(projectName)
+                    _ui.update { it.copy(isSyncingDrive = false) }
+                    showMessage("Đã đồng bộ \"$projectName\" lên Google Drive (↑$ul ↓$dl ×$del)")
+                }
+                .onFailure { err ->
+                    _ui.update { it.copy(isSyncingDrive = false) }
+                    showMessage("Lỗi đẩy lên Drive: ${err.message}")
+                }
+        }
+    }
+
+    fun refreshPcHealth() {
+        viewModelScope.launch {
+            val pcs = settings.value.pairedComputers
+            if (pcs.isEmpty()) return@launch
+            val updated = pcs.map { pc ->
+                val health = app.desktopBridgeClient.checkHealth(pc)
+                pc.copy(
+                    isOnline = health.online,
+                    isTailscaleActive = health.viaTailscale,
+                    agyVersion = health.agyVersion ?: pc.agyVersion
+                )
+            }
+            app.prefs.update { it.copy(pairedComputers = updated) }
+        }
+    }
+
+    fun handleQrOrDeepLink(raw: String, context: Context): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("https://antigravity.google.com/") || trimmed.startsWith("https://antigravity.google/")) {
+            val tabs = CustomTabsIntent.Builder().setShowTitle(true).build()
+            tabs.launchUrl(context, Uri.parse(trimmed))
+            return "Đang mở liên kết Antigravity chính thức…"
+        }
+
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return "Mã QR không hợp lệ"
+        if (uri.scheme == "antigravity-control" && uri.host == "pair") {
+            val id = uri.getQueryParameter("id") ?: UUID.randomUUID().toString()
+            val name = uri.getQueryParameter("name") ?: "Windows PC"
+            val host = uri.getQueryParameter("host") ?: return "Thiếu địa chỉ IP máy tính"
+            val tailscale = uri.getQueryParameter("tailscale")
+            val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 4810
+            val token = uri.getQueryParameter("token").orEmpty()
+            val driveRoot = uri.getQueryParameter("driveRoot")
+            val googleClientId = uri.getQueryParameter("googleClientId")
+            val geminiKey = uri.getQueryParameter("geminiKey")
+
+            val pc = PairedComputer(
+                id = id,
+                name = name,
+                lanHost = host,
+                tailscaleHost = tailscale,
+                port = port,
+                token = token,
+                isOnline = true
+            )
+            app.prefs.update { cur ->
+                val others = cur.pairedComputers.filterNot { it.id == id || it.lanHost == host }
+                cur.copy(
+                    pairedComputers = listOf(pc) + others,
+                    driveRootFolderName = driveRoot?.ifBlank { cur.driveRootFolderName } ?: cur.driveRootFolderName,
+                    googleClientId = googleClientId?.ifBlank { cur.googleClientId } ?: cur.googleClientId,
+                    geminiApiKey = geminiKey?.ifBlank { cur.geminiApiKey } ?: cur.geminiApiKey
+                )
+            }
+            refreshPcHealth()
+            showMessage("Đã ghép đôi máy tính \"$name\" thành công!")
+            return "Đã ghép đôi \"$name\""
+        }
+
+        return "Không nhận diện được định dạng mã QR: $trimmed"
+    }
+
+    fun addManualComputer(name: String, lanHost: String, tailscaleHost: String, port: Int, token: String) {
+        val pc = PairedComputer(
+            id = UUID.randomUUID().toString(),
+            name = name.ifBlank { lanHost },
+            lanHost = lanHost.trim(),
+            tailscaleHost = tailscaleHost.trim().ifBlank { null },
+            port = port,
+            token = token.trim()
+        )
+        app.prefs.update { it.copy(pairedComputers = listOf(pc) + it.pairedComputers) }
+        refreshPcHealth()
+        showMessage("Đã thêm máy tính ${pc.name}")
+    }
+
+    fun removeComputer(pcId: String) {
+        app.prefs.update { it.copy(pairedComputers = it.pairedComputers.filterNot { pc -> pc.id == pcId }) }
+        if (_ui.value.selectedDeviceId == pcId) setSelectedDevice("all")
+    }
+
+    fun createProjectLocally(name: String) {
+        val clean = app.workspaceStorage.sanitizeProjectName(name)
+        app.workspaceStorage.writeWorkingFile(clean, "README.md", "# $clean\n\nTạo từ Antigravity Control (Android 8+).\n")
+        refreshLocalProjects()
+        setSelectedProject(clean)
+        if (settings.value.isDriveSignedIn()) {
+            pushProjectToDrive(clean)
+        } else {
+            showMessage("Đã tạo dự án \"$clean\" cục bộ")
+        }
+    }
+
+    fun listProjectFiles(projectName: String, subDir: String = "") =
+        app.workspaceStorage.listDirectoryNodes(projectName, subDir)
+
+    fun listAllRelativeFiles(projectName: String) =
+        app.workspaceStorage.listAllRelativeFiles(projectName)
+
+    fun readProjectFile(projectName: String, relPath: String): String =
+        runCatching { app.workspaceStorage.readWorkingFile(projectName, relPath) }.getOrDefault("")
+
+    fun saveProjectFile(projectName: String, relPath: String, content: String, autoPush: Boolean = true) {
+        app.workspaceStorage.writeWorkingFile(projectName, relPath, content)
+        refreshLocalProjects()
+        loadProjectDiffs(projectName)
+        if (autoPush && settings.value.isDriveSignedIn()) {
+            pushProjectToDrive(projectName)
+        } else {
+            showMessage("Đã lưu $relPath")
+        }
+    }
+
+    fun revertProjectFile(projectName: String, relPath: String) {
+        app.workspaceStorage.revertFile(projectName, relPath)
+        refreshLocalProjects()
+        loadProjectDiffs(projectName)
+        showMessage("Đã hoàn tác $relPath")
+    }
+
+    fun loadProjectDiffs(projectName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val activePc = settings.value.pairedComputers.find { it.id == _ui.value.selectedDeviceId && it.isOnline }
+            val diffs = if (activePc != null) {
+                runCatching { app.desktopBridgeClient.getGitDiff(activePc, projectName) }
+                    .getOrElse { app.workspaceStorage.computeProjectDiffs(projectName) }
+            } else {
+                app.workspaceStorage.computeProjectDiffs(projectName)
+            }
+            _ui.update { it.copy(currentDiffs = diffs) }
+        }
+    }
+
+    fun startNewThreadAndSend(
+        prompt: String,
+        projectName: String?,
+        model: String,
+        effort: String,
+        permissionPreset: PermissionPreset
+    ): String {
+        val deviceId = if (_ui.value.selectedDeviceId == "all") "cloud-drive" else _ui.value.selectedDeviceId
+        val pc = settings.value.pairedComputers.find { it.id == deviceId }
+        val usePcBridge = pc != null && pc.isOnline
+
+        val resolvedDeviceId = if (usePcBridge) pc!!.id else "cloud-drive"
+        val resolvedLabel = if (usePcBridge) "${pc!!.name} · Bridge" else "Cloud · Google Drive"
+
+        val thread = ConversationThread(
+            id = UUID.randomUUID().toString(),
+            title = prompt.trim().take(54).ifBlank { "Tác vụ mới" },
+            projectName = projectName,
+            deviceId = resolvedDeviceId,
+            deviceLabel = resolvedLabel,
+            model = model,
+            effort = effort,
+            permissionPreset = permissionPreset.name,
+            status = "RUNNING",
+            updatedAtMs = System.currentTimeMillis()
+        )
+        app.conversationStore.upsert(thread)
+        _ui.update { it.copy(activeThreadId = thread.id) }
+        sendMessageInThread(thread.id, prompt)
+        return thread.id
+    }
+
+    fun sendMessageInThread(threadId: String, prompt: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return
+
+        // Quick slash shortcut: /sync
+        if (trimmed.equals("/sync", ignoreCase = true)) {
+            syncWithGoogleDrive()
+            return
+        }
+
+        val current = app.conversationStore.getById(threadId) ?: return
+        val userMsg = ChatMessage(id = UUID.randomUUID().toString(), role = "user", text = trimmed)
+        val updated = current.copy(
+            messages = current.messages + userMsg,
+            status = "RUNNING",
+            updatedAtMs = System.currentTimeMillis(),
+            pendingApproval = null
+        )
+        app.conversationStore.upsert(updated)
+
+        val pc = settings.value.pairedComputers.find { it.id == updated.deviceId && it.isOnline }
+        if (pc != null) {
+            runViaDesktopBridge(updated, pc, trimmed)
+        } else {
+            runViaCloudGeminiAgent(updated, trimmed)
+        }
+    }
+
+    private fun runViaCloudGeminiAgent(thread: ConversationThread, prompt: String) {
+        activeJobs[thread.id]?.cancel()
+        val job = viewModelScope.launch {
+            val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
+                .getOrDefault(PermissionPreset.REQUEST_REVIEW)
+
+            val collectedTools = mutableListOf<ToolCallRecord>()
+            runCatching {
+                app.geminiAgentEngine.runAgentTurn(
+                    projectName = thread.projectName,
+                    history = thread.messages.dropLast(1),
+                    userPrompt = prompt,
+                    model = thread.model,
+                    effort = thread.effort,
+                    permissionPreset = preset,
+                    onStepUpdate = { steps ->
+                        app.conversationStore.updateById(thread.id) { it.copy(steps = steps) }
+                    },
+                    onToolEvent = { record ->
+                        val idx = collectedTools.indexOfFirst { it.id == record.id }
+                        if (idx >= 0) collectedTools[idx] = record else collectedTools.add(record)
+                    },
+                    onRequestApproval = { approval ->
+                        val deferred = CompletableDeferred<ApprovalDecision>()
+                        pendingApprovals[thread.id] = deferred
+                        app.conversationStore.updateById(thread.id) {
+                            it.copy(status = "NEEDS_YOU", pendingApproval = approval)
+                        }
+                        NotificationHelper.notifyNeedsYou(
+                            context = app,
+                            threadId = thread.id,
+                            title = thread.title,
+                            summary = approval.description,
+                            redactOnLockScreen = settings.value.redactLockScreenNotifications
+                        )
+                        try {
+                            deferred.await()
+                        } finally {
+                            pendingApprovals.remove(thread.id)
+                            app.conversationStore.updateById(thread.id) {
+                                it.copy(status = "RUNNING", pendingApproval = null)
+                            }
+                        }
+                    }
+                )
+            }.onSuccess { result ->
+                val diffSummary = if (result.modifiedPaths.isNotEmpty() && !thread.projectName.isNullOrBlank()) {
+                    val diffs = app.workspaceStorage.computeProjectDiffs(thread.projectName)
+                    val add = diffs.sumOf { it.additions }
+                    val del = diffs.sumOf { it.deletions }
+                    "${diffs.size} tệp thay đổi (+$add -$del)"
+                } else null
+
+                val replyMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = "assistant",
+                    text = result.finalText,
+                    toolCalls = result.toolCalls,
+                    artifactPath = result.artifactPath,
+                    artifactTitle = result.artifactPath?.substringAfterLast('/'),
+                    diffSummary = diffSummary
+                )
+
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(
+                        messages = cur.messages + replyMsg,
+                        status = if (_ui.value.activeThreadId == thread.id) "IDLE" else "UNREAD",
+                        updatedAtMs = System.currentTimeMillis(),
+                        pendingApproval = null
+                    )
+                }
+                refreshLocalProjects()
+                if (result.modifiedPaths.isNotEmpty() && !thread.projectName.isNullOrBlank()) {
+                    loadProjectDiffs(thread.projectName)
+                }
+                NotificationHelper.notifyFinished(
+                    context = app,
+                    threadId = thread.id,
+                    title = thread.title,
+                    summary = result.finalText.take(140),
+                    redactOnLockScreen = settings.value.redactLockScreenNotifications
+                )
+            }.onFailure { err ->
+                val errMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = "assistant",
+                    text = "⚠️ Không thể hoàn thành tác vụ: ${err.message}"
+                )
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(
+                        messages = cur.messages + errMsg,
+                        status = "IDLE",
+                        updatedAtMs = System.currentTimeMillis(),
+                        pendingApproval = null
+                    )
+                }
+            }
+        }
+        activeJobs[thread.id] = job
+    }
+
+    private fun runViaDesktopBridge(thread: ConversationThread, pc: PairedComputer, prompt: String) {
+        val streamMsgId = UUID.randomUUID().toString()
+        val buffer = StringBuilder()
+
+        app.conversationStore.updateById(thread.id) { cur ->
+            cur.copy(
+                steps = listOf(StepItem("Đang chạy agy CLI trực tiếp trên ${pc.name}", done = false, active = true)),
+                messages = cur.messages + ChatMessage(id = streamMsgId, role = "assistant", text = "⏳ Đang kết nối ${pc.name}…")
+            )
+        }
+
+        val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
+            .getOrDefault(PermissionPreset.REQUEST_REVIEW)
+
+        val payload = if (prompt.startsWith("/build ")) {
+            app.desktopBridgeClient.buildShellExecPayload(thread.projectName, prompt.removePrefix("/build ").trim())
+        } else {
+            app.desktopBridgeClient.buildAgyRunPayload(
+                project = thread.projectName,
+                prompt = prompt,
+                model = null,
+                effort = thread.effort,
+                mode = preset.cliMode
+            )
+        }
+
+        val ws = app.desktopBridgeClient.openStreamingSession(
+            pc = pc,
+            payloadJson = payload,
+            onEvent = { ev ->
+                if (ev.text.isNotBlank()) {
+                    if (buffer.isNotEmpty()) buffer.append("\n")
+                    buffer.append(ev.text)
+                    val snapshot = buffer.toString()
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(
+                            messages = cur.messages.map { m ->
+                                if (m.id == streamMsgId) m.copy(text = snapshot) else m
+                            }
+                        )
+                    }
+                }
+                if (ev.type == "run_complete") {
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(
+                            status = "IDLE",
+                            steps = listOf(StepItem("Hoàn tất trên ${pc.name} (mã thoát ${ev.exitCode ?: 0})", done = true)),
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                    NotificationHelper.notifyFinished(
+                        app,
+                        thread.id,
+                        thread.title,
+                        "Đã hoàn tất tác vụ trên ${pc.name}",
+                        settings.value.redactLockScreenNotifications
+                    )
+                }
+            },
+            onClosed = {
+                activeBridgeSockets.remove(thread.id)
+                app.conversationStore.updateById(thread.id) { cur ->
+                    if (cur.status == "RUNNING") cur.copy(status = "IDLE") else cur
+                }
+            },
+            onFailure = { err ->
+                activeBridgeSockets.remove(thread.id)
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(
+                        status = "IDLE",
+                        messages = cur.messages.map { m ->
+                            if (m.id == streamMsgId) {
+                                m.copy(text = "⚠️ Lỗi Desktop Bridge (${pc.name}): $err\n\nBạn có thể chuyển sang **Cloud · Google Drive** để tiếp tục làm việc ngay cả khi PC tắt.")
+                            } else m
+                        }
+                    )
+                }
+            }
+        )
+        activeBridgeSockets[thread.id] = ws
+    }
+
+    fun resolveApproval(threadId: String, decision: ApprovalDecision) {
+        pendingApprovals[threadId]?.complete(decision)
+    }
+
+    fun stopThread(threadId: String) {
+        activeJobs[threadId]?.cancel()
+        activeJobs.remove(threadId)
+        activeBridgeSockets[threadId]?.close(1000, "Cancelled by user")
+        activeBridgeSockets.remove(threadId)
+        pendingApprovals[threadId]?.complete(ApprovalDecision(approved = false, instruction = "Người dùng đã dừng tác vụ"))
+        app.conversationStore.updateById(threadId) {
+            it.copy(status = "IDLE", pendingApproval = null)
+        }
+    }
+
+    fun togglePinThread(threadId: String) {
+        app.conversationStore.updateById(threadId) { it.copy(pinned = !it.pinned) }
+    }
+
+    fun toggleArchiveThread(threadId: String) {
+        app.conversationStore.updateById(threadId) { it.copy(archived = !it.archived) }
+    }
+
+    fun deleteThread(threadId: String) {
+        stopThread(threadId)
+        app.conversationStore.delete(threadId)
+        if (_ui.value.activeThreadId == threadId) _ui.update { it.copy(activeThreadId = null) }
+    }
+
+    // Optional Desktop Bridge Live Build / Terminal Runner
+    fun runBridgeTerminalCommand(pc: PairedComputer, projectName: String?, command: String) {
+        stopBridgeTerminal()
+        _ui.update {
+            it.copy(
+                terminalRunning = true,
+                terminalOutput = "$ $command\n[PC: ${pc.name} | Dự án: ${projectName ?: "Root"}]\n\n"
+            )
+        }
+        val payload = app.desktopBridgeClient.buildShellExecPayload(projectName, command)
+        terminalSocket = app.desktopBridgeClient.openStreamingSession(
+            pc = pc,
+            payloadJson = payload,
+            onEvent = { ev ->
+                if (ev.runId != null) terminalRunId = ev.runId
+                if (ev.text.isNotBlank()) {
+                    _ui.update { it.copy(terminalOutput = it.terminalOutput + ev.text) }
+                }
+                if (ev.type == "run_complete") {
+                    _ui.update {
+                        it.copy(
+                            terminalRunning = false,
+                            terminalOutput = it.terminalOutput + "\n\n[Hoàn tất — Exit code: ${ev.exitCode ?: 0}]\n"
+                        )
+                    }
+                }
+            },
+            onClosed = {
+                _ui.update { it.copy(terminalRunning = false) }
+            },
+            onFailure = { err ->
+                _ui.update {
+                    it.copy(
+                        terminalRunning = false,
+                        terminalOutput = it.terminalOutput + "\n[Lỗi kết nối: $err]\n"
+                    )
+                }
+            }
+        )
+    }
+
+    fun stopBridgeTerminal() {
+        val runId = terminalRunId
+        if (runId != null) {
+            terminalSocket?.send(app.desktopBridgeClient.buildStopPayload(runId))
+        }
+        terminalSocket?.close(1000, "Stopped")
+        terminalSocket = null
+        terminalRunId = null
+        _ui.update { it.copy(terminalRunning = false) }
+    }
+
+    // --- Direct In-App Update via GitHub Releases (Android 8.0+) ---
+
+    fun checkForUpdates(silent: Boolean = false) {
+        val repo = settings.value.githubRepo.trim()
+        val token = settings.value.githubToken.trim()
+        if (repo.isBlank()) {
+            if (!silent) showMessage("Chưa nhập tên GitHub repo (owner/repo)")
+            return
+        }
+
+        viewModelScope.launch {
+            _updateState.update {
+                it.copy(
+                    status = UpdateStatus.CHECKING,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    message = "Đang kiểm tra bản phát hành mới trên GitHub…"
+                )
+            }
+            runCatching { app.appUpdateManager.fetchLatestRelease(repo, token) }
+                .onSuccess { release ->
+                    if (release == null) {
+                        _updateState.update {
+                            it.copy(
+                                status = UpdateStatus.UP_TO_DATE,
+                                latestRelease = null,
+                                message = "Chưa có bản phát hành (Release) nào trên $repo"
+                            )
+                        }
+                        if (!silent) showMessage("Chưa có bản phát hành mới trên GitHub")
+                    } else if (AppUpdateManager.isNewerVersion(release.versionName, BuildConfig.VERSION_NAME)) {
+                        _updateState.update {
+                            it.copy(
+                                status = UpdateStatus.UPDATE_AVAILABLE,
+                                latestRelease = release,
+                                message = "Có phiên bản mới ${release.tagName} (hiện tại v${BuildConfig.VERSION_NAME})"
+                            )
+                        }
+                        if (!silent) showMessage("Có phiên bản mới ${release.tagName}!")
+                    } else {
+                        _updateState.update {
+                            it.copy(
+                                status = UpdateStatus.UP_TO_DATE,
+                                latestRelease = release,
+                                message = "Bạn đang dùng phiên bản mới nhất (v${BuildConfig.VERSION_NAME})"
+                            )
+                        }
+                        if (!silent) showMessage("Bạn đang dùng bản mới nhất (v${BuildConfig.VERSION_NAME})")
+                    }
+                }
+                .onFailure { err ->
+                    _updateState.update {
+                        it.copy(
+                            status = if (silent) UpdateStatus.IDLE else UpdateStatus.ERROR,
+                            message = if (silent) null else "Không thể kiểm tra cập nhật: ${err.message}"
+                        )
+                    }
+                    if (!silent) showMessage("Lỗi kiểm tra cập nhật: ${err.message}")
+                }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val release = _updateState.value.latestRelease ?: return
+        if (release.apkDownloadUrl.isBlank()) {
+            showMessage("Bản phát hành ${release.tagName} chưa đính kèm tệp .apk")
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateState.update {
+                it.copy(
+                    status = UpdateStatus.DOWNLOADING,
+                    downloadProgress = 0f,
+                    downloadedBytes = 0L,
+                    totalBytes = release.apkSizeBytes,
+                    message = "Đang tải ${release.apkName}…"
+                )
+            }
+            runCatching {
+                app.appUpdateManager.downloadApk(
+                    release = release,
+                    githubToken = settings.value.githubToken
+                ) { downloaded, total, progress ->
+                    _updateState.update {
+                        it.copy(
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                            downloadProgress = progress
+                        )
+                    }
+                }
+            }.onSuccess { apkFile ->
+                _updateState.update {
+                    it.copy(
+                        downloadedApkPath = apkFile.absolutePath,
+                        downloadProgress = 1f
+                    )
+                }
+                triggerInstallDownloadedApk(context)
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(
+                        status = UpdateStatus.ERROR,
+                        message = "Tải bản cập nhật thất bại: ${err.message}"
+                    )
+                }
+                showMessage("Tải cập nhật thất bại: ${err.message}")
+            }
+        }
+    }
+
+    fun triggerInstallDownloadedApk(context: Context) {
+        val path = _updateState.value.downloadedApkPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            _updateState.update {
+                it.copy(status = UpdateStatus.UPDATE_AVAILABLE, downloadedApkPath = null)
+            }
+            return
+        }
+
+        if (!app.appUpdateManager.canRequestPackageInstalls()) {
+            _updateState.update {
+                it.copy(
+                    status = UpdateStatus.NEEDS_INSTALL_PERMISSION,
+                    message = "Cần bật quyền \"Cài đặt ứng dụng không xác định\" cho Antigravity Control trên Android 8+."
+                )
+            }
+            runCatching { context.startActivity(app.appUpdateManager.buildInstallPermissionIntent()) }
+            return
+        }
+
+        _updateState.update {
+            it.copy(
+                status = UpdateStatus.READY_TO_INSTALL,
+                message = "Đang mở trình cài đặt Android…"
+            )
+        }
+        runCatching { app.appUpdateManager.installApk(file) }
+            .onFailure { err -> showMessage("Không thể mở trình cài đặt APK: ${err.message}") }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateState.update {
+            it.copy(
+                status = if (it.latestRelease != null) UpdateStatus.UPDATE_AVAILABLE else UpdateStatus.IDLE,
+                downloadProgress = 0f
+            )
+        }
+    }
+}

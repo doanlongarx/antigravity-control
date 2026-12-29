@@ -1,0 +1,489 @@
+package com.antigravity.control.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.antigravity.control.data.model.AppSettings
+import com.antigravity.control.data.model.AppThemeMode
+import com.antigravity.control.data.model.LogoStyle
+import com.antigravity.control.data.model.UpdateState
+import com.antigravity.control.data.model.UpdateStatus
+import com.antigravity.control.ui.components.formatMb
+import com.antigravity.control.ui.theme.AgyColors
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    updateState: UpdateState,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onSignInDrive: () -> Unit,
+    onSignOutDrive: () -> Unit,
+    onSyncDriveNow: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onAddManualPc: (name: String, lanHost: String, tailscaleHost: String, port: Int, token: String) -> Unit,
+    onRemovePc: (String) -> Unit,
+    onOpenOfficialWeb: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onBack: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var clientId by remember(settings.googleClientId) { mutableStateOf(settings.googleClientId) }
+    var clientSecret by remember(settings.googleClientSecret) { mutableStateOf(settings.googleClientSecret) }
+    var driveFolder by remember(settings.driveRootFolderName) { mutableStateOf(settings.driveRootFolderName) }
+    var geminiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var githubRepo by remember(settings.githubRepo) { mutableStateOf(settings.githubRepo) }
+    var githubToken by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
+    var showAddPcDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(cs.background)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Quay lại")
+            }
+            Text("Cài đặt Antigravity Control", style = MaterialTheme.typography.titleMedium)
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Section 1: Cloud-First Google Drive Sync
+            SettingsCard(title = "1. Google Drive Sync (Cloud-First)") {
+                Text(
+                    text = if (settings.isDriveSignedIn()) {
+                        "Đã kết nối: ${settings.driveAccountEmail.ifBlank { "Google Account" }}"
+                    } else {
+                        "Chưa kết nối Google Drive. Đăng nhập để mở, sửa mã nguồn & đồng bộ 2 chiều ngay cả khi tắt PC."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (settings.isDriveSignedIn()) AgyColors.ConnectedGreen else cs.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = clientId,
+                    onValueChange = { clientId = it },
+                    label = { Text("Google OAuth Client ID") },
+                    placeholder = { Text("xxxx.apps.googleusercontent.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = clientSecret,
+                    onValueChange = { clientSecret = it },
+                    label = { Text("Client Secret (tùy chọn)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = driveFolder,
+                    onValueChange = { driveFolder = it },
+                    label = { Text("Thư mục gốc trên Google Drive") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    googleClientId = clientId.trim(),
+                                    googleClientSecret = clientSecret.trim(),
+                                    driveRootFolderName = driveFolder.trim().ifBlank { "AntigravityControl" }
+                                )
+                            }
+                            onSignInDrive()
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(if (settings.isDriveSignedIn()) "Kết nối lại Drive" else "Đăng nhập Drive")
+                    }
+
+                    if (settings.isDriveSignedIn()) {
+                        OutlinedButton(onClick = onSyncDriveNow, shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.Outlined.CloudSync, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Đồng bộ")
+                        }
+                    }
+                }
+                if (settings.isDriveSignedIn()) {
+                    TextButton(onClick = onSignOutDrive) {
+                        Text("Đăng xuất Google Drive", color = AgyColors.DangerRed)
+                    }
+                }
+            }
+
+            // Section 2: Cloud AI Agent (Works when PC is OFF)
+            SettingsCard(title = "2. AI Agent Cloud (Hoạt động khi PC tắt)") {
+                Text(
+                    text = "Nhập Gemini API Key (Google AI Studio) để AI đọc, tìm kiếm, chỉnh sửa dự án Google Drive trực tiếp trên Android 8+.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = geminiKey,
+                    onValueChange = { geminiKey = it },
+                    label = { Text("Gemini API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { onUpdateSettings { it.copy(geminiApiKey = geminiKey.trim()) } },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Lưu API Key")
+                }
+            }
+
+            // Section 3: Optional PC Desktop Bridge (LAN / Tailscale)
+            SettingsCard(title = "3. Desktop Bridge (Tùy chọn khi bật PC)") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onOpenQrScanner,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Quét QR từ PC")
+                    }
+                    OutlinedButton(
+                        onClick = { showAddPcDialog = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Nhập IP tay")
+                    }
+                }
+
+                if (settings.pairedComputers.isEmpty()) {
+                    Text(
+                        "Chưa ghép đôi máy tính nào. Bạn vẫn có thể làm việc hoàn toàn qua Google Drive.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                } else {
+                    settings.pairedComputers.forEach { pc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cs.background)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(pc.name, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = "${pc.lanHost}:${pc.port}${pc.tailscaleHost?.let { " · TS: $it" } ?: ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (pc.isOnline) AgyColors.ConnectedGreen else cs.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onRemovePc(pc.id) }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Xóa", tint = AgyColors.DangerRed)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Yêu cầu vân tay / khóa màn hình", style = MaterialTheme.typography.bodyMedium)
+                        Text("Bảo vệ phiên kết nối Desktop Bridge", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = settings.requireBiometricForPc,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(requireBiometricForPc = v) } }
+                    )
+                }
+            }
+
+            // Section 4: Appearance & Privacy Notifications
+            SettingsCard(title = "4. Giao diện & Thông báo Android 8+") {
+                Text("Chủ đề", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.themeMode == mode.name,
+                            onClick = { onUpdateSettings { it.copy(themeMode = mode.name) } },
+                            label = {
+                                Text(
+                                    when (mode) {
+                                        AppThemeMode.DARK -> "Tối"
+                                        AppThemeMode.LIGHT -> "Sáng"
+                                        AppThemeMode.SYSTEM -> "Hệ thống"
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Text("Biểu tượng Antigravity", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LogoStyle.entries.forEach { st ->
+                        FilterChip(
+                            selected = settings.logoStyle == st.name,
+                            onClick = { onUpdateSettings { it.copy(logoStyle = st.name) } },
+                            label = {
+                                Text(
+                                    when (st) {
+                                        LogoStyle.FULL_COLOR -> "Full color"
+                                        LogoStyle.ZENITH -> "Zenith"
+                                        LogoStyle.GRAPHITE -> "Graphite"
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ẩn nội dung trên màn hình khóa", style = MaterialTheme.typography.bodyMedium)
+                        Text("Che tên dự án và chi tiết lệnh duyệt khi điện thoại đang khóa", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = settings.redactLockScreenNotifications,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(redactLockScreenNotifications = v) } }
+                    )
+                }
+            }
+
+            // Section 5: Direct In-App Update (GitHub Releases)
+            SettingsCard(title = "5. Cập nhật trực tiếp trong ứng dụng") {
+                Text(
+                    text = "Phiên bản hiện tại: v${updateState.currentVersion}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (!updateState.message.isNullOrBlank()) {
+                    Text(
+                        text = updateState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (updateState.status) {
+                            UpdateStatus.UPDATE_AVAILABLE, UpdateStatus.READY_TO_INSTALL -> AgyColors.ConnectedGreen
+                            UpdateStatus.ERROR, UpdateStatus.NEEDS_INSTALL_PERMISSION -> AgyColors.NeedsYouOrange
+                            else -> cs.onSurfaceVariant
+                        }
+                    )
+                }
+
+                if (updateState.status == UpdateStatus.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { updateState.downloadProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Đang tải ${(updateState.downloadProgress * 100).toInt()}% (${formatMb(updateState.downloadedBytes)} / ${formatMb(updateState.totalBytes)})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.primary
+                    )
+                }
+
+                OutlinedTextField(
+                    value = githubRepo,
+                    onValueChange = { githubRepo = it },
+                    label = { Text("GitHub Repository (owner/repo)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = githubToken,
+                    onValueChange = { githubToken = it },
+                    label = { Text("GitHub Token (chỉ cần nếu repo Private)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Tự kiểm tra cập nhật khi mở app", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = settings.autoCheckUpdates,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(autoCheckUpdates = v) } }
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    githubRepo = githubRepo.trim().ifBlank { "doanlongarx/antigravity-control" },
+                                    githubToken = githubToken.trim()
+                                )
+                            }
+                            onCheckUpdates()
+                        },
+                        enabled = updateState.status != UpdateStatus.CHECKING && updateState.status != UpdateStatus.DOWNLOADING,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (updateState.status == UpdateStatus.CHECKING) "Đang kiểm tra…" else "Kiểm tra cập nhật")
+                    }
+
+                    if (updateState.latestRelease != null &&
+                        (updateState.status == UpdateStatus.UPDATE_AVAILABLE ||
+                            updateState.status == UpdateStatus.READY_TO_INSTALL ||
+                            updateState.status == UpdateStatus.NEEDS_INSTALL_PERMISSION)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenUpdateDialog,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cập nhật")
+                        }
+                    }
+                }
+            }
+
+            // Section 6: Official Antigravity Web Dashboard shortcut
+            SettingsCard(title = "6. Google Antigravity Web chính thức") {
+                Text(
+                    "Mở bảng điều khiển chính thức antigravity.google.com qua Chrome Custom Tabs (hỗ trợ Google Sign-In & Remote Agents trên Android 8+).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onOpenOfficialWeb,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Mở antigravity.google.com")
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showAddPcDialog) {
+        var name by remember { mutableStateOf("My-Windows-PC") }
+        var lanHost by remember { mutableStateOf("192.168.1.") }
+        var tsHost by remember { mutableStateOf("") }
+        var port by remember { mutableStateOf("4810") }
+        var token by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showAddPcDialog = false },
+            title = { Text("Thêm PC Desktop Bridge") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Tên máy tính") }, singleLine = true)
+                    OutlinedTextField(value = lanHost, onValueChange = { lanHost = it }, label = { Text("IP LAN (vd: 192.168.1.10)") }, singleLine = true)
+                    OutlinedTextField(value = tsHost, onValueChange = { tsHost = it }, label = { Text("IP Tailscale (tùy chọn 100.x.y.z)") }, singleLine = true)
+                    OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Cổng (mặc định 4810)") }, singleLine = true)
+                    OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Bridge Token") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onAddManualPc(name, lanHost, tsHost, port.toIntOrNull() ?: 4810, token)
+                    showAddPcDialog = false
+                }) { Text("Lưu PC") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddPcDialog = false }) { Text("Hủy") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(cs.surface)
+            .border(1.dp, cs.outline, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = cs.primary)
+        content()
+    }
+}

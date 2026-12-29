@@ -1,0 +1,195 @@
+package com.antigravity.control.data.bridge
+
+import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.PairedComputer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+data class BridgeHealth(
+    val online: Boolean,
+    val viaTailscale: Boolean,
+    val deviceName: String = "",
+    val agyVersion: String? = null,
+    val projectCount: Int = 0
+)
+
+data class BridgeStreamEvent(
+    val type: String,
+    val runId: String? = null,
+    val kind: String? = null,
+    val text: String = "",
+    val exitCode: Int? = null
+)
+
+class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val fastHttp = baseHttp.newBuilder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(4000, TimeUnit.MILLISECONDS)
+        .build()
+
+    /**
+     * Checks LAN IP first; if unreachable (e.g. away from home Wi-Fi), automatically tries Tailscale IP!
+     */
+    suspend fun checkHealth(pc: PairedComputer): BridgeHealth = withContext(Dispatchers.IO) {
+        val candidates = buildList {
+            if (pc.lanHost.isNotBlank()) add(pc.lanHost to false)
+            if (!pc.tailscaleHost.isNullOrBlank()) add(pc.tailscaleHost to true)
+        }
+
+        for ((host, isTs) in candidates) {
+            val req = Request.Builder()
+                .url("http://$host:${pc.port}/api/health")
+                .header("Authorization", "Bearer ${pc.token}")
+                .build()
+            val health = runCatching {
+                fastHttp.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+                    BridgeHealth(
+                        online = true,
+                        viaTailscale = isTs,
+                        deviceName = obj["deviceName"]?.jsonPrimitive?.content ?: pc.name,
+                        agyVersion = obj["agyVersion"]?.jsonPrimitive?.content,
+                        projectCount = obj["projectCount"]?.jsonPrimitive?.intOrNull ?: 0
+                    )
+                }
+            }.getOrNull()
+            if (health != null) return@withContext health
+        }
+
+        BridgeHealth(online = false, viaTailscale = false, deviceName = pc.name)
+    }
+
+    suspend fun getGitDiff(pc: PairedComputer, projectName: String): List<DiffFile> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(projectName, "UTF-8")
+        val req = Request.Builder()
+            .url("${pc.activeBaseUrl()}/api/projects/$encoded/diff")
+            .header("Authorization", "Bearer ${pc.token}")
+            .build()
+        baseHttp.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("Bridge diff lỗi (${res.code})")
+            val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+            val arr = obj["files"]?.jsonArray ?: return@use emptyList()
+            arr.map { item ->
+                val f = item.jsonObject
+                DiffFile(
+                    path = f["path"]?.jsonPrimitive?.content.orEmpty(),
+                    status = f["status"]?.jsonPrimitive?.content ?: "MODIFIED",
+                    additions = f["additions"]?.jsonPrimitive?.intOrNull ?: 0,
+                    deletions = f["deletions"]?.jsonPrimitive?.intOrNull ?: 0,
+                    diff = f["diff"]?.jsonPrimitive?.content.orEmpty()
+                )
+            }
+        }
+    }
+
+    suspend fun triggerPcDriveSync(pc: PairedComputer): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${pc.activeBaseUrl()}/api/sync")
+            .header("Authorization", "Bearer ${pc.token}")
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        baseHttp.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) error("Lỗi gọi PC sync (${res.code}): $raw")
+            raw
+        }
+    }
+
+    fun openStreamingSession(
+        pc: PairedComputer,
+        payloadJson: String,
+        onEvent: (BridgeStreamEvent) -> Unit,
+        onClosed: () -> Unit,
+        onFailure: (String) -> Unit
+    ): WebSocket {
+        val req = Request.Builder()
+            .url(pc.activeWsUrl())
+            .build()
+
+        return baseHttp.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(payloadJson)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching {
+                    val obj = json.parseToJsonElement(text).jsonObject
+                    val type = obj["type"]?.jsonPrimitive?.content.orEmpty()
+                    val runId = obj["runId"]?.jsonPrimitive?.content
+                    val kind = obj["kind"]?.jsonPrimitive?.content
+                    val exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull
+
+                    val renderedText = when {
+                        kind == "agy_json" && obj["data"] != null -> {
+                            val d = obj["data"]!!.jsonObject
+                            d["text"]?.jsonPrimitive?.content
+                                ?: d["message"]?.jsonPrimitive?.content
+                                ?: d["delta"]?.jsonPrimitive?.content
+                                ?: d["result"]?.jsonPrimitive?.content
+                                ?: d.toString()
+                        }
+                        else -> obj["text"]?.jsonPrimitive?.content ?: obj["message"]?.jsonPrimitive?.content.orEmpty()
+                    }
+
+                    onEvent(BridgeStreamEvent(type, runId, kind, renderedText, exitCode))
+                    if (type == "run_complete") {
+                        webSocket.close(1000, "Done")
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onClosed()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onFailure(t.message ?: "Mất kết nối Desktop Bridge")
+            }
+        })
+    }
+
+    fun buildAgyRunPayload(
+        project: String?,
+        prompt: String,
+        model: String?,
+        effort: String?,
+        mode: String?
+    ): String = buildJsonObject {
+        put("type", "agy_run")
+        if (!project.isNullOrBlank()) put("project", project)
+        put("prompt", prompt)
+        if (!model.isNullOrBlank()) put("model", model)
+        if (!effort.isNullOrBlank()) put("effort", effort)
+        if (!mode.isNullOrBlank()) put("mode", mode)
+    }.toString()
+
+    fun buildShellExecPayload(project: String?, command: String): String = buildJsonObject {
+        put("type", "shell_exec")
+        if (!project.isNullOrBlank()) put("project", project)
+        put("command", command)
+    }.toString()
+
+    fun buildStopPayload(runId: String): String = buildJsonObject {
+        put("type", "stop_run")
+        put("runId", runId)
+    }.toString()
+}

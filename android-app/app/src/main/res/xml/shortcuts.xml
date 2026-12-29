@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_run"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_antigravity"
+        android:shortcutShortLabel="@string/shortcut_new_run">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="antigravity://open?action=new_run"
+            android:targetPackage="com.antigravity.control"
+            android:targetClass="com.antigravity.control.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="scan_qr"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_antigravity"
+        android:shortcutShortLabel="@string/shortcut_scan_qr">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="antigravity://open?action=scan_qr"
+            android:targetPackage="com.antigravity.control"
+            android:targetClass="com.antigravity.control.MainActivity" />
+    </shortcut>
+</shortcuts>
