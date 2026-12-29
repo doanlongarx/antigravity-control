@@ -6,6 +6,8 @@ dist/
 out/
 windows-app/engine/
 windows-app/dist/
+windows-app/dist-build/
+*.asar
 *.apk
 *.aab
 *.exe
