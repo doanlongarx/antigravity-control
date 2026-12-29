@@ -40,20 +40,24 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.ui.theme.AgyColors
 import kotlinx.coroutines.delay
 
-private sealed class MdBlock {
+internal sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
     data class Heading(val level: Int, val text: String) : MdBlock()
     data class Bullet(val indent: Int, val text: String) : MdBlock()
@@ -64,17 +68,41 @@ private sealed class MdBlock {
     data class CodeBlock(val lang: String, val code: String) : MdBlock()
 }
 
+internal data class ParsedMdBlock(
+    val block: MdBlock,
+    val hadBlankLineBefore: Boolean = false
+)
+
 private val ORDERED_REGEX = Regex("^(\\s*)(\\d+)\\.\\s+(.*)$")
 private val BULLET_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
+private val HEADING_REGEX = Regex("^#{1,6}\\s+.*$")
 private val TABLE_SEP_REGEX = Regex("^\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?$")
 
-private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
-    val lines = raw.replace("\r\n", "\n").split("\n")
-    val blocks = mutableListOf<MdBlock>()
+private fun isBlockBoundary(line: String, nextLine: String?): Boolean {
+    val nt = line.trim()
+    return nt.isEmpty() ||
+        nt.startsWith("```") ||
+        HEADING_REGEX.matches(nt) ||
+        nt.startsWith(">") ||
+        nt == "---" || nt == "***" || nt == "___" ||
+        BULLET_REGEX.matches(line) ||
+        ORDERED_REGEX.matches(line) ||
+        (nt.contains("|") && nextLine != null && TABLE_SEP_REGEX.matches(nextLine.trim()))
+}
+
+internal fun parseMarkdownBlocks(raw: String): List<ParsedMdBlock> {
+    val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n")
+    val blocks = mutableListOf<ParsedMdBlock>()
     var inCode = false
     var codeLang = ""
     val codeBuf = StringBuilder()
+    var pendingBlankLine = false
     var i = 0
+
+    fun pushBlock(block: MdBlock) {
+        blocks.add(ParsedMdBlock(block = block, hadBlankLineBefore = blocks.isNotEmpty() && pendingBlankLine))
+        pendingBlankLine = false
+    }
 
     while (i < lines.size) {
         val line = lines[i]
@@ -86,7 +114,7 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 codeLang = trimStart.removePrefix("```").trim()
                 codeBuf.clear()
             } else {
-                blocks.add(MdBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd()))
+                pushBlock(MdBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd()))
                 inCode = false
             }
             i++
@@ -100,23 +128,24 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
 
         val trimmed = line.trim()
         if (trimmed.isEmpty()) {
+            pendingBlankLine = true
             i++
             continue
         }
 
         // Horizontal rule
         if (trimmed == "---" || trimmed == "***" || trimmed == "___") {
-            blocks.add(MdBlock.Divider)
+            pushBlock(MdBlock.Divider)
             i++
             continue
         }
 
         // Headings
         when {
-            trimmed.startsWith("#### ") -> { blocks.add(MdBlock.Heading(4, trimmed.removePrefix("#### "))); i++; continue }
-            trimmed.startsWith("### ") -> { blocks.add(MdBlock.Heading(3, trimmed.removePrefix("### "))); i++; continue }
-            trimmed.startsWith("## ") -> { blocks.add(MdBlock.Heading(2, trimmed.removePrefix("## "))); i++; continue }
-            trimmed.startsWith("# ") -> { blocks.add(MdBlock.Heading(1, trimmed.removePrefix("# "))); i++; continue }
+            trimmed.startsWith("#### ") -> { pushBlock(MdBlock.Heading(4, trimmed.removePrefix("#### "))); i++; continue }
+            trimmed.startsWith("### ") -> { pushBlock(MdBlock.Heading(3, trimmed.removePrefix("### "))); i++; continue }
+            trimmed.startsWith("## ") -> { pushBlock(MdBlock.Heading(2, trimmed.removePrefix("## "))); i++; continue }
+            trimmed.startsWith("# ") -> { pushBlock(MdBlock.Heading(1, trimmed.removePrefix("# "))); i++; continue }
         }
 
         // Markdown Table detection
@@ -128,7 +157,7 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 rows.add(splitTableRow(lines[i].trim()))
                 i++
             }
-            blocks.add(MdBlock.Table(headers, rows))
+            pushBlock(MdBlock.Table(headers, rows))
             continue
         }
 
@@ -139,54 +168,135 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 qLines.add(lines[i].trim().removePrefix(">").trimStart())
                 i++
             }
-            blocks.add(MdBlock.Blockquote(qLines.joinToString("\n")))
+            pushBlock(MdBlock.Blockquote(qLines.joinToString("\n")))
             continue
         }
 
-        // Ordered list item (1. / 2. / ...)
+        // Ordered list item (1. / 2. / ... with indented continuation lines)
         val ord = ORDERED_REGEX.matchEntire(line)
         if (ord != null) {
             val indent = (ord.groupValues[1].length / 2).coerceIn(0, 3)
-            blocks.add(MdBlock.OrderedItem(ord.groupValues[2], indent, ord.groupValues[3]))
+            val itemLines = mutableListOf(ord.groupValues[3])
             i++
+            while (i < lines.size) {
+                val next = lines[i]
+                if (!next.startsWith("  ") && !next.startsWith("\t")) break
+                if (isBlockBoundary(next, lines.getOrNull(i + 1))) break
+                itemLines.add(next.trim())
+                i++
+            }
+            pushBlock(MdBlock.OrderedItem(ord.groupValues[2], indent, itemLines.joinToString("\n")))
             continue
         }
 
-        // Bullet list item (- / * / + with nesting support)
+        // Bullet list item (- / * / + with nesting & indented continuation support)
         val bul = BULLET_REGEX.matchEntire(line)
         if (bul != null) {
             val indent = (bul.groupValues[1].length / 2).coerceIn(0, 3)
-            blocks.add(MdBlock.Bullet(indent, bul.groupValues[2]))
+            val itemLines = mutableListOf(bul.groupValues[2])
             i++
+            while (i < lines.size) {
+                val next = lines[i]
+                if (!next.startsWith("  ") && !next.startsWith("\t")) break
+                if (isBlockBoundary(next, lines.getOrNull(i + 1))) break
+                itemLines.add(next.trim())
+                i++
+            }
+            pushBlock(MdBlock.Bullet(indent, itemLines.joinToString("\n")))
             continue
         }
 
-        // Paragraph (merge consecutive plain lines smoothly)
+        // Paragraph (keep single newlines as crisp line breaks, just like Desktop chat Markdown)
         val pLines = mutableListOf(trimmed)
         i++
         while (i < lines.size) {
             val next = lines[i]
-            val nt = next.trim()
-            if (nt.isEmpty() ||
-                nt.startsWith("```") ||
-                nt.startsWith("#") ||
-                nt.startsWith(">") ||
-                nt == "---" || nt == "***" ||
-                BULLET_REGEX.matches(next) ||
-                ORDERED_REGEX.matches(next) ||
-                (nt.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1].trim()))
-            ) break
-            pLines.add(nt)
+            if (isBlockBoundary(next, lines.getOrNull(i + 1))) break
+            pLines.add(next.trim())
             i++
         }
-        blocks.add(MdBlock.Paragraph(pLines.joinToString("\n")))
+        pushBlock(MdBlock.Paragraph(pLines.joinToString("\n")))
     }
 
     if (inCode && codeBuf.isNotEmpty()) {
-        blocks.add(MdBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd()))
+        pushBlock(MdBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd()))
     }
     return blocks
 }
+
+/**
+ * Desktop-exact collapsed vertical margins between consecutive Markdown blocks
+ * (matching Chromium / Antigravity Desktop prose CSS instead of uniform spacing).
+ */
+internal fun computeBlockGapDp(prev: MdBlock, curr: MdBlock, hadBlankLine: Boolean): Float {
+    val prevIsList = prev is MdBlock.Bullet || prev is MdBlock.OrderedItem
+    val currIsList = curr is MdBlock.Bullet || curr is MdBlock.OrderedItem
+    val prevIndent = when (prev) {
+        is MdBlock.Bullet -> prev.indent
+        is MdBlock.OrderedItem -> prev.indent
+        else -> 0
+    }
+    val currIndent = when (curr) {
+        is MdBlock.Bullet -> curr.indent
+        is MdBlock.OrderedItem -> curr.indent
+        else -> 0
+    }
+
+    return when {
+        // Heading -> content stays closely bound to the section heading
+        prev is MdBlock.Heading -> when (prev.level) {
+            1 -> 6f
+            2 -> 5f
+            else -> 4f
+        }
+        // Any block -> Heading gets clear desktop section separation
+        curr is MdBlock.Heading -> when (curr.level) {
+            1 -> if (hadBlankLine) 16f else 13f
+            2 -> if (hadBlankLine) 15f else 12f
+            3 -> if (hadBlankLine) 13f else 10f
+            else -> if (hadBlankLine) 10f else 8f
+        }
+        // Horizontal rule breathing room
+        prev is MdBlock.Divider || curr is MdBlock.Divider -> 12f
+        // Heavy visual blocks (code, table, blockquote)
+        prev is MdBlock.CodeBlock || curr is MdBlock.CodeBlock ||
+            prev is MdBlock.Table || curr is MdBlock.Table ||
+            prev is MdBlock.Blockquote || curr is MdBlock.Blockquote -> 10f
+        // Consecutive list items: tight vs loose (blank-line separated)
+        prevIsList && currIsList -> when {
+            hadBlankLine -> 8f
+            currIndent > prevIndent -> 2.5f
+            else -> 3f
+        }
+        // Intro paragraph -> list directly underneath ("Gồm:\n- item")
+        prev is MdBlock.Paragraph && currIsList -> if (hadBlankLine) 8f else 4f
+        // End of list -> paragraph
+        prevIsList && curr is MdBlock.Paragraph -> 10f
+        // Paragraph -> paragraph
+        else -> if (hadBlankLine) 10f else 6f
+    }
+}
+
+private val DESKTOP_LINE_HEIGHT_STYLE = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None
+)
+
+private val DESKTOP_PLATFORM_STYLE = PlatformTextStyle(includeFontPadding = false)
+
+private fun desktopTextStyle(
+    fontSizeSp: Float,
+    lineHeightSp: Float,
+    fontWeight: FontWeight = FontWeight.Normal,
+    color: Color
+): TextStyle = TextStyle(
+    fontSize = fontSizeSp.sp,
+    lineHeight = lineHeightSp.sp,
+    fontWeight = fontWeight,
+    color = color,
+    lineHeightStyle = DESKTOP_LINE_HEIGHT_STYLE,
+    platformStyle = DESKTOP_PLATFORM_STYLE
+)
 
 private fun splitTableRow(row: String): List<String> {
     return row.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
@@ -217,27 +327,32 @@ fun MarkdownText(
     val fileBadgeBg = Color.Transparent
     val bulletColor = cs.onSurfaceVariant.copy(alpha = 0.85f)
 
+    val proseStyle = remember(proseColor) { desktopTextStyle(14f, 21f, color = proseColor) }
+    val bulletMarkerStyle = remember(bulletColor) { desktopTextStyle(14f, 21f, color = bulletColor) }
+    val orderedMarkerStyle = remember(bulletColor) { desktopTextStyle(14f, 21f, fontWeight = FontWeight.Medium, color = bulletColor) }
+    val blockquoteStyle = remember(proseColor) { desktopTextStyle(13.5f, 20f, color = proseColor.copy(alpha = 0.92f)) }
+    val tableHeaderStyle = remember(brightColor) { desktopTextStyle(12.5f, 18f, fontWeight = FontWeight.SemiBold, color = brightColor) }
+    val tableCellStyle = remember(proseColor) { desktopTextStyle(12.5f, 18f, color = proseColor) }
+
     SelectionContainer {
-        Column(
-            modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            for (block in blocks) {
+        Column(modifier = modifier) {
+            blocks.forEachIndexed { idx, parsed ->
+                val block = parsed.block
+                if (idx > 0) {
+                    val gap: Dp = computeBlockGapDp(blocks[idx - 1].block, block, parsed.hadBlankLineBefore).dp
+                    Spacer(modifier = Modifier.height(gap))
+                }
                 when (block) {
                     is MdBlock.Heading -> {
-                        val size = when (block.level) {
-                            1 -> 18.sp
-                            2 -> 16.sp
-                            3 -> 15.sp
-                            else -> 14.sp
+                        val (size, lh) = when (block.level) {
+                            1 -> 18f to 24f
+                            2 -> 16f to 22f
+                            3 -> 15f to 21f
+                            else -> 14f to 20f
                         }
                         Text(
                             text = buildStyledInline(block.text, brightColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                            fontSize = size,
-                            lineHeight = (size.value + 7f).sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = brightColor,
-                            modifier = Modifier.padding(top = 4.dp)
+                            style = desktopTextStyle(size, lh, fontWeight = FontWeight.SemiBold, color = brightColor)
                         )
                     }
 
@@ -250,15 +365,11 @@ fun MarkdownText(
                         ) {
                             Text(
                                 text = if (block.indent == 0) "•" else "◦",
-                                color = bulletColor,
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp
+                                style = bulletMarkerStyle
                             )
                             Text(
                                 text = buildStyledInline(block.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp,
-                                color = proseColor,
+                                style = proseStyle,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -273,16 +384,11 @@ fun MarkdownText(
                         ) {
                             Text(
                                 text = "${block.number}.",
-                                color = bulletColor,
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp,
-                                fontWeight = FontWeight.Medium
+                                style = orderedMarkerStyle
                             )
                             Text(
                                 text = buildStyledInline(block.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp,
-                                color = proseColor,
+                                style = proseStyle,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -307,19 +413,14 @@ fun MarkdownText(
                             )
                             Text(
                                 text = buildStyledInline(block.text, proseColor.copy(alpha = 0.92f), brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                                fontSize = 13.5.sp,
-                                lineHeight = 20.sp,
-                                color = proseColor.copy(alpha = 0.92f),
+                                style = blockquoteStyle,
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
 
                     is MdBlock.Divider -> {
-                        HorizontalDivider(
-                            color = cs.outline.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
+                        HorizontalDivider(color = cs.outline.copy(alpha = 0.55f))
                     }
 
                     is MdBlock.Table -> {
@@ -339,9 +440,7 @@ fun MarkdownText(
                                 block.headers.forEach { h ->
                                     Text(
                                         text = buildStyledInline(h, brightColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = brightColor,
+                                        style = tableHeaderStyle,
                                         modifier = Modifier.width(120.dp)
                                     )
                                 }
@@ -357,9 +456,7 @@ fun MarkdownText(
                                     r.forEach { cell ->
                                         Text(
                                             text = buildStyledInline(cell, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 18.sp,
-                                            color = proseColor,
+                                            style = tableCellStyle,
                                             modifier = Modifier.width(120.dp)
                                         )
                                     }
@@ -371,9 +468,7 @@ fun MarkdownText(
                     is MdBlock.Paragraph -> {
                         Text(
                             text = buildStyledInline(block.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
-                            fontSize = 14.sp,
-                            lineHeight = 22.sp,
-                            color = proseColor
+                            style = proseStyle
                         )
                     }
 

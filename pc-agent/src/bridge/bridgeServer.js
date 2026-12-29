@@ -315,7 +315,7 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.14.1',
+        appVersion: '1.14.2',
         protocolVersion: 11,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
@@ -336,7 +336,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.14.1',
+        appVersion: '1.14.2',
       });
       return;
     }
