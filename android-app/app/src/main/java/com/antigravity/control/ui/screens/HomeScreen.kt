@@ -22,7 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDone
@@ -33,25 +36,37 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.GroupByMode
@@ -79,6 +95,7 @@ import com.antigravity.control.ui.components.FourDotPulseGlyph
 import com.antigravity.control.ui.components.GoogleGMark
 import com.antigravity.control.ui.theme.AgyColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     ui: UiState,
@@ -120,18 +137,30 @@ fun HomeScreen(
     onOpenQuota: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSearchBar by remember { mutableStateOf(false) }
+    var showProjectPickerSheet by remember { mutableStateOf(false) }
+    var focusProjectFilter by remember { mutableStateOf(false) }
 
     val logoStyle = runCatching { LogoStyle.valueOf(settings.logoStyle) }.getOrDefault(LogoStyle.FULL_COLOR)
     val selectedPc = settings.pairedComputers.find { it.id == ui.selectedDeviceId }
     val onlinePc = settings.pairedComputers.firstOrNull { it.isOnline }
+    val activeLanPc = when {
+        ui.selectedDeviceId == "cloud-drive" -> null
+        selectedPc != null && selectedPc.isOnline -> selectedPc
+        ui.selectedDeviceId == "all" && onlinePc != null -> onlinePc
+        else -> null
+    }
 
     val devicePillTitle = when {
-        ui.selectedDeviceId == "all" -> "Tất cả thiết bị"
+        activeLanPc != null -> if (activeLanPc.isTailscaleActive) "TS · ${activeLanPc.name}" else "LAN · ${activeLanPc.name}"
         ui.selectedDeviceId == "cloud-drive" -> "Cloud · Drive"
         selectedPc != null -> selectedPc.name
-        else -> "Tất cả thiết bị"
+        else -> "Cloud · Drive"
     }
+
+    val activeProjectObj = ui.projects.find { it.name == ui.selectedProjectName }
 
     val filteredThreads = threads.filter { t ->
         val archiveOk = if (ui.showArchived) true else !t.archived
@@ -140,66 +169,125 @@ fun HomeScreen(
             "all" -> true
             else -> t.deviceId == ui.selectedDeviceId
         }
+        val projectOk = !focusProjectFilter || ui.selectedProjectName.isNullOrBlank() ||
+            t.projectName.equals(ui.selectedProjectName, ignoreCase = true)
         val queryOk = ui.searchQuery.isBlank() ||
             t.title.contains(ui.searchQuery, ignoreCase = true) ||
             (t.projectName?.contains(ui.searchQuery, ignoreCase = true) == true)
-        archiveOk && needsOk && deviceOk && queryOk
+        archiveOk && needsOk && deviceOk && projectOk && queryOk
     }
 
     val needsYouCount = threads.count { !it.archived && it.statusEnum() == ThreadStatus.NEEDS_YOU }
     val totalDirtyFiles = ui.projects.sumOf { it.dirtyCount }
 
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            OfficialAntigravitySidebarDrawer(
+                logoStyle = logoStyle,
+                threads = threads.filterNot { it.archived },
+                activeThreadId = ui.activeThreadId,
+                projects = ui.projects,
+                selectedProjectName = if (focusProjectFilter) ui.selectedProjectName else null,
+                onNewConversation = {
+                    scope.launch { drawerState.close() }
+                },
+                onPickProject = { proj ->
+                    if (proj == null) {
+                        focusProjectFilter = false
+                    } else {
+                        onSelectProject(proj)
+                        focusProjectFilter = true
+                    }
+                    scope.launch { drawerState.close() }
+                },
+                onOpenThread = { tid ->
+                    scope.launch { drawerState.close() }
+                    onOpenThread(tid)
+                },
+                onOpenQuota = {
+                    scope.launch { drawerState.close() }
+                    onOpenQuota()
+                },
+                onOpenSettings = {
+                    scope.launch { drawerState.close() }
+                    onOpenSettings()
+                }
+            )
+        }
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // Top App Bar faithfully matching official Android Antigravity Mobile
+        // Top App Bar: Sidebar trigger (like Official Antigravity Desktop!) + Smart LAN/Cloud Device Pill + Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AntigravityLogoMark(style = logoStyle, size = 28.dp)
-            Spacer(Modifier.width(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { scope.launch { drawerState.open() } }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                AntigravityLogoMark(style = logoStyle, size = 25.dp)
+                Icon(
+                    Icons.Outlined.Menu,
+                    contentDescription = "Thanh bên Antigravity",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(6.dp))
 
-            // Devices Picker Pill
+            // Smart LAN / Cloud Device Picker Pill
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
-                    .background(cs.surfaceVariant)
-                    .border(1.dp, cs.outline, RoundedCornerShape(20.dp))
+                    .background(if (activeLanPc != null) AgyColors.ConnectedGreen.copy(alpha = 0.14f) else cs.surfaceVariant)
+                    .border(
+                        1.dp,
+                        if (activeLanPc != null) AgyColors.ConnectedGreen.copy(alpha = 0.55f) else cs.outline,
+                        RoundedCornerShape(20.dp)
+                    )
                     .clickable(onClick = onOpenDevicesSheet)
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
                     Icon(
                         imageVector = when {
+                            activeLanPc != null -> Icons.Outlined.Computer
                             ui.selectedDeviceId == "cloud-drive" -> Icons.Outlined.Cloud
                             selectedPc != null -> Icons.Outlined.Computer
-                            else -> Icons.Outlined.Devices
+                            else -> Icons.Outlined.Cloud
                         },
                         contentDescription = null,
-                        tint = cs.onSurface,
-                        modifier = Modifier.size(16.dp)
+                        tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
+                        modifier = Modifier.size(15.dp)
                     )
-                    if ((ui.selectedDeviceId == "cloud-drive" && settings.isDriveSignedIn()) || selectedPc?.isOnline == true) {
+                    if (activeLanPc != null || settings.isDriveSignedIn()) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(AgyColors.ConnectedGreen)
                                 .align(Alignment.TopEnd)
                         )
                     }
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = devicePillTitle,
                     style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurface,
+                    fontWeight = if (activeLanPc != null) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -207,8 +295,8 @@ fun HomeScreen(
                 Icon(
                     Icons.Outlined.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
                 )
             }
 
@@ -496,87 +584,112 @@ fun HomeScreen(
             )
         }
 
-        // Mission Control Dashboard List
-        var expandAllProjects by remember { mutableStateOf(false) }
-        val displayedProjects = ui.projects.filter { p ->
-            ui.searchQuery.isBlank() || p.name.contains(ui.searchQuery, ignoreCase = true)
+        // Mobile-Ergonomic Project Selector Bar (1-tap Bottom Sheet to pick active workspace & view synced live progress)
+        if (ui.projects.isNotEmpty()) {
+            val runningCountInProj = if (focusProjectFilter && activeProjectObj != null) {
+                threads.count { !it.archived && it.statusEnum() == ThreadStatus.RUNNING && it.projectName.equals(activeProjectObj.name, true) }
+            } else {
+                threads.count { !it.archived && it.statusEnum() == ThreadStatus.RUNNING }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surface)
+                    .border(
+                        width = if (focusProjectFilter) 1.3.dp else 1.dp,
+                        color = if (focusProjectFilter) cs.primary.copy(alpha = 0.7f) else cs.outline,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable { showProjectPickerSheet = true }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Icon(
+                    imageVector = if (focusProjectFilter) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = if (focusProjectFilter) cs.primary else AgyColors.ConnectedGreen,
+                    modifier = Modifier.size(19.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (focusProjectFilter && activeProjectObj != null) activeProjectObj.name else "Chọn dự án để làm (${ui.projects.size})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (runningCountInProj > 0) {
+                            FourDotPulseGlyph(color = AgyColors.ConnectedGreen, size = 13.dp)
+                        }
+                    }
+                    Text(
+                        text = if (focusProjectFilter && activeProjectObj != null) {
+                            buildString {
+                                append("${activeProjectObj.fileCount} tệp")
+                                if (!activeProjectObj.gitBranch.isNullOrBlank()) append(" · ${activeProjectObj.gitBranch}")
+                                if (activeProjectObj.dirtyCount > 0) append(" · +${activeProjectObj.dirtyCount} sửa")
+                                append(if (activeLanPc != null) " · LAN Live" else " · ☁ Drive")
+                            }
+                        } else {
+                            "Đang hiện tất cả dự án · Chạm để lọc & xem tiến trình"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (focusProjectFilter && activeProjectObj != null) {
+                    Text(
+                        text = "Tệp",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(cs.primary.copy(alpha = 0.14f))
+                            .clickable { onOpenProjectFiles(activeProjectObj.name) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+
+                Icon(
+                    Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Đổi dự án",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
+
+        // Mission Control Dashboard List
+        val activeProjectLiveSession = if (focusProjectFilter && activeProjectObj != null) {
+            threads.firstOrNull {
+                !it.archived &&
+                    it.projectName.equals(activeProjectObj.name, ignoreCase = true) &&
+                    (it.statusEnum() == ThreadStatus.RUNNING || (it.isLiveNative && it.steps.isNotEmpty()))
+            }
+        } else null
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Active Synced Projects Strip — lets users immediately see & launch any PC/Drive project!
-            if (displayedProjects.isNotEmpty()) {
-                item(key = "hdr_workspaces") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Dự án của bạn (${displayedProjects.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (displayedProjects.size > 3) {
-                            Text(
-                                text = if (expandAllProjects) "Thu gọn" else "Xem tất cả",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = cs.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { expandAllProjects = !expandAllProjects }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (!expandAllProjects) {
-                    item(key = "workspaces_carousel") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            displayedProjects.forEach { proj ->
-                                val isPicked = ui.selectedProjectName == proj.name
-                                ProjectWorkspaceCard(
-                                    project = proj,
-                                    selected = isPicked,
-                                    compact = true,
-                                    onSelect = { onSelectProject(proj.name) },
-                                    onOpenFiles = {
-                                        onSelectProject(proj.name)
-                                        onOpenProjectFiles(proj.name)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(displayedProjects, key = { "proj_card_${it.name}" }) { proj ->
-                        val isPicked = ui.selectedProjectName == proj.name
-                        Box(modifier = Modifier.padding(bottom = 6.dp)) {
-                            ProjectWorkspaceCard(
-                                project = proj,
-                                selected = isPicked,
-                                compact = false,
-                                onSelect = { onSelectProject(proj.name) },
-                                onOpenFiles = {
-                                    onSelectProject(proj.name)
-                                    onOpenProjectFiles(proj.name)
-                                }
-                            )
-                        }
-                    }
+            // Synced Live Project Progress Card (mirrors PC Antigravity Steps + Ran... + Live Focus for the chosen project!)
+            if (activeProjectLiveSession != null) {
+                item(key = "active_proj_live_progress") {
+                    ProjectLiveProgressCard(
+                        session = activeProjectLiveSession,
+                        onOpenSession = { onOpenThread(activeProjectLiveSession.id) }
+                    )
                 }
             }
 
@@ -685,6 +798,493 @@ fun HomeScreen(
             onSend = onSendNewRun,
             onStop = {}
         )
+    }
+
+    if (showProjectPickerSheet) {
+        MobileProjectPickerSheet(
+            projects = ui.projects,
+            threads = threads.filterNot { it.archived },
+            selectedProjectName = if (focusProjectFilter) ui.selectedProjectName else null,
+            onSelectAll = {
+                focusProjectFilter = false
+                showProjectPickerSheet = false
+            },
+            onSelectProject = { name ->
+                onSelectProject(name)
+                focusProjectFilter = true
+                showProjectPickerSheet = false
+            },
+            onOpenFiles = { name ->
+                onSelectProject(name)
+                focusProjectFilter = true
+                showProjectPickerSheet = false
+                onOpenProjectFiles(name)
+            },
+            onDismiss = { showProjectPickerSheet = false }
+        )
+    }
+    }
+}
+
+@Composable
+private fun ProjectLiveProgressCard(
+    session: ConversationThread,
+    onOpenSession: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isRunning = session.statusEnum() == ThreadStatus.RUNNING
+    val latestAct = session.activities.lastOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(cs.surface)
+            .border(
+                1.dp,
+                if (isRunning) AgyColors.ConnectedGreen.copy(alpha = 0.5f) else cs.outline,
+                RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onOpenSession)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (isRunning) {
+                FourDotPulseGlyph(color = AgyColors.ConnectedGreen, size = 14.dp)
+            } else {
+                Icon(Icons.Outlined.CheckCircle, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+            }
+            Text(
+                text = if (isRunning) "Tiến trình trực tiếp (PC ↔ Android)" else "Tiến trình gần nhất",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isRunning) AgyColors.ConnectedGreen else cs.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text("Mở ›", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+        }
+
+        if (session.steps.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                session.steps.take(5).forEach { st ->
+                    val active = isRunning && st.isInProgress() && !st.isDone()
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when {
+                            st.isDone() -> Icon(Icons.Outlined.CheckCircle, null, tint = cs.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.size(13.dp))
+                            active -> FourDotPulseGlyph(color = cs.onSurface, size = 13.dp)
+                            else -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = cs.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(13.dp))
+                        }
+                        Text(
+                            text = st.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                            color = if (active) cs.onSurface else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (latestAct != null) {
+            Text(
+                text = "${latestAct.label} ›",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (isRunning && !session.liveFocus.isNullOrBlank()) {
+            Text(
+                text = session.liveFocus,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurface.copy(alpha = 0.9f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MobileProjectPickerSheet(
+    projects: List<com.antigravity.control.data.model.ProjectInfo>,
+    threads: List<ConversationThread>,
+    selectedProjectName: String?,
+    onSelectAll: () -> Unit,
+    onSelectProject: (String) -> Unit,
+    onOpenFiles: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    val filtered = projects.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = cs.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Chọn dự án để làm (${projects.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Tìm nhanh dự án…") },
+                leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                item(key = "all_projects_row") {
+                    val isAll = selectedProjectName == null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (isAll) cs.primary.copy(alpha = 0.14f) else cs.surfaceVariant.copy(alpha = 0.55f))
+                            .border(
+                                1.dp,
+                                if (isAll) cs.primary else cs.outline.copy(alpha = 0.6f),
+                                RoundedCornerShape(13.dp)
+                            )
+                            .clickable(onClick = onSelectAll)
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.Devices, null, tint = if (isAll) cs.primary else cs.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Tất cả dự án", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Hiển thị toàn bộ tiến trình & hội thoại PC + Android", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                        if (isAll) {
+                            Icon(Icons.Outlined.CheckCircle, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                items(filtered, key = { "sheet_proj_${it.name}" }) { proj ->
+                    val picked = proj.name.equals(selectedProjectName, ignoreCase = true)
+                    val projThreads = threads.filter { it.projectName.equals(proj.name, ignoreCase = true) }
+                    val isProjRunning = projThreads.any { it.statusEnum() == ThreadStatus.RUNNING }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (picked) cs.primary.copy(alpha = 0.14f) else cs.surfaceVariant.copy(alpha = 0.45f))
+                            .border(
+                                1.dp,
+                                if (picked) cs.primary else cs.outline.copy(alpha = 0.55f),
+                                RoundedCornerShape(13.dp)
+                            )
+                            .clickable { onSelectProject(proj.name) }
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Folder,
+                            null,
+                            tint = if (isProjRunning) AgyColors.ConnectedGreen else if (picked) cs.primary else cs.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = proj.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isProjRunning) {
+                                    Text(
+                                        text = "LIVE",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AgyColors.ConnectedGreen,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(AgyColors.ConnectedGreen.copy(alpha = 0.16f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = buildString {
+                                    append("${proj.fileCount} tệp")
+                                    if (!proj.gitBranch.isNullOrBlank()) append(" · ${proj.gitBranch}")
+                                    if (projThreads.isNotEmpty()) append(" · ${projThreads.size} luồng")
+                                    if (proj.dirtyCount > 0) append(" · +${proj.dirtyCount} sửa")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Mở tệp",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(cs.primary.copy(alpha = 0.14f))
+                                .clickable { onOpenFiles(proj.name) }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Official Antigravity Desktop-faithful Slide-Out Navigation Drawer (`Pinned` + `Conversations` + `Settings`).
+ */
+@Composable
+private fun OfficialAntigravitySidebarDrawer(
+    logoStyle: LogoStyle,
+    threads: List<ConversationThread>,
+    activeThreadId: String?,
+    projects: List<com.antigravity.control.data.model.ProjectInfo>,
+    selectedProjectName: String?,
+    onNewConversation: () -> Unit,
+    onPickProject: (String?) -> Unit,
+    onOpenThread: (String) -> Unit,
+    onOpenQuota: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val pinned = threads.filter { it.pinned || (it.isLiveNative && it.statusEnum() == ThreadStatus.RUNNING) }
+    val pinnedIds = pinned.map { it.id }.toSet()
+    val others = threads.filterNot { it.id in pinnedIds }
+
+    ModalDrawerSheet(
+        drawerContainerColor = cs.surface,
+        modifier = Modifier.width(305.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AntigravityLogoMark(style = logoStyle, size = 22.dp)
+                Text("Antigravity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // "+ New Conversation" button (matches Screenshot 1!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(cs.surfaceVariant)
+                    .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
+                    .clickable(onClick = onNewConversation)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Outlined.Add, null, tint = cs.onSurface, modifier = Modifier.size(17.dp))
+                Text("Cuộc trò chuyện mới", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (pinned.isNotEmpty()) {
+                    item(key = "dr_hdr_pinned") {
+                        Text(
+                            text = "Pinned",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                    items(pinned, key = { "dr_pin_${it.id}" }) { t ->
+                        SidebarConversationRow(
+                            thread = t,
+                            selected = t.id == activeThreadId,
+                            onClick = { onOpenThread(t.id) }
+                        )
+                    }
+                }
+
+                if (others.isNotEmpty()) {
+                    item(key = "dr_hdr_convs") {
+                        Text(
+                            text = "Conversations",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)
+                        )
+                    }
+                    items(others, key = { "dr_conv_${it.id}" }) { t ->
+                        SidebarConversationRow(
+                            thread = t,
+                            selected = t.id == activeThreadId,
+                            onClick = { onOpenThread(t.id) }
+                        )
+                    }
+                }
+
+                if (projects.isNotEmpty()) {
+                    item(key = "dr_hdr_projs") {
+                        Text(
+                            text = "Projects (${projects.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 6.dp)
+                        )
+                    }
+                    item(key = "dr_proj_all") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selectedProjectName == null) cs.surfaceVariant else Color.Transparent)
+                                .clickable { onPickProject(null) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Devices, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                            Text("Tất cả dự án", style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
+                        }
+                    }
+                    items(projects, key = { "dr_p_${it.name}" }) { proj ->
+                        val picked = proj.name.equals(selectedProjectName, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (picked) cs.primary.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable { onPickProject(proj.name) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Folder, null, tint = if (picked) cs.primary else cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = proj.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (picked) cs.primary else cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = cs.outline.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .clickable(onClick = onOpenQuota)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.Bolt, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                Text("Antigravity Quota", style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .clickable(onClick = onOpenSettings)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.Settings, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Text("Settings", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarConversationRow(
+    thread: ConversationThread,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isRunning = thread.statusEnum() == ThreadStatus.RUNNING
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) cs.surfaceVariant else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = thread.title,
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 13.sp,
+            color = if (isRunning || selected) cs.onSurface else cs.onSurface.copy(alpha = 0.86f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (isRunning) {
+            FourDotPulseGlyph(color = cs.onSurface, size = 14.dp)
+        } else {
+            Text(
+                text = formatRelativeTime(thread.updatedAtMs),
+                fontSize = 11.sp,
+                color = cs.onSurfaceVariant
+            )
+        }
     }
 }
 

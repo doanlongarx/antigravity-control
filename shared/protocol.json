@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.11.0",
-  "androidVersionCode": 14,
-  "protocolVersion": 8,
+  "appVersion": "1.12.0",
+  "androidVersionCode": 15,
+  "protocolVersion": 9,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -52,6 +52,9 @@
     "realtime_native_antigravity_mirror",
     "live_ws_and_drive_4g_sessions",
     "two_way_conversation_sync",
-    "official_steps_4dot_focus_ui"
+    "official_steps_4dot_focus_ui",
+    "lan_first_direct_agy_execution",
+    "drive_zero_qr_lan_autopair",
+    "mobile_project_selector_and_sidebar"
   ]
 }

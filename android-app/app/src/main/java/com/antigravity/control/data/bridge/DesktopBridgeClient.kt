@@ -38,7 +38,13 @@ data class BridgeStreamEvent(
     val runId: String? = null,
     val kind: String? = null,
     val text: String = "",
-    val exitCode: Int? = null
+    val exitCode: Int? = null,
+    val isDelta: Boolean = false,
+    val conversationId: String? = null,
+    val stepType: String? = null,
+    val stepState: String? = null,
+    val focusHint: String? = null,
+    val finalResponse: String? = null
 )
 
 class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
@@ -265,18 +271,80 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                     val kind = obj["kind"]?.jsonPrimitive?.content
                     val exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull
 
-                    val renderedText = when {
-                        kind == "agy_json" && obj["data"] != null -> {
-                            val d = obj["data"]!!.jsonObject
-                            d["text"]?.jsonPrimitive?.content
-                                ?: d["message"]?.jsonPrimitive?.content
-                                ?: d["delta"]?.jsonPrimitive?.content
-                                ?: d["result"]?.jsonPrimitive?.content
-                                ?: d.toString()
+                    if (kind == "agy_json" && obj["data"] != null) {
+                        val d = obj["data"]!!.jsonObject
+                        val agyEvent = d["event"]?.jsonPrimitive?.content.orEmpty()
+                        when (agyEvent) {
+                            "init" -> {
+                                val convId = d["conversation_id"]?.jsonPrimitive?.content
+                                val mdl = d["init"]?.jsonObject?.get("model")?.jsonPrimitive?.content.orEmpty()
+                                onEvent(
+                                    BridgeStreamEvent(
+                                        type = type,
+                                        runId = runId,
+                                        kind = "agy_init",
+                                        conversationId = convId,
+                                        focusHint = if (mdl.isNotBlank()) "Đang chạy trực tiếp trên PC ($mdl)…" else "Đang chạy trực tiếp trên Antigravity PC…"
+                                    )
+                                )
+                                return
+                            }
+                            "step_update" -> {
+                                val su = d["step_update"]?.jsonObject ?: return
+                                val convId = su["conversation_id"]?.jsonPrimitive?.content
+                                val stepType = su["step_type"]?.jsonPrimitive?.content
+                                val state = su["state"]?.jsonPrimitive?.content
+                                val delta = su["text_delta"]?.jsonPrimitive?.content.orEmpty()
+                                val focusText = when (stepType) {
+                                    "thinking" -> "Antigravity PC đang suy luận…"
+                                    "tool_call", "command" -> su["tool_name"]?.jsonPrimitive?.content?.let { "PC đang thực thi: $it…" }
+                                        ?: "PC đang thực thi công cụ…"
+                                    "agent_response" -> if (state == "ACTIVE") "Antigravity PC đang trả lời…" else null
+                                    else -> null
+                                }
+                                onEvent(
+                                    BridgeStreamEvent(
+                                        type = type,
+                                        runId = runId,
+                                        kind = "agy_step",
+                                        text = delta,
+                                        isDelta = delta.isNotEmpty(),
+                                        conversationId = convId,
+                                        stepType = stepType,
+                                        stepState = state,
+                                        focusHint = focusText
+                                    )
+                                )
+                                return
+                            }
+                            "result" -> {
+                                val resObj = d["result"]?.jsonObject
+                                val convId = resObj?.get("conversation_id")?.jsonPrimitive?.content
+                                val finalResp = resObj?.get("response")?.jsonPrimitive?.content
+                                onEvent(
+                                    BridgeStreamEvent(
+                                        type = type,
+                                        runId = runId,
+                                        kind = "agy_result",
+                                        conversationId = convId,
+                                        finalResponse = finalResp
+                                    )
+                                )
+                                return
+                            }
                         }
-                        else -> obj["text"]?.jsonPrimitive?.content ?: obj["message"]?.jsonPrimitive?.content.orEmpty()
+                        val fallbackText = d["text"]?.jsonPrimitive?.content
+                            ?: d["message"]?.jsonPrimitive?.content
+                            ?: d["delta"]?.jsonPrimitive?.content
+                            ?: d["result"]?.jsonPrimitive?.content
+                            ?: ""
+                        if (fallbackText.isNotBlank()) {
+                            onEvent(BridgeStreamEvent(type, runId, kind, fallbackText, exitCode))
+                        }
+                        return
                     }
 
+                    val renderedText = obj["text"]?.jsonPrimitive?.content ?: obj["message"]?.jsonPrimitive?.content.orEmpty()
                     onEvent(BridgeStreamEvent(type, runId, kind, renderedText, exitCode))
                     if (type == "run_complete") {
                         webSocket.close(1000, "Done")
@@ -299,7 +367,8 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         prompt: String,
         model: String?,
         effort: String?,
-        mode: String?
+        mode: String?,
+        conversationId: String? = null
     ): String = buildJsonObject {
         put("type", "agy_run")
         if (!project.isNullOrBlank()) put("project", project)
@@ -307,6 +376,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         if (!model.isNullOrBlank()) put("model", model)
         if (!effort.isNullOrBlank()) put("effort", effort)
         if (!mode.isNullOrBlank()) put("mode", mode)
+        if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
     }.toString()
 
     fun buildShellExecPayload(project: String?, command: String): String = buildJsonObject {

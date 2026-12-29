@@ -273,8 +273,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.11.0',
-        protocolVersion: 8,
+        appVersion: '1.12.0',
+        protocolVersion: 9,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -292,7 +292,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.11.0',
+        appVersion: '1.12.0',
       });
       return;
     }
@@ -312,7 +312,7 @@ export class DesktopBridgeServer {
         return;
       }
       const catalog = this.modelCatalog
-        ? await this.modelCatalog.refresh(this.config.bridge?.agyPath || 'agy')
+        ? await this.modelCatalog.refresh(this.agyRunner?.getAgyPath?.() || this.config.bridge?.agyPath || 'agy')
         : { models: [] };
       await this.syncEngine?.publishModelCatalog?.();
       sendJson(res, 200, catalog);

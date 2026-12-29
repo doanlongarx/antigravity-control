@@ -50,15 +50,15 @@ async function main() {
   });
 
   // Auto-refresh live Antigravity models (agy CLI + antigravity.google) on startup & every 6h
-  modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishModelCatalog());
+  modelCatalog.refresh(agyRunner.getAgyPath()).then(() => syncEngine.publishModelCatalog());
   setInterval(() => {
-    modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishModelCatalog());
+    modelCatalog.refresh(agyRunner.getAgyPath()).then(() => syncEngine.publishModelCatalog());
   }, 6 * 3600_000);
 
   // Refresh Desktop (agy) quota immediately and periodically
-  quotaStore.refreshFromAgyCli(config.bridge?.agyPath || 'agy');
+  quotaStore.refreshFromAgyCli(agyRunner.getAgyPath());
   setInterval(() => {
-    quotaStore.refreshFromAgyCli(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishQuotaSnapshot());
+    quotaStore.refreshFromAgyCli(agyRunner.getAgyPath()).then(() => syncEngine.publishQuotaSnapshot());
   }, 120_000);
 
   if (args.includes('--auth')) {

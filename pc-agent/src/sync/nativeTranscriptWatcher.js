@@ -7,10 +7,10 @@ import { createLogger } from '../utils/logger.js';
 const log = createLogger('NativeMirror');
 
 const DEFAULT_TAIL_BYTES = 512 * 1024; // Read last 512 KB max -> < 8ms even on 42 MB transcripts
-const MAX_TRACKED_SESSIONS = 8;
+const MAX_TRACKED_SESSIONS = 18;
 const MAX_MESSAGES_PER_SESSION = 28;
 const MAX_ACTIVITIES_PER_SESSION = 24;
-const POLL_MS = 1500;
+const POLL_MS = 1200;
 
 export function getDefaultBrainDir() {
   return path.join(os.homedir(), '.gemini', 'antigravity', 'brain');

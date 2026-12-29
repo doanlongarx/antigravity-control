@@ -183,7 +183,7 @@ export class DriveSyncEngine extends EventEmitter {
 
       const toUpload = dirtyIds.size > 0
         ? allSessions.filter((s) => dirtyIds.has(s.id))
-        : allSessions.slice(0, 3);
+        : allSessions.slice(0, 6);
 
       for (const s of toUpload) {
         const up = await this.drive.upsertJsonFile(liveSessionsRootId, `${s.id}.json`, s);
@@ -309,15 +309,18 @@ export class DriveSyncEngine extends EventEmitter {
     try {
       const { devicesRootId } = await this.ensureDriveRoots();
       const net = detectNetworkAddresses();
+      const agyVersion = await this.agyRunner?.getVersion?.().catch(() => null);
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.11.0',
-        protocolVersion: 8,
+        appVersion: '1.12.0',
+        protocolVersion: 9,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
         bridgePort: this.config.bridge?.port || 4810,
+        bridgeToken: this.config.bridge?.token || '',
+        agyVersion: agyVersion || null,
         lanIp: net.primaryLan,
         tailscaleIp: net.tailscale,
         allLanIps: net.allLan,

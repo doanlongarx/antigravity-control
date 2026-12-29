@@ -641,6 +641,18 @@ class DriveSyncManager(
         return ProjectSyncCounts(downloaded.get(), uploaded.get(), deleted.get(), conflicts.get())
     }
 
+    /**
+     * Ultra-fast PC Auto-Discovery via the user's private Google Drive `devices/<id>.json` (< 1 KB):
+     * Lets Android automatically connect to the PC on the same LAN without manual QR scanning!
+     */
+    suspend fun discoverPcDevicesFast(): List<PairedComputer> = withContext(Dispatchers.IO) {
+        if (!prefs.settings.value.isDriveSignedIn()) return@withContext emptyList()
+        runCatching {
+            val (_, _, devicesId) = ensureRoots()
+            discoverPcDevicesFromDrive(devicesId)
+        }.getOrDefault(emptyList())
+    }
+
     private suspend fun discoverPcDevicesFromDrive(devicesFolderId: String): List<PairedComputer> {
         val out = mutableListOf<PairedComputer>()
         val children = runCatching { api.listChildren(devicesFolderId) }.getOrDefault(emptyList())
@@ -654,10 +666,14 @@ class DriveSyncManager(
                 val id = obj["deviceId"]?.jsonPrimitive?.content ?: return@runCatching
                 val name = obj["deviceName"]?.jsonPrimitive?.content ?: "Windows PC"
                 val lanIp = obj["lanIp"]?.jsonPrimitive?.content ?: "127.0.0.1"
-                val tailscaleIp = obj["tailscaleIp"]?.jsonPrimitive?.content
+                val tailscaleIp = obj["tailscaleIp"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val port = obj["bridgePort"]?.jsonPrimitive?.intOrNull ?: 4810
+                val driveToken = obj["bridgeToken"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val lastSeen = obj["lastSeen"]?.jsonPrimitive?.content
                 val online = obj["online"]?.jsonPrimitive?.booleanOrNull ?: false
+                val agyVer = obj["agyVersion"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+                val winVer = obj["appVersion"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+                val protoVer = obj["protocolVersion"]?.jsonPrimitive?.intOrNull ?: 1
                 val existing = existingById[id]
 
                 out.add(
@@ -667,9 +683,12 @@ class DriveSyncManager(
                         lanHost = lanIp,
                         tailscaleHost = tailscaleIp,
                         port = port,
-                        token = existing?.token.orEmpty(),
+                        token = driveToken ?: existing?.token.orEmpty(),
                         lastSeenIso = lastSeen,
-                        isOnline = online
+                        isOnline = online,
+                        agyVersion = agyVer ?: existing?.agyVersion,
+                        windowsAppVersion = winVer ?: existing?.windowsAppVersion,
+                        protocolVersion = protoVer
                     )
                 )
             }

@@ -128,9 +128,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (settings.value.isDriveSignedIn()) {
             viewModelScope.launch {
                 runCatching { app.driveSyncManager.syncRegistryFast { refreshLocalProjects() } }
+                // Auto-discover PC on the same LAN via user's private Drive heartbeat (zero manual QR needed!)
+                val discoveredPcs = runCatching { app.driveSyncManager.discoverPcDevicesFast() }.getOrDefault(emptyList())
+                if (discoveredPcs.isNotEmpty()) {
+                    mergeDiscoveredComputers(discoveredPcs)
+                    refreshPcHealth()
+                }
             }
         }
         startLiveMirrorPoller()
+    }
+
+    private fun mergeDiscoveredComputers(discovered: List<PairedComputer>) {
+        if (discovered.isEmpty()) return
+        app.prefs.update { cur ->
+            val byId = cur.pairedComputers.associateBy { it.id }.toMutableMap()
+            for (d in discovered) {
+                val old = byId[d.id]
+                byId[d.id] = d.copy(
+                    token = d.token.ifBlank { old?.token.orEmpty() },
+                    isOnline = old?.isOnline ?: d.isOnline
+                )
+            }
+            cur.copy(pairedComputers = byId.values.toList())
+        }
     }
 
     private fun mergeLiveNativeSessions(sessions: List<ConversationThread>) {
@@ -842,17 +863,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         permissionPreset: PermissionPreset
     ): String {
         val selected = _ui.value.selectedDeviceId
-        val pc = if (selected == "all") {
-            if (settings.value.geminiApiKey.isBlank()) {
-                settings.value.pairedComputers.firstOrNull { it.isOnline }
-            } else null
-        } else {
-            settings.value.pairedComputers.find { it.id == selected }
+        // LAN-FIRST AUTO-ROUTING: Whenever PC & Android are on the same LAN (or Tailscale)
+        // and user hasn't explicitly forced Cloud-only, route directly to PC's Antigravity (`agy.exe`)!
+        val pc = when (selected) {
+            "cloud-drive" -> null
+            "all" -> settings.value.pairedComputers.firstOrNull { it.isOnline }
+            else -> settings.value.pairedComputers.find { it.id == selected }
         }
         val usePcBridge = pc != null && pc.isOnline
 
         val resolvedDeviceId = if (usePcBridge) pc!!.id else "cloud-drive"
-        val resolvedLabel = if (usePcBridge) "${pc!!.name} · Bridge" else "Cloud · Google Drive"
+        val resolvedLabel = if (usePcBridge) {
+            if (pc!!.isTailscaleActive) "${pc.name} · Tailscale" else "${pc.name} · LAN trực tiếp"
+        } else {
+            "Cloud · Google Drive"
+        }
 
         val thread = ConversationThread(
             id = UUID.randomUUID().toString(),
@@ -864,7 +889,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             effort = effort,
             permissionPreset = permissionPreset.name,
             status = "RUNNING",
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            runStartedAtMs = System.currentTimeMillis()
         )
         app.conversationStore.upsert(thread)
         _ui.update { it.copy(activeThreadId = thread.id) }
@@ -906,39 +932,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { app.driveSyncManager.pushAndroidConversation(updated) }
         }
 
-        val pc = settings.value.pairedComputers.find { it.id == updated.deviceId && it.isOnline }
-            ?: if (updated.isLiveNative) settings.value.pairedComputers.firstOrNull { it.isOnline } else null
+        val pc = when {
+            _ui.value.selectedDeviceId == "cloud-drive" && !updated.isLiveNative -> null
+            else -> settings.value.pairedComputers.find { it.id == updated.deviceId && it.isOnline }
+                ?: settings.value.pairedComputers.firstOrNull { it.isOnline }
+        }
 
-        if (updated.isLiveNative && pc != null) {
-            attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
-            viewModelScope.launch {
-                val res = app.desktopBridgeClient.sendNativeSessionReply(
-                    pc = pc,
-                    sessionId = updated.nativeConversationId ?: updated.id,
-                    prompt = trimmed,
-                    projectName = updated.projectName,
-                    model = app.modelCatalogManager.resolveCliModelId(updated.model, updated.effort),
-                    effort = updated.effort
-                )
-                res.onSuccess { info ->
-                    app.conversationStore.updateById(updated.id) { cur ->
-                        cur.copy(
-                            status = "IDLE",
-                            liveFocus = null,
-                            messages = cur.messages + ChatMessage(
-                                id = UUID.randomUUID().toString(),
-                                role = "assistant",
-                                text = "🔄 $info"
-                            )
-                        )
-                    }
-                    showMessage(info)
-                }.onFailure { err ->
-                    // Fallback seamlessly to Cloud Gemini Agent if PC Bridge call fails
-                    runViaCloudGeminiAgent(updated, trimmed, emptyList())
-                }
-            }
-        } else if (pc != null) {
+        if (pc != null) {
             attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
             runViaDesktopBridge(updated, pc, trimmed)
         } else {
@@ -1165,11 +1165,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun runViaDesktopBridge(thread: ConversationThread, pc: PairedComputer, prompt: String) {
         val streamMsgId = UUID.randomUUID().toString()
         val buffer = StringBuilder()
+        val liveActivities = mutableListOf<com.antigravity.control.data.model.ActivityItem>()
+        val modeLabel = if (pc.isTailscaleActive) "${pc.name} · Tailscale" else "${pc.name} · LAN trực tiếp"
 
         app.conversationStore.updateById(thread.id) { cur ->
             cur.copy(
-                steps = listOf(StepItem("Đang chạy agy CLI trực tiếp trên ${pc.name}", done = false, active = true)),
-                messages = cur.messages + ChatMessage(id = streamMsgId, role = "assistant", text = "⏳ Đang kết nối ${pc.name}…")
+                deviceId = pc.id,
+                deviceLabel = modeLabel,
+                runStartedAtMs = System.currentTimeMillis(),
+                liveFocus = "Đang gửi lệnh trực tiếp tới Antigravity trên ${pc.name}…",
+                steps = listOf(StepItem("Chạy Antigravity trực tiếp trên ${pc.name}", done = false, active = true, status = "in_progress")),
+                messages = cur.messages + ChatMessage(id = streamMsgId, role = "assistant", text = "")
             )
         }
 
@@ -1185,7 +1191,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 prompt = prompt,
                 model = resolvedCliModel,
                 effort = thread.effort,
-                mode = preset.cliMode
+                mode = preset.cliMode,
+                conversationId = thread.nativeConversationId
             )
         }
 
@@ -1193,8 +1200,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pc = pc,
             payloadJson = payload,
             onEvent = { ev ->
-                if (ev.text.isNotBlank()) {
-                    if (buffer.isNotEmpty()) buffer.append("\n")
+                if (!ev.conversationId.isNullOrBlank()) {
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(nativeConversationId = ev.conversationId)
+                    }
+                }
+                if (!ev.focusHint.isNullOrBlank()) {
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(liveFocus = ev.focusHint)
+                    }
+                }
+                if (ev.stepType == "tool_call" || ev.stepType == "command" || ev.stepType == "thinking") {
+                    val label = ev.focusHint ?: "PC: ${ev.stepType}"
+                    val actId = "pc-${ev.stepType}-${liveActivities.size}"
+                    liveActivities.add(
+                        com.antigravity.control.data.model.ActivityItem(
+                            id = actId,
+                            label = label,
+                            kind = ev.stepType,
+                            status = if (ev.stepState == "DONE") "done" else "running"
+                        )
+                    )
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(activities = liveActivities.takeLast(20))
+                    }
+                }
+                if (ev.kind == "agy_result" && !ev.finalResponse.isNullOrBlank()) {
+                    buffer.setLength(0)
+                    buffer.append(ev.finalResponse.trim())
+                    val snapshot = buffer.toString()
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(
+                            messages = cur.messages.map { m ->
+                                if (m.id == streamMsgId) m.copy(text = snapshot) else m
+                            }
+                        )
+                    }
+                } else if (ev.text.isNotBlank()) {
+                    if (!ev.isDelta && buffer.isNotEmpty()) buffer.append("\n")
                     buffer.append(ev.text)
                     val snapshot = buffer.toString()
                     app.conversationStore.updateById(thread.id) { cur ->
@@ -1206,10 +1249,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 if (ev.type == "run_complete") {
+                    val exitOk = (ev.exitCode ?: 0) == 0
                     app.conversationStore.updateById(thread.id) { cur ->
+                        val fallbackEmpty = if (buffer.isBlank()) {
+                            if (exitOk) "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}."
+                            else "⚠️ Lệnh trên ${pc.name} kết thúc với mã lỗi ${ev.exitCode}."
+                        } else buffer.toString()
                         cur.copy(
                             status = "IDLE",
-                            steps = listOf(StepItem("Hoàn tất trên ${pc.name} (mã thoát ${ev.exitCode ?: 0})", done = true)),
+                            liveFocus = null,
+                            runStartedAtMs = 0L,
+                            steps = if (exitOk) listOf(StepItem("Hoàn tất trực tiếp trên ${pc.name}", done = true, active = false, status = "done")) else emptyList(),
+                            activities = cur.activities.map { it.copy(status = "done") },
+                            messages = cur.messages.map { m ->
+                                if (m.id == streamMsgId) m.copy(text = fallbackEmpty) else m
+                            },
                             updatedAtMs = System.currentTimeMillis()
                         )
                     }
@@ -1217,7 +1271,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         app,
                         thread.id,
                         thread.title,
-                        "Đã hoàn tất tác vụ trên ${pc.name}",
+                        "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}",
                         settings.value.redactLockScreenNotifications
                     )
                 }
@@ -1228,6 +1282,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (cur.status == "RUNNING") {
                         cur.copy(
                             status = "IDLE",
+                            liveFocus = null,
+                            runStartedAtMs = 0L,
                             steps = cur.steps.map { it.copy(active = false) }
                         )
                     } else cur
@@ -1238,10 +1294,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 app.conversationStore.updateById(thread.id) { cur ->
                     cur.copy(
                         status = "IDLE",
+                        liveFocus = null,
+                        runStartedAtMs = 0L,
                         steps = emptyList(),
                         messages = cur.messages.map { m ->
                             if (m.id == streamMsgId) {
-                                m.copy(text = "⚠️ Lỗi Desktop Bridge (${pc.name}): $err\n\nBạn có thể chuyển sang **Cloud · Google Drive** để tiếp tục làm việc ngay cả khi PC tắt.")
+                                m.copy(text = "⚠️ Không thể kết nối Desktop Bridge (${pc.name}): $err\n\nBạn có thể chọn **Cloud · Google Drive** ở góc trên trái để chạy dự phòng khi PC tắt.")
                             } else m
                         }
                     )

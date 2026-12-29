@@ -332,8 +332,7 @@ class ModelCatalogManager(
         fun buildCloudApiFallbackChain(primaryModel: String, liveModels: List<String>): List<String> {
             val chain = LinkedHashSet<String>()
             if (primaryModel.isNotBlank()) chain.add(primaryModel)
-            chain.add(pickBestLiveApiModel(liveModels, "flash"))
-            chain.add(pickBestLiveApiModel(liveModels, "flash_lite"))
+            // Always prioritize proven Free-Tier Flash models right after primary so 429 on Pro/Neon recovers immediately!
             listOf(
                 "gemini-2.5-flash",
                 "gemini-2.5-flash-lite",
@@ -341,10 +340,11 @@ class ModelCatalogManager(
                 "gemini-2.0-flash-lite",
                 "gemini-flash-latest"
             ).forEach { chain.add(it) }
-            liveModels
-                .filter { it.contains("flash", ignoreCase = true) }
-                .forEach { chain.add(it) }
-            return chain.filter { it.isNotBlank() }.take(7)
+            val liveFlash = pickBestLiveApiModel(liveModels, "flash")
+            if (liveFlash.isNotBlank()) chain.add(liveFlash)
+            val liveLite = pickBestLiveApiModel(liveModels, "flash_lite")
+            if (liveLite.isNotBlank()) chain.add(liveLite)
+            return chain.filter { it.isNotBlank() }.take(6)
         }
 
         fun parseOfficialDocsMarkdown(markdown: String, latestReleaseSlug: String = ""): List<AiModelOption> {

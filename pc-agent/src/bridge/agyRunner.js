@@ -1,8 +1,32 @@
 import { spawn, execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('AgyRunner');
+
+export function resolveAgyBinaryPath(configuredPath = '') {
+  const trimmed = String(configuredPath || '').trim();
+  if (trimmed && trimmed !== 'agy' && fs.existsSync(trimmed)) {
+    return trimmed;
+  }
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(os.homedir(), '.gemini', 'bin', 'agy.exe'),
+        path.join(os.homedir(), '.gemini', 'bin', 'agy.cmd'),
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity', 'bin', 'agy.exe'),
+      ]
+    : [
+        path.join(os.homedir(), '.gemini', 'bin', 'agy'),
+        '/usr/local/bin/agy',
+      ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return trimmed || 'agy';
+}
 
 export class AgyRunner {
   constructor(config) {
@@ -11,7 +35,7 @@ export class AgyRunner {
   }
 
   getAgyPath() {
-    return this.config.bridge?.agyPath || 'agy';
+    return resolveAgyBinaryPath(this.config.bridge?.agyPath);
   }
 
   runQuickAgy(args, cwd) {
@@ -51,23 +75,28 @@ export class AgyRunner {
 
   /**
    * Starts a live streaming `agy` CLI agent turn inside `cwd`.
+   * Uses official flag order (`--output-format stream-json ... -p <prompt>`) so `agy.exe`
+   * executes using the user's authenticated Google AI Pro Antigravity account directly!
    */
   startAgyRun({ prompt, cwd, model, effort, mode, conversationId, onEvent, onClose }) {
     const runId = crypto.randomUUID();
-    const args = ['-p', '--output-format', 'stream-json'];
+    const args = ['--output-format', 'stream-json'];
 
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    if (mode && ['plan', 'accept-edits', 'auto'].includes(mode)) {
+    if (mode === 'auto') {
+      args.push('--mode', 'auto', '--dangerously-skip-permissions');
+    } else if (mode && ['plan', 'accept-edits'].includes(mode)) {
       args.push('--mode', mode);
     }
     if (conversationId) {
       args.push('--conversation', conversationId);
     }
-    args.push(prompt);
+    args.push('-p', prompt);
 
-    log.info(`Khởi chạy agy run ${runId} tại ${cwd}`);
-    const child = spawn(this.getAgyPath(), args, {
+    const binPath = this.getAgyPath();
+    log.info(`Khởi chạy agy run ${runId} (${binPath}) tại ${cwd}`);
+    const child = spawn(binPath, args, {
       cwd,
       windowsHide: true,
       env: { ...process.env },

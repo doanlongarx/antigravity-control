@@ -179,12 +179,12 @@ async function initEngine() {
   quotaRunner.startPeriodicRefresh();
   quotaRunner.startLegacyCompatListeners();
   // Auto-update live AI models catalog from agy CLI + antigravity.google on startup & every 6h
-  modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => {
+  modelCatalog.refresh(agyRunner.getAgyPath()).then(() => {
     syncEngine?.publishModelCatalog?.();
     notifyRendererState();
   });
   modelRefreshTimer = setInterval(() => {
-    modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => {
+    modelCatalog.refresh(agyRunner.getAgyPath()).then(() => {
       syncEngine?.publishModelCatalog?.();
       notifyRendererState();
     });

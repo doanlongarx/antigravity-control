@@ -53,8 +53,13 @@ class GeminiAgentEngine(
     private val storage: WorkspaceStorage,
     private val driveSync: DriveSyncManager,
     private val modelCatalog: ModelCatalogManager,
-    private val http: OkHttpClient
+    baseHttp: OkHttpClient
 ) {
+    private val http: OkHttpClient = baseHttp.newBuilder()
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun runAgentTurn(
