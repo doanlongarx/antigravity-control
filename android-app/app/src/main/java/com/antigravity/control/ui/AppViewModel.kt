@@ -97,6 +97,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val activeJobs = mutableMapOf<String, Job>()
     private val activeBridgeSockets = mutableMapOf<String, WebSocket>()
     private val pendingApprovals = mutableMapOf<String, CompletableDeferred<ApprovalDecision>>()
+    private var liveMirrorSocket: WebSocket? = null
+    private var liveMirrorPcId: String? = null
+    private var liveMirrorReceivedOverLan = false
+    private var liveDrivePollerJob: Job? = null
     private var terminalSocket: WebSocket? = null
     private var terminalRunId: String? = null
     private var cloudCommandJob: Job? = null
@@ -126,6 +130,78 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { app.driveSyncManager.syncRegistryFast { refreshLocalProjects() } }
             }
         }
+        startLiveMirrorPoller()
+    }
+
+    private fun mergeLiveNativeSessions(sessions: List<ConversationThread>) {
+        if (sessions.isEmpty()) return
+        for (incoming in sessions) {
+            val existing = app.conversationStore.getById(incoming.id)
+            val merged = incoming.copy(
+                pinned = existing?.pinned ?: incoming.pinned,
+                archived = existing?.archived ?: incoming.archived,
+                isLiveNative = true,
+                sourceKind = "pc_native"
+            )
+            app.conversationStore.upsert(merged)
+        }
+    }
+
+    private fun connectLiveMirrorSocket(pc: PairedComputer) {
+        if (liveMirrorPcId == pc.id && liveMirrorSocket != null) return
+        liveMirrorSocket?.close(1000, "Reconnect")
+        liveMirrorPcId = pc.id
+        liveMirrorSocket = app.desktopBridgeClient.connectLiveMirror(
+            pc = pc,
+            onSnapshot = { list ->
+                if (list.isNotEmpty()) liveMirrorReceivedOverLan = true
+                mergeLiveNativeSessions(list)
+            },
+            onSessionUpdate = { session ->
+                liveMirrorReceivedOverLan = true
+                mergeLiveNativeSessions(listOf(session))
+            },
+            onClosed = {
+                if (liveMirrorPcId == pc.id) {
+                    liveMirrorSocket = null
+                    liveMirrorPcId = null
+                    liveMirrorReceivedOverLan = false
+                }
+            }
+        )
+    }
+
+    private fun startLiveMirrorPoller() {
+        liveDrivePollerJob?.cancel()
+        liveDrivePollerJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(800L)
+            while (true) {
+                runCatching {
+                    val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+                    if (onlinePc != null && liveMirrorSocket == null) {
+                        connectLiveMirrorSocket(onlinePc)
+                        val fetched = app.desktopBridgeClient.fetchNativeSessions(onlinePc)
+                        if (fetched.isNotEmpty()) {
+                            liveMirrorReceivedOverLan = true
+                            mergeLiveNativeSessions(fetched)
+                        }
+                    }
+                    if (!liveMirrorReceivedOverLan && settings.value.isDriveSignedIn()) {
+                        // 4G / Cloud Live Mirror polling from Google Drive `live_sessions/` (lightweight ~2KB index check)
+                        val fromDrive = app.driveSyncManager.pullNativeLiveSessions()
+                        mergeLiveNativeSessions(fromDrive)
+                    }
+                }
+                kotlinx.coroutines.delay(5000L)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        liveDrivePollerJob?.cancel()
+        liveMirrorSocket?.close(1000, "ViewModel cleared")
+        liveMirrorSocket = null
+        super.onCleared()
     }
 
     private fun observeNotificationDirectReplies() {
@@ -448,8 +524,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             app.prefs.update { it.copy(pairedComputers = updated) }
             val onlinePc = updated.firstOrNull { it.isOnline }
             if (onlinePc != null) {
+                connectLiveMirrorSocket(onlinePc)
                 refreshModelCatalog(silent = true)
-                // Also discover PC projects immediately when Bridge is online
+                // Also discover PC projects & live Antigravity PC sessions immediately when Bridge is online
                 val pcProjects = app.desktopBridgeClient.listProjects(onlinePc)
                 if (pcProjects.isNotEmpty()) {
                     withContext(Dispatchers.IO) {
@@ -457,6 +534,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     refreshLocalProjects()
                 }
+                val nativeSessions = app.desktopBridgeClient.fetchNativeSessions(onlinePc)
+                mergeLiveNativeSessions(nativeSessions)
             }
         }
     }
@@ -815,13 +894,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             messages = current.messages + userMsg,
             status = "RUNNING",
             updatedAtMs = System.currentTimeMillis(),
+            runStartedAtMs = System.currentTimeMillis(),
+            liveFocus = if (current.isLiveNative) "Đang gửi lệnh về Antigravity PC…" else "Đang phân tích yêu cầu…",
             pendingApproval = null
         )
         app.conversationStore.upsert(updated)
         clearAttachments()
 
+        // Reverse 2-way sync: upload Android-authored conversation to Drive for Windows Live Mirror
+        if (!updated.isLiveNative && settings.value.isDriveSignedIn()) {
+            viewModelScope.launch { app.driveSyncManager.pushAndroidConversation(updated) }
+        }
+
         val pc = settings.value.pairedComputers.find { it.id == updated.deviceId && it.isOnline }
-        if (pc != null) {
+            ?: if (updated.isLiveNative) settings.value.pairedComputers.firstOrNull { it.isOnline } else null
+
+        if (updated.isLiveNative && pc != null) {
+            attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
+            viewModelScope.launch {
+                val res = app.desktopBridgeClient.sendNativeSessionReply(
+                    pc = pc,
+                    sessionId = updated.nativeConversationId ?: updated.id,
+                    prompt = trimmed,
+                    projectName = updated.projectName,
+                    model = app.modelCatalogManager.resolveCliModelId(updated.model, updated.effort),
+                    effort = updated.effort
+                )
+                res.onSuccess { info ->
+                    app.conversationStore.updateById(updated.id) { cur ->
+                        cur.copy(
+                            status = "IDLE",
+                            liveFocus = null,
+                            messages = cur.messages + ChatMessage(
+                                id = UUID.randomUUID().toString(),
+                                role = "assistant",
+                                text = "🔄 $info"
+                            )
+                        )
+                    }
+                    showMessage(info)
+                }.onFailure { err ->
+                    // Fallback seamlessly to Cloud Gemini Agent if PC Bridge call fails
+                    runViaCloudGeminiAgent(updated, trimmed, emptyList())
+                }
+            }
+        } else if (pc != null) {
             attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
             runViaDesktopBridge(updated, pc, trimmed)
         } else {
@@ -944,6 +1061,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     onStepUpdate = { steps ->
                         app.conversationStore.updateById(thread.id) { it.copy(steps = steps) }
                     },
+                    onFocusUpdate = { focus ->
+                        app.conversationStore.updateById(thread.id) { it.copy(liveFocus = focus) }
+                    },
+                    onActivityUpdate = { acts ->
+                        app.conversationStore.updateById(thread.id) { it.copy(activities = acts) }
+                    },
                     onToolEvent = { record ->
                         val idx = collectedTools.indexOfFirst { it.id == record.id }
                         if (idx >= 0) collectedTools[idx] = record else collectedTools.add(record)
@@ -993,9 +1116,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     cur.copy(
                         messages = cur.messages + replyMsg,
                         status = if (_ui.value.activeThreadId == thread.id) "IDLE" else "UNREAD",
+                        liveFocus = null,
+                        runStartedAtMs = 0L,
                         updatedAtMs = System.currentTimeMillis(),
                         pendingApproval = null
                     )
+                }
+                if (settings.value.isDriveSignedIn()) {
+                    app.conversationStore.getById(thread.id)?.let { latest ->
+                        viewModelScope.launch { app.driveSyncManager.pushAndroidConversation(latest) }
+                    }
                 }
                 refreshLocalProjects()
                 if (result.modifiedPaths.isNotEmpty() && !thread.projectName.isNullOrBlank()) {
@@ -1018,6 +1148,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     cur.copy(
                         messages = cur.messages + errMsg,
                         steps = emptyList(),
+                        liveFocus = null,
+                        runStartedAtMs = 0L,
                         status = "IDLE",
                         updatedAtMs = System.currentTimeMillis(),
                         pendingApproval = null
@@ -1132,6 +1264,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         app.conversationStore.updateById(threadId) {
             it.copy(
                 status = "IDLE",
+                liveFocus = null,
+                runStartedAtMs = 0L,
                 pendingApproval = null,
                 steps = it.steps.map { s -> s.copy(active = false) }
             )

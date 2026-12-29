@@ -1,11 +1,13 @@
 package com.antigravity.control.data.bridge
 
+import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.PairedComputer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -131,6 +133,112 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
             if (!res.isSuccessful) error("Lỗi gọi PC sync (${res.code}): $raw")
             raw
         }
+    }
+
+    /**
+     * Fetches official Antigravity PC sessions mirrored in real time by `Antigravity Control Support`.
+     */
+    suspend fun fetchNativeSessions(pc: PairedComputer): List<ConversationThread> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${pc.activeBaseUrl()}/api/native/sessions")
+            .header("Authorization", "Bearer ${pc.token}")
+            .build()
+        runCatching {
+            fastHttp.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyList()
+                val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+                val arr = obj["sessions"]?.jsonArray ?: return@use emptyList()
+                arr.mapNotNull { elem ->
+                    runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Sends a follow-up prompt from Android back to an official Antigravity PC session / PC Bridge inbox.
+     */
+    suspend fun sendNativeSessionReply(
+        pc: PairedComputer,
+        sessionId: String,
+        prompt: String,
+        projectName: String?,
+        model: String,
+        effort: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = URLEncoder.encode(sessionId, "UTF-8")
+            val body = buildJsonObject {
+                put("prompt", prompt)
+                if (!projectName.isNullOrBlank()) put("projectName", projectName)
+                put("model", model)
+                put("effort", effort)
+            }.toString()
+            val req = Request.Builder()
+                .url("${pc.activeBaseUrl()}/api/native/sessions/$encoded/reply")
+                .header("Authorization", "Bearer ${pc.token}")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            baseHttp.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("PC Bridge trả lỗi (${res.code}): $raw")
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val mode = obj["mode"]?.jsonPrimitive?.content.orEmpty()
+                val msg = obj["message"]?.jsonPrimitive?.content
+                when {
+                    mode == "agy_cli" -> "Đã gửi lệnh chạy trực tiếp bằng agy CLI trên ${pc.name}!"
+                    !msg.isNullOrBlank() -> msg
+                    else -> "Đã gửi lệnh sang ${pc.name} thành công."
+                }
+            }
+        }
+    }
+
+    /**
+     * Maintains a sub-second real-time LAN/Tailscale WebSocket mirror stream of official Antigravity PC sessions!
+     */
+    fun connectLiveMirror(
+        pc: PairedComputer,
+        onSnapshot: (List<ConversationThread>) -> Unit,
+        onSessionUpdate: (ConversationThread) -> Unit,
+        onClosed: () -> Unit
+    ): WebSocket {
+        val req = Request.Builder()
+            .url(pc.activeWsUrl())
+            .build()
+        return baseHttp.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send("""{"type":"subscribe_live"}""")
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching {
+                    val obj = json.parseToJsonElement(text).jsonObject
+                    when (obj["type"]?.jsonPrimitive?.content) {
+                        "native_sessions_snapshot" -> {
+                            val arr = obj["sessions"]?.jsonArray ?: return
+                            val list = arr.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
+                            }
+                            if (list.isNotEmpty()) onSnapshot(list)
+                        }
+                        "native_session_update" -> {
+                            val elem = obj["session"] ?: return
+                            val session = runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
+                            if (session != null) onSessionUpdate(session)
+                        }
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onClosed()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onClosed()
+            }
+        })
     }
 
     fun openStreamingSession(

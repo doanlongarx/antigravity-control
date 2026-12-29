@@ -4,6 +4,7 @@ import com.antigravity.control.data.drive.DriveSyncManager
 import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
 import com.antigravity.control.data.models.ModelCatalogManager
+import com.antigravity.control.data.model.ActivityItem
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.PendingApproval
@@ -65,6 +66,8 @@ class GeminiAgentEngine(
         permissionPreset: PermissionPreset,
         attachments: List<ComposerAttachment> = emptyList(),
         onStepUpdate: (List<StepItem>) -> Unit,
+        onFocusUpdate: (String?) -> Unit = {},
+        onActivityUpdate: (List<ActivityItem>) -> Unit = {},
         onToolEvent: (ToolCallRecord) -> Unit,
         onRequestApproval: suspend (PendingApproval) -> ApprovalDecision
     ): AgentRunResult = withContext(Dispatchers.IO) {
@@ -79,9 +82,11 @@ class GeminiAgentEngine(
         var detectedArtifact: String? = null
 
         val steps = mutableListOf(
-            StepItem("Phân tích yêu cầu & ngữ cảnh dự án", done = false, active = true)
+            StepItem("Phân tích yêu cầu & ngữ cảnh dự án", done = false, active = true, status = "in_progress")
         )
+        val liveActivities = mutableListOf<ActivityItem>()
         onStepUpdate(steps.toList())
+        onFocusUpdate("Đang phân tích yêu cầu và ngữ cảnh dự án…")
 
         val contents = mutableListOf<JsonObject>()
         // Include recent conversation context
@@ -185,10 +190,11 @@ class GeminiAgentEngine(
                 enableWorkspaceTools = !projectName.isNullOrBlank(),
                 onModelSwitched = { fromModel, nextModel, reason ->
                     val label = "Hết hạn mức $fromModel ($reason) → chuyển sang $nextModel…"
+                    onFocusUpdate(label)
                     if (steps.isNotEmpty() && !steps[0].done) {
-                        steps[0] = steps[0].copy(title = label, active = true)
+                        steps[0] = steps[0].copy(title = label, active = true, status = "in_progress")
                     } else {
-                        steps.add(StepItem(label, done = false, active = true))
+                        steps.add(StepItem(label, done = false, active = true, status = "in_progress"))
                     }
                     onStepUpdate(steps.toList())
                 }
@@ -212,13 +218,14 @@ class GeminiAgentEngine(
 
             if (functionCalls.isEmpty()) {
                 finalAssistantText = textChunks.joinToString("\n").trim()
-                steps[0] = steps[0].copy(done = true, active = false)
+                steps[0] = steps[0].copy(done = true, active = false, status = "done")
                 onStepUpdate(steps.toList())
+                onFocusUpdate(null)
                 break
             }
 
             if (steps.isNotEmpty()) {
-                steps[0] = steps[0].copy(done = true, active = false)
+                steps[0] = steps[0].copy(done = true, active = false, status = "done")
             }
 
             val functionResponseParts = mutableListOf<JsonObject>()
@@ -228,8 +235,12 @@ class GeminiAgentEngine(
                 val args = fc["args"]?.jsonObject ?: JsonObject(emptyMap())
                 val toolId = UUID.randomUUID().toString()
                 val stepLabel = describeTool(toolName, args)
-                steps.add(StepItem(stepLabel, done = false, active = true))
+                val activityLabel = describeOfficialActivity(toolName, args)
+                steps.add(StepItem(stepLabel, done = false, active = true, status = "in_progress"))
                 onStepUpdate(steps.toList())
+                onFocusUpdate(stepLabel)
+                liveActivities.add(ActivityItem(id = toolId, label = activityLabel, kind = toolName, status = "running"))
+                onActivityUpdate(liveActivities.toList())
 
                 val runningRecord = ToolCallRecord(
                     id = toolId,
@@ -264,8 +275,16 @@ class GeminiAgentEngine(
 
                 val lastIdx = steps.lastIndex
                 if (lastIdx >= 0) {
-                    steps[lastIdx] = steps[lastIdx].copy(done = true, active = false)
+                    steps[lastIdx] = steps[lastIdx].copy(done = true, active = false, status = "done")
                     onStepUpdate(steps.toList())
+                }
+                val actIdx = liveActivities.indexOfLast { it.id == toolId }
+                if (actIdx >= 0) {
+                    liveActivities[actIdx] = liveActivities[actIdx].copy(
+                        status = if (isDenied) "error" else "done",
+                        detail = toolResultText.take(300)
+                    )
+                    onActivityUpdate(liveActivities.toList())
                 }
 
                 functionResponseParts.add(buildJsonObject {
@@ -313,6 +332,21 @@ class GeminiAgentEngine(
             "sync_to_drive" -> "Đồng bộ thay đổi lên Google Drive"
             "ask_user" -> "Hỏi xác nhận từ bạn"
             else -> "Thực thi $name"
+        }
+    }
+
+    private fun describeOfficialActivity(name: String, args: JsonObject): String {
+        val rawPath = args["path"]?.jsonPrimitive?.content ?: args["directory"]?.jsonPrimitive?.content ?: ""
+        val base = rawPath.substringAfterLast('/').ifBlank { rawPath }
+        return when (name) {
+            "list_files" -> "Listed files in ${base.ifBlank { "/" }}"
+            "read_file" -> "Analyzed ${base.ifBlank { "file" }}"
+            "search_code" -> "Searched \"${args["query"]?.jsonPrimitive?.content.orEmpty().take(36)}\""
+            "write_file" -> "Created ${base.ifBlank { "file" }}"
+            "edit_file" -> "Edited ${base.ifBlank { "file" }}"
+            "delete_file" -> "Deleted ${base.ifBlank { "file" }}"
+            "sync_to_drive" -> "Synced changes to Google Drive"
+            else -> "Ran $name"
         }
     }
 

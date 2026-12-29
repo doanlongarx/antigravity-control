@@ -175,6 +175,106 @@ function renderState(s) {
   renderUpdater(s.updater);
   renderQuota(s.quota);
   renderModelsCatalog(s.modelsCatalog);
+  renderLiveMirror(s.liveMirror);
+}
+
+function renderLiveMirror(live) {
+  const pcSessions = live?.pcSessions || [];
+  const androidSessions = live?.androidSessions || [];
+  const inbox = live?.androidInbox || [];
+  const runningCount = pcSessions.filter((x) => x.status === 'RUNNING').length;
+
+  const badge = $('liveNavBadge');
+  if (badge) {
+    badge.classList.toggle('hidden', pcSessions.length === 0);
+    badge.textContent = runningCount > 0 ? `LIVE ${runningCount}` : String(pcSessions.length);
+  }
+
+  const pcEl = $('livePcSessionsList');
+  if (pcEl) {
+    pcEl.innerHTML = '';
+    if (!pcSessions.length) {
+      pcEl.innerHTML = '<div class="muted">Chưa phát hiện phiên Antigravity gốc nào trên máy tính này.</div>';
+    } else {
+      for (const s of pcSessions) {
+        const row = document.createElement('div');
+        row.className = 'proj-row';
+        const stepsHtml = (s.steps || [])
+          .map((st) => {
+            const icon = st.done ? '✓' : st.active ? '∷' : '○';
+            const cls = st.active ? 'color:#f8fafc;font-weight:600' : 'color:#94a3b8';
+            return `<div style="font-size:12px;margin-top:2px;${cls}">${icon} ${escapeHtml(st.title)}</div>`;
+          })
+          .join('');
+        const lastAct = (s.activities || [])[s.activities.length - 1];
+        row.innerHTML = `
+          <div class="proj-main" style="width:100%">
+            <div class="proj-name">
+              ${s.status === 'RUNNING' ? '<span class="tag green">● ĐANG CHẠY</span> ' : '<span class="tag">Rảnh</span> '}
+              ${escapeHtml(s.title)}
+            </div>
+            <div class="proj-meta" style="margin-top:4px">
+              ${s.projectName ? `<span class="tag">${escapeHtml(s.projectName)}</span>` : ''}
+              <span class="tag">${escapeHtml(s.model || '')} ${escapeHtml(s.effort || '')}</span>
+              <span class="tag">${(s.messages || []).length} tin nhắn</span>
+              <span class="tag">Cập nhật: ${new Date(s.updatedAtMs || Date.now()).toLocaleTimeString('vi-VN')}</span>
+            </div>
+            ${stepsHtml ? `<div style="margin-top:8px;padding:8px 10px;border:1px solid #2a303c;border-radius:10px;background:#0d1016">${stepsHtml}</div>` : ''}
+            ${lastAct ? `<div class="muted small" style="margin-top:6px">${escapeHtml(lastAct.label)} ›</div>` : ''}
+            ${s.liveFocus ? `<div style="margin-top:4px;font-size:12.5px;color:#cbd5e1">${escapeHtml(s.liveFocus)}</div>` : ''}
+          </div>
+        `;
+        pcEl.appendChild(row);
+      }
+    }
+  }
+
+  const inboxEl = $('liveAndroidInboxList');
+  if (inboxEl) {
+    inboxEl.innerHTML = '';
+    for (const item of inbox.slice(0, 6)) {
+      const row = document.createElement('div');
+      row.className = 'proj-row';
+      row.innerHTML = `
+        <div class="proj-main">
+          <div class="proj-name"><span class="tag orange">Lệnh mới từ Android</span> ${escapeHtml(item.projectName || 'Chung')}</div>
+          <div class="proj-path" style="color:#e2e8f0;margin-top:4px">${escapeHtml(item.prompt)}</div>
+        </div>
+        <button class="btn secondary small">Copy lệnh</button>
+      `;
+      row.querySelector('button').onclick = () => {
+        navigator.clipboard?.writeText(item.prompt);
+        showToast('Đã copy lệnh từ Android — dán trực tiếp vào Antigravity Desktop!');
+      };
+      inboxEl.appendChild(row);
+    }
+  }
+
+  const andEl = $('liveAndroidSessionsList');
+  if (andEl) {
+    andEl.innerHTML = '';
+    if (!androidSessions.length) {
+      andEl.innerHTML = '<div class="muted">Chưa có hội thoại nào đồng bộ từ Android (khi bạn trò chuyện trên điện thoại, lịch sử sẽ tự động đồng bộ về đây qua Google Drive).</div>';
+    } else {
+      for (const a of androidSessions.slice(0, 8)) {
+        const lastMsg = (a.messages || [])[(a.messages || []).length - 1];
+        const row = document.createElement('div');
+        row.className = 'proj-row';
+        row.innerHTML = `
+          <div class="proj-main">
+            <div class="proj-name">📱 ${escapeHtml(a.title || a.id)}</div>
+            <div class="proj-meta">
+              ${a.projectName ? `<span class="tag">${escapeHtml(a.projectName)}</span>` : ''}
+              <span class="tag">${(a.messages || []).length} tin nhắn</span>
+              <span class="tag">${new Date(a.updatedAtMs || Date.now()).toLocaleTimeString('vi-VN')}</span>
+            </div>
+            ${lastMsg?.text ? `<div class="muted small" style="margin-top:4px">${escapeHtml(String(lastMsg.text).slice(0, 140))}</div>` : ''}
+          </div>
+        `;
+        andEl.appendChild(row);
+      }
+    }
+  }
 }
 
 function renderAvatarHtml(el, oidc) {
@@ -528,6 +628,7 @@ $('btnOidcImportJson').onclick = importOAuthCredentialsFile;
 $('btnSettingsImportJson').onclick = importOAuthCredentialsFile;
 
 $('btnOidcSyncNow').onclick = () => $('btnQuickSync').click();
+if ($('btnLiveSyncNow')) $('btnLiveSyncNow').onclick = () => $('btnQuickSync').click();
 
 $('btnOidcSignOut').onclick = $('btnSignOutDrive').onclick = async () => {
   const next = await window.antigravityWin.signOutDrive();

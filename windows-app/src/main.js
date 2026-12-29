@@ -26,6 +26,7 @@ let watcher = null;
 let quotaStore = null;
 let quotaRunner = null;
 let modelCatalog = null;
+let nativeWatcher = null;
 let modelRefreshTimer = null;
 let syncEngine = null;
 let agyRunner = null;
@@ -81,6 +82,7 @@ async function initEngine() {
     quotaStoreMod,
     quotaDomMod,
     modelCatalogMod,
+    nativeWatcherMod,
   ] = await Promise.all([
     importEngineModule('config.js'),
     importEngineModule('drive/driveAuth.js'),
@@ -96,6 +98,7 @@ async function initEngine() {
     importEngineModule('quota/quotaStore.js'),
     importEngineModule('quota/quotaDomScript.js'),
     importEngineModule('models/modelCatalog.js'),
+    importEngineModule('sync/nativeTranscriptWatcher.js'),
   ]);
 
   engineModules = {
@@ -113,6 +116,7 @@ async function initEngine() {
     quotaStoreMod,
     quotaDomMod,
     modelCatalogMod,
+    nativeWatcherMod,
   };
 
   config = configMod.loadConfig();
@@ -123,8 +127,17 @@ async function initEngine() {
   watcher = new watcherMod.WorkspaceFileWatcher(config);
   quotaStore = new quotaStoreMod.QuotaStore();
   modelCatalog = new modelCatalogMod.ModelCatalogService();
+  nativeWatcher = new nativeWatcherMod.NativeTranscriptWatcher(config);
   agyRunner = new agyRunnerMod.AgyRunner(config);
-  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner });
+  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher });
+
+  nativeWatcher.on('sessionUpdated', (session) => {
+    syncEngine?.scheduleLiveSessionPublish?.(session);
+    notifyRendererState();
+  });
+  syncEngine.on('androidConversationsUpdated', () => {
+    notifyRendererState();
+  });
 
   quotaRunner = new StandaloneQuotaRunner({
     quotaStore,
@@ -162,6 +175,7 @@ async function initEngine() {
   });
 
   watcher.start();
+  nativeWatcher.start();
   quotaRunner.startPeriodicRefresh();
   quotaRunner.startLegacyCompatListeners();
   // Auto-update live AI models catalog from agy CLI + antigravity.google on startup & every 6h
@@ -202,7 +216,12 @@ async function startBridgeServer() {
       driveAuth,
       quotaStore,
       modelCatalog,
+      nativeWatcher,
       onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
+      onAndroidReplyReceived: (entry) => {
+        pushLog('INFO', 'LiveMirror', `Nhận lệnh từ Android [${entry.projectName || 'Chung'}]: ${entry.prompt.slice(0, 80)}`);
+        notifyRendererState();
+      },
     });
     await bridgeServer.start();
     bridgeRunning = true;
@@ -236,7 +255,7 @@ async function restartWatcherAndSync() {
   syncEngine?.stop();
 
   watcher = new engineModules.watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner });
+  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher });
 
   watcher.on('projectDiscovered', ({ name }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name}`);
@@ -324,6 +343,11 @@ async function collectFullState() {
     },
     quota: quotaStore ? quotaStore.getSnapshot() : { accounts: [], allAccounts: [] },
     modelsCatalog: modelCatalog ? modelCatalog.getCatalog() : { models: [], source: 'builtin' },
+    liveMirror: {
+      pcSessions: nativeWatcher ? nativeWatcher.listSessions() : [],
+      androidSessions: syncEngine?.androidConversations || [],
+      androidInbox: bridgeServer?.androidInbox || [],
+    },
     pairing: { uri: pairUri, qrSvg, apkUrl, apkQrSvg },
     defaultIgnoredDirs: Array.from(engineModules.ignoreMod.DEFAULT_IGNORED_DIRS),
     projects,
@@ -821,6 +845,7 @@ app.on('before-quit', () => {
   quotaRunner?.stop();
   syncEngine?.stop();
   watcher?.stop();
+  nativeWatcher?.stop();
   bridgeServer?.stop();
 });
 

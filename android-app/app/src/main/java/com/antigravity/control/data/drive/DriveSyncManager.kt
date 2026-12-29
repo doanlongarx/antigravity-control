@@ -4,6 +4,7 @@ import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
 import com.antigravity.control.data.model.CloudCommandResult
 import com.antigravity.control.data.model.ConflictRecord
+import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DriveProjectManifest
 import com.antigravity.control.data.model.DriveSyncFileRecord
 import com.antigravity.control.data.model.PairedComputer
@@ -14,13 +15,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.UUID
@@ -42,7 +46,8 @@ class DriveSyncManager(
     private val api: GoogleDriveApi,
     private val storage: WorkspaceStorage
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = true }
+    private val lastPulledLiveSessionMs = ConcurrentHashMap<String, Long>()
 
     companion object {
         private val IGNORED_SEGMENTS = setOf(
@@ -670,5 +675,68 @@ class DriveSyncManager(
             }
         }
         return out
+    }
+
+    /**
+     * 4G / Cloud Real-time Mirror Pull:
+     * Reads lightweight `AntigravityControl/live_sessions/index.json` (~2 KB) and downloads ONLY the
+     * changed official Antigravity PC session JSONs (~15 KB each) so Android tracks PC runs live anywhere!
+     */
+    suspend fun pullNativeLiveSessions(forceAll: Boolean = false): List<ConversationThread> = withContext(Dispatchers.IO) {
+        if (!prefs.settings.value.isDriveSignedIn()) return@withContext emptyList()
+        runCatching {
+            val (rootId, _, _) = ensureRoots()
+            val liveFolder = api.findChild(rootId, "live_sessions", GoogleDriveApi.FOLDER_MIME) ?: return@withContext emptyList()
+            val indexNode = api.findChild(liveFolder.id, "index.json") ?: return@withContext emptyList()
+            val rawIndex = api.downloadBytes(indexNode.id).toString(Charsets.UTF_8)
+            val arr = json.parseToJsonElement(rawIndex).jsonObject["sessions"]?.jsonArray ?: return@withContext emptyList()
+
+            val changedIds = mutableListOf<Pair<String, Long>>()
+            for (elem in arr) {
+                val obj = elem.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.content ?: continue
+                val updatedAt = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
+                    ?: obj["updatedAtMs"]?.jsonPrimitive?.doubleOrNull?.toLong()
+                    ?: 0L
+                val prev = lastPulledLiveSessionMs[id] ?: -1L
+                if (forceAll || updatedAt > prev) {
+                    changedIds.add(id to updatedAt)
+                }
+            }
+            if (changedIds.isEmpty()) return@withContext emptyList()
+
+            val filesByName = api.listChildren(liveFolder.id).associateBy { it.name }
+            val out = mutableListOf<ConversationThread>()
+            for ((id, updatedAt) in changedIds.take(6)) {
+                val f = filesByName["$id.json"] ?: continue
+                runCatching {
+                    val raw = api.downloadBytes(f.id).toString(Charsets.UTF_8)
+                    val parsed = json.decodeFromString<ConversationThread>(raw)
+                    lastPulledLiveSessionMs[id] = maxOf(updatedAt, parsed.updatedAtMs)
+                    out.add(parsed)
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Reverse 2-way Sync (Android -> PC):
+     * Uploads compact Android-created conversation snapshot to `AntigravityControl/conversations/<id>.json`
+     * so `Antigravity Control Support` on Windows displays mobile chats & progress in real time!
+     */
+    suspend fun pushAndroidConversation(thread: ConversationThread) = withContext(Dispatchers.IO) {
+        if (thread.isLiveNative || !prefs.settings.value.isDriveSignedIn()) return@withContext
+        runCatching {
+            val (rootId, _, _) = ensureRoots()
+            val convFolderId = api.ensureFolder(rootId, "conversations")
+            val compact = thread.copy(
+                messages = thread.messages.takeLast(24),
+                activities = thread.activities.takeLast(20)
+            )
+            val bytes = json.encodeToString(compact).toByteArray(Charsets.UTF_8)
+            val existing = api.findChild(convFolderId, "${thread.id}.json")
+            api.uploadBytes(convFolderId, "${thread.id}.json", bytes, existing?.id)
+        }
     }
 }

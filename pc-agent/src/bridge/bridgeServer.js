@@ -62,7 +62,7 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, onQuotaRefreshRequested = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
@@ -70,7 +70,10 @@ export class DesktopBridgeServer {
     this.driveAuth = driveAuth;
     this.quotaStore = quotaStore;
     this.modelCatalog = modelCatalog;
+    this.nativeWatcher = nativeWatcher;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
+    this.onAndroidReplyReceived = onAndroidReplyReceived;
+    this.androidInbox = [];
     this.server = null;
     this.wss = null;
     this.clients = new Set();
@@ -270,8 +273,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.10.1',
-        protocolVersion: 7,
+        appVersion: '1.11.0',
+        protocolVersion: 8,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -289,7 +292,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.10.1',
+        appVersion: '1.11.0',
       });
       return;
     }
@@ -479,6 +482,84 @@ export class DesktopBridgeServer {
         return;
       }
 
+      // 5b. Real-time Official Antigravity PC Sessions Mirror (PC <-> Android)
+      if (pathname === '/api/native/sessions' && req.method === 'GET') {
+        const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions() : [];
+        const androidSessions = this.syncEngine?.androidConversations || [];
+        sendJson(res, 200, {
+          deviceId: this.config.deviceId,
+          deviceName: this.config.deviceName,
+          sessions,
+          androidSessions,
+        });
+        return;
+      }
+
+      const nativeDetailMatch = pathname.match(/^\/api\/native\/sessions\/([^/]+)$/);
+      if (nativeDetailMatch && req.method === 'GET') {
+        const sid = decodeURIComponent(nativeDetailMatch[1]);
+        const session = this.nativeWatcher?.getSession(sid) || null;
+        if (!session) {
+          sendJson(res, 404, { error: 'Không tìm thấy phiên Antigravity PC này' });
+          return;
+        }
+        sendJson(res, 200, { session });
+        return;
+      }
+
+      const nativeReplyMatch = pathname.match(/^\/api\/native\/sessions\/([^/]+)\/reply$/);
+      if (nativeReplyMatch && req.method === 'POST') {
+        const sid = decodeURIComponent(nativeReplyMatch[1]);
+        const body = await readJsonBody(req);
+        const prompt = String(body.prompt || '').trim();
+        if (!prompt) {
+          sendJson(res, 400, { error: 'Thiếu nội dung lệnh' });
+          return;
+        }
+        const session = this.nativeWatcher?.getSession(sid) || null;
+        const entry = {
+          id: `inbox-${Date.now()}`,
+          sessionId: sid,
+          projectName: body.projectName || session?.projectName || null,
+          prompt,
+          model: body.model || session?.model || 'gemini-4-neon',
+          effort: body.effort || session?.effort || 'high',
+          createdAtMs: Date.now(),
+        };
+        this.androidInbox.unshift(entry);
+        if (this.androidInbox.length > 30) this.androidInbox.pop();
+        this.onAndroidReplyReceived?.(entry);
+
+        // If `agy` CLI is available on PC, also execute directly in the project workspace!
+        const agyVer = await this.agyRunner?.getVersion?.().catch(() => null);
+        if (agyVer) {
+          const project = entry.projectName ? this.findProject(entry.projectName) : null;
+          const cwd = project?.localPath || this.config.watchRoots?.[0] || process.cwd();
+          const runId = this.agyRunner.startAgyRun({
+            prompt,
+            cwd,
+            model: entry.model,
+            effort: entry.effort,
+            mode: body.mode || 'auto',
+            conversationId: session?.nativeConversationId || undefined,
+            onEvent: (ev) => this.broadcast({ type: 'run_event', sessionId: sid, ...ev }),
+            onClose: (info) => {
+              this.broadcast({ type: 'run_complete', sessionId: sid, ...info });
+              if (project) this.syncEngine?.syncProjects?.([project.name]);
+            },
+          });
+          sendJson(res, 200, { ok: true, mode: 'agy_cli', runId, entry });
+        } else {
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'desktop_inbox',
+            message: 'Đã chuyển lệnh sang Antigravity Control Support trên Windows (chưa cài `agy` CLI trên PATH).',
+            entry,
+          });
+        }
+        return;
+      }
+
       // 5. Agy CLI models & plugins
       if (pathname === '/api/agy/models' && req.method === 'GET') {
         const models = await this.agyRunner.listModels();
@@ -542,6 +623,19 @@ export class DesktopBridgeServer {
 
     if (msg.type === 'ping') {
       send({ type: 'pong', timestamp: Date.now() });
+      return;
+    }
+
+    if (msg.type === 'subscribe_live') {
+      const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions() : [];
+      const androidSessions = this.syncEngine?.androidConversations || [];
+      send({
+        type: 'native_sessions_snapshot',
+        deviceId: this.config.deviceId,
+        deviceName: this.config.deviceName,
+        sessions,
+        androidSessions,
+      });
       return;
     }
 
@@ -611,6 +705,13 @@ export class DesktopBridgeServer {
     this.syncEngine.on('syncStatus', (summary) => {
       this.broadcast({ type: 'sync_status', summary });
     });
+
+    if (this.nativeWatcher && !this._nativeBound) {
+      this._nativeBound = true;
+      this.nativeWatcher.on('sessionUpdated', (session) => {
+        this.broadcast({ type: 'native_session_update', session });
+      });
+    }
 
     return new Promise((resolve, reject) => {
       this.server.on('error', reject);

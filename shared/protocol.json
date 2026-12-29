@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.10.1",
-  "androidVersionCode": 13,
-  "protocolVersion": 7,
+  "appVersion": "1.11.0",
+  "androidVersionCode": 14,
+  "protocolVersion": 8,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -48,6 +48,10 @@
     "desktop_composer_add_context",
     "multimodal_attachments",
     "message_copy_select_undo",
-    "gemini_429_auto_fallback"
+    "gemini_429_auto_fallback",
+    "realtime_native_antigravity_mirror",
+    "live_ws_and_drive_4g_sessions",
+    "two_way_conversation_sync",
+    "official_steps_4dot_focus_ui"
   ]
 }

@@ -1,0 +1,529 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { EventEmitter } from 'node:events';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('NativeMirror');
+
+const DEFAULT_TAIL_BYTES = 512 * 1024; // Read last 512 KB max -> < 8ms even on 42 MB transcripts
+const MAX_TRACKED_SESSIONS = 8;
+const MAX_MESSAGES_PER_SESSION = 28;
+const MAX_ACTIVITIES_PER_SESSION = 24;
+const POLL_MS = 1500;
+
+export function getDefaultBrainDir() {
+  return path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+}
+
+function parseModelAndEffort(rawModel) {
+  if (!rawModel || typeof rawModel !== 'string') {
+    return { model: 'gemini-4-neon', effort: 'xhigh' };
+  }
+  const low = rawModel.trim().toLowerCase();
+  const effortMatch = low.match(/-(xhigh|high|medium|low)$/);
+  const effort = effortMatch ? effortMatch[1] : 'high';
+  const model = effortMatch ? low.slice(0, -effortMatch[0].length) : low;
+  return { model, effort };
+}
+
+function extractUserPrompt(rawContent) {
+  if (!rawContent || typeof rawContent !== 'string') return '';
+  const m = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  if (m) return m[1].trim();
+  // Strip metadata blocks if tag wasn't present
+  return rawContent
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, '')
+    .trim();
+}
+
+function detectProjectFromText(text, watchRoots = []) {
+  if (!text || typeof text !== 'string') return null;
+  const normalizedRoots = (watchRoots || [])
+    .filter(Boolean)
+    .map((r) => path.resolve(r).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
+
+  const normText = text.replace(/\\/g, '/');
+  for (const root of normalizedRoots) {
+    const idx = normText.toLowerCase().indexOf(root + '/');
+    if (idx >= 0) {
+      const rest = normText.slice(idx + root.length + 1);
+      const proj = rest.split(/[/\r\n"')\]]/)[0]?.trim();
+      if (proj && !proj.startsWith('.') && proj.length <= 80) {
+        return proj;
+      }
+    }
+  }
+  return null;
+}
+
+function basenameSafe(p) {
+  if (!p || typeof p !== 'string') return '';
+  const clean = unwrapJsonArg(p).replace(/\\/g, '/').replace(/\/+$/, '');
+  return clean.split('/').pop() || clean;
+}
+
+function unwrapJsonArg(v) {
+  if (v == null) return '';
+  if (typeof v !== 'string') return String(v);
+  const trimmed = v.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      // keep raw
+    }
+  }
+  return trimmed;
+}
+
+function describeToolCall(tc) {
+  const name = tc?.name || '';
+  const args = tc?.args || {};
+  switch (name) {
+    case 'run_command': {
+      const summary = unwrapJsonArg(args.toolSummary).trim();
+      const cmdFull = unwrapJsonArg(args.CommandLine);
+      if (summary) {
+        const lowerFirst = summary.charAt(0).toLowerCase() + summary.slice(1);
+        return {
+          kind: 'command',
+          label: `Ran ${lowerFirst}`,
+          detail: cmdFull.slice(0, 320),
+        };
+      }
+      const cmd = cmdFull.trim().slice(0, 52);
+      return { kind: 'command', label: `Ran ${cmd || 'command'}`, detail: cmdFull.slice(0, 320) };
+    }
+    case 'read_file': {
+      const fullPath = unwrapJsonArg(args.Path || args.path);
+      const base = basenameSafe(fullPath);
+      return { kind: 'read', label: `Analyzed ${base || 'file'}`, detail: fullPath };
+    }
+    case 'edit_file': {
+      const fullPath = unwrapJsonArg(args.Path || args.path);
+      const base = basenameSafe(fullPath);
+      return { kind: 'edit', label: `Edited ${base || 'file'}`, detail: fullPath };
+    }
+    case 'write_file': {
+      const fullPath = unwrapJsonArg(args.Path || args.path);
+      const base = basenameSafe(fullPath);
+      return { kind: 'write', label: `Created ${base || 'file'}`, detail: fullPath };
+    }
+    case 'search_web': {
+      const q = unwrapJsonArg(args.query);
+      return { kind: 'search', label: `Searched web: ${q.slice(0, 48)}`, detail: q };
+    }
+    case 'invoke_subagent': {
+      const role = unwrapJsonArg(args.Role || args.TypeName || 'subagent');
+      const prompt = unwrapJsonArg(args.Prompt);
+      return { kind: 'agent', label: `Delegated to ${role}`, detail: prompt.slice(0, 200) };
+    }
+    case 'manage_task':
+      return { kind: 'command', label: `Managed task (${unwrapJsonArg(args.Action) || 'status'})`, detail: unwrapJsonArg(args.TaskId) };
+    default:
+      return null;
+  }
+}
+
+function readTailUtf8(filePath, maxBytes = DEFAULT_TAIL_BYTES) {
+  const stat = fs.statSync(filePath);
+  if (stat.size <= 0) return { text: '', size: 0, mtimeMs: stat.mtimeMs };
+  const start = Math.max(0, stat.size - maxBytes);
+  const length = stat.size - start;
+  const buf = Buffer.allocUnsafe(length);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    fs.readSync(fd, buf, 0, length, start);
+  } finally {
+    fs.closeSync(fd);
+  }
+  let text = buf.toString('utf8');
+  if (start > 0) {
+    const firstNl = text.indexOf('\n');
+    if (firstNl >= 0) text = text.slice(firstNl + 1);
+  }
+  return { text, size: stat.size, mtimeMs: stat.mtimeMs };
+}
+
+/**
+ * Parses official Antigravity `transcript.jsonl` into a compact, real-time `LiveNativeSession`
+ * matching the official Antigravity Desktop visual representation (Steps checklist, collapsed Activity
+ * summary rows like `Ran ... >`, Live Focus phrase, User/Assistant messages, and live Running state).
+ */
+export function parseTranscriptText(conversationId, text, options = {}) {
+  const {
+    deviceId = 'pc-local',
+    deviceName = os.hostname(),
+    watchRoots = [],
+    mtimeMs = Date.now(),
+  } = options;
+
+  const lines = String(text || '').split(/\r?\n/);
+  const messages = [];
+  let steps = [];
+  let liveFocus = null;
+  let model = 'gemini-4-neon';
+  let effort = 'xhigh';
+  let projectName = null;
+  let lastUserTitle = null;
+  let latestStepStatus = 'DONE';
+  let latestType = '';
+  let latestTsMs = mtimeMs;
+  let runStartedAtMs = 0;
+  let currentTurnActivities = [];
+  let pendingToolCalls = [];
+  let hasActiveToolCallsAfterContent = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('{')) continue;
+
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+
+    const tsMs = Math.round(entry.created_at ? Date.parse(entry.created_at) || mtimeMs : mtimeMs);
+    latestTsMs = Math.max(latestTsMs, tsMs);
+    latestStepStatus = entry.status || latestStepStatus;
+    latestType = entry.type || latestType;
+
+    if (entry.source === 'USER_EXPLICIT' && entry.type === 'USER_INPUT') {
+      const prompt = extractUserPrompt(entry.content || '');
+      const mediaLabels = Array.isArray(entry.media)
+        ? entry.media.map((m) => basenameSafe(m?.uri || '')).filter(Boolean)
+        : [];
+      const detectedProj = detectProjectFromText(entry.content || '', watchRoots);
+      if (detectedProj) projectName = detectedProj;
+
+      const displayPrompt = prompt || (mediaLabels.length ? `(Đính kèm ${mediaLabels.length} ảnh/tệp)` : '');
+      if (displayPrompt) {
+        if (!lastUserTitle || prompt) {
+          lastUserTitle = (prompt || displayPrompt).split(/\r?\n/)[0].slice(0, 68);
+        }
+        messages.push({
+          id: `u-${entry.step_index ?? messages.length}`,
+          role: 'user',
+          text: displayPrompt.slice(0, 4000),
+          timestampMs: tsMs,
+          toolCalls: [],
+          attachmentLabels: mediaLabels,
+        });
+        // Reset per-turn activity tracking on new user prompt
+        currentTurnActivities = [];
+        pendingToolCalls = [];
+        runStartedAtMs = tsMs;
+        hasActiveToolCallsAfterContent = true;
+      }
+      continue;
+    }
+
+    if (entry.source === 'MODEL' && entry.type === 'PLANNER_RESPONSE') {
+      if (entry.model) {
+        const parsed = parseModelAndEffort(entry.model);
+        model = parsed.model;
+        effort = parsed.effort;
+      }
+
+      if (entry.thinking && typeof entry.thinking === 'string' && entry.thinking.trim()) {
+        const firstSentence = entry.thinking.trim().split(/\r?\n/)[0].slice(0, 140);
+        currentTurnActivities.push({
+          id: `th-${entry.step_index ?? currentTurnActivities.length}`,
+          kind: 'thinking',
+          label: 'Thought for a moment',
+          status: 'done',
+          detail: firstSentence,
+        });
+      }
+
+      const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+      for (let idx = 0; idx < calls.length; idx++) {
+        const tc = calls[idx];
+        const tcName = tc?.name || '';
+        const args = tc?.args || {};
+
+        // Detect project from file paths in tool args
+        if (!projectName) {
+          const pathArg = unwrapJsonArg(args.Path || args.path || args.CommandLine || '');
+          const pFound = detectProjectFromText(pathArg, watchRoots);
+          if (pFound) projectName = pFound;
+        }
+
+        if (tcName === 'update_steps' && args.steps) {
+          try {
+            const rawSteps = typeof args.steps === 'string' ? unwrapJsonArg(args.steps) : args.steps;
+            const parsedSteps = typeof rawSteps === 'string' ? JSON.parse(rawSteps) : rawSteps;
+            if (Array.isArray(parsedSteps)) {
+              steps = parsedSteps.map((s) => {
+                const st = String(s.status || 'pending').toLowerCase();
+                return {
+                  title: String(s.title || ''),
+                  status: st,
+                  done: st === 'done',
+                  active: st === 'in_progress',
+                };
+              });
+            }
+          } catch {
+            // ignore malformed steps JSON
+          }
+          continue;
+        }
+
+        if (tcName === 'update_focus' && args.focus) {
+          liveFocus = unwrapJsonArg(args.focus).trim();
+          continue;
+        }
+
+        const desc = describeToolCall(tc);
+        if (desc) {
+          const act = {
+            id: `act-${entry.step_index ?? 0}-${idx}`,
+            kind: desc.kind,
+            label: desc.label,
+            status: 'done',
+            detail: desc.detail,
+          };
+          currentTurnActivities.push(act);
+          pendingToolCalls.push({
+            id: act.id,
+            name: tcName,
+            summary: desc.label,
+            output: desc.detail,
+            status: 'done',
+          });
+        }
+      }
+
+      const contentText = typeof entry.content === 'string' ? entry.content.trim() : '';
+      if (contentText) {
+        messages.push({
+          id: `a-${entry.step_index ?? messages.length}`,
+          role: 'assistant',
+          text: contentText.slice(0, 8000),
+          timestampMs: tsMs,
+          toolCalls: pendingToolCalls.slice(-10),
+          attachmentLabels: [],
+        });
+        pendingToolCalls = [];
+      }
+
+      // If this planner response had tool calls, the turn is still working; if it had ONLY content (no tool calls), the turn finished!
+      hasActiveToolCallsAfterContent = calls.length > 0;
+      if (!hasActiveToolCallsAfterContent) {
+        // Turn completed cleanly — clear focus if all steps are done
+        if (steps.length > 0 && steps.every((s) => s.done)) {
+          liveFocus = null;
+        }
+      }
+      continue;
+    }
+
+    if (entry.type === 'GENERIC' && entry.status === 'RUNNING') {
+      if (currentTurnActivities.length > 0) {
+        currentTurnActivities[currentTurnActivities.length - 1].status = 'running';
+      }
+    }
+  }
+
+  const ageMs = Date.now() - latestTsMs;
+  const hasInProgressStep = steps.some((s) => s.active || s.status === 'in_progress');
+  const isRunning =
+    latestStepStatus === 'RUNNING' ||
+    (hasActiveToolCallsAfterContent && ageMs < 90_000) ||
+    (hasInProgressStep && ageMs < 180_000);
+
+  // If not running anymore, make sure no activity stays marked 'running'
+  const finalActivities = currentTurnActivities.slice(-MAX_ACTIVITIES_PER_SESSION).map((a) => ({
+    ...a,
+    status: isRunning ? a.status : 'done',
+  }));
+
+  const finalSteps = isRunning
+    ? steps
+    : steps.map((s) => (s.active ? { ...s, active: false } : s));
+
+  const title = lastUserTitle || `Antigravity PC · ${conversationId.slice(0, 8)}`;
+
+  return {
+    id: `native-${conversationId}`,
+    nativeConversationId: conversationId,
+    title,
+    projectName,
+    deviceId,
+    deviceLabel: `${deviceName} · Antigravity PC`,
+    model,
+    effort,
+    permissionPreset: 'TURBO',
+    status: isRunning ? 'RUNNING' : 'IDLE',
+    pinned: false,
+    archived: false,
+    updatedAtMs: Math.round(latestTsMs),
+    runStartedAtMs: isRunning ? Math.round(runStartedAtMs || latestTsMs) : 0,
+    liveFocus: isRunning ? liveFocus : null,
+    isLiveNative: true,
+    sourceKind: 'pc_native',
+    steps: finalSteps,
+    activities: finalActivities,
+    messages: messages.slice(-MAX_MESSAGES_PER_SESSION),
+  };
+}
+
+export class NativeTranscriptWatcher extends EventEmitter {
+  constructor(config, { brainDir = null } = {}) {
+    super();
+    this.config = config;
+    this.brainDir = brainDir || getDefaultBrainDir();
+    this.sessions = new Map(); // nativeConversationId -> { session, mtimeMs, size }
+    this.dirWatcher = null;
+    this.pollTimer = null;
+    this.debounceTimers = new Map();
+  }
+
+  start() {
+    if (!fs.existsSync(this.brainDir)) {
+      log.info(`Thư mục Antigravity brain chưa tồn tại (${this.brainDir}) — sẽ tự theo dõi khi có.`);
+    }
+
+    this.scanAll({ emitChanges: false });
+
+    try {
+      if (fs.existsSync(this.brainDir)) {
+        this.dirWatcher = fs.watch(this.brainDir, { recursive: true }, (_eventType, filename) => {
+          if (!filename) return;
+          const norm = String(filename).replace(/\\/g, '/');
+          if (!norm.endsWith('transcript.jsonl')) return;
+          const convId = norm.split('/')[0];
+          if (!convId || convId === 'tempmediaStorage') return;
+          this.scheduleRefresh(convId);
+        });
+        this.dirWatcher.on('error', () => {
+          // Fallback polling continues safely
+        });
+      }
+    } catch {
+      // Fallback polling continues safely
+    }
+
+    this.pollTimer = setInterval(() => {
+      this.scanAll({ emitChanges: true });
+    }, POLL_MS);
+  }
+
+  stop() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.dirWatcher) {
+      try {
+        this.dirWatcher.close();
+      } catch {
+        // ignore
+      }
+      this.dirWatcher = null;
+    }
+    for (const t of this.debounceTimers.values()) clearTimeout(t);
+    this.debounceTimers.clear();
+  }
+
+  scheduleRefresh(convId) {
+    if (this.debounceTimers.has(convId)) return;
+    const t = setTimeout(() => {
+      this.debounceTimers.delete(convId);
+      this.refreshConversation(convId, true);
+    }, 350);
+    this.debounceTimers.set(convId, t);
+  }
+
+  findRecentTranscripts() {
+    if (!fs.existsSync(this.brainDir)) return [];
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(this.brainDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const candidates = [];
+    for (const d of dirs) {
+      if (!d.isDirectory()) continue;
+      if (d.name === 'tempmediaStorage' || d.name.startsWith('.')) continue;
+      const transcriptPath = path.join(this.brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        const st = fs.statSync(transcriptPath);
+        if (st.size > 0) {
+          candidates.push({ convId: d.name, transcriptPath, mtimeMs: st.mtimeMs, size: st.size });
+        }
+      } catch {
+        // no transcript yet
+      }
+    }
+
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return candidates.slice(0, MAX_TRACKED_SESSIONS);
+  }
+
+  scanAll({ emitChanges = true } = {}) {
+    const recent = this.findRecentTranscripts();
+    for (const item of recent) {
+      const prev = this.sessions.get(item.convId);
+      if (prev && prev.size === item.size && prev.mtimeMs === item.mtimeMs) {
+        // Re-check running timeout even if file hasn't grown recently
+        if (prev.session.status === 'RUNNING' && Date.now() - prev.session.updatedAtMs > 95_000) {
+          this.refreshConversation(item.convId, emitChanges);
+        }
+        continue;
+      }
+      this.refreshConversation(item.convId, emitChanges);
+    }
+  }
+
+  refreshConversation(convId, emitChange = true) {
+    const transcriptPath = path.join(this.brainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!fs.existsSync(transcriptPath)) return null;
+
+    try {
+      const { text, size, mtimeMs } = readTailUtf8(transcriptPath);
+      const session = parseTranscriptText(convId, text, {
+        deviceId: this.config?.deviceId || 'pc-local',
+        deviceName: this.config?.deviceName || os.hostname(),
+        watchRoots: this.config?.watchRoots || [],
+        mtimeMs,
+      });
+
+      // Skip tiny subagent/empty transcripts with no user prompt & no assistant message
+      if (session.messages.length === 0 && session.steps.length === 0) return null;
+
+      const prev = this.sessions.get(convId);
+      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.messages.length}` : '';
+      const nextSig = `${size}:${session.status}:${session.liveFocus}:${session.steps.length}:${session.messages.length}`;
+
+      this.sessions.set(convId, { session, size, mtimeMs });
+
+      if (emitChange && prevSig !== nextSig) {
+        this.emit('sessionUpdated', session);
+      }
+      return session;
+    } catch {
+      return null;
+    }
+  }
+
+  listSessions() {
+    return Array.from(this.sessions.values())
+      .map((x) => x.session)
+      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  }
+
+  getSession(idOrConvId) {
+    const clean = String(idOrConvId || '').replace(/^native-/, '');
+    return this.sessions.get(clean)?.session || null;
+  }
+}

@@ -75,6 +75,7 @@ import com.antigravity.control.ui.UiState
 import com.antigravity.control.ui.components.AccountInitialAvatar
 import com.antigravity.control.ui.components.AntigravityLogoMark
 import com.antigravity.control.ui.components.ComposerBar
+import com.antigravity.control.ui.components.FourDotPulseGlyph
 import com.antigravity.control.ui.components.GoogleGMark
 import com.antigravity.control.ui.theme.AgyColors
 
@@ -814,10 +815,26 @@ private fun ThreadDashboardRow(
                 if (thread.pinned) {
                     Icon(Icons.Outlined.PushPin, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
                 }
+                if (thread.isLiveNative) {
+                    val isLiveNow = status == ThreadStatus.RUNNING
+                    Text(
+                        text = if (isLiveNow) "LIVE" else "PC",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isLiveNow) AgyColors.ConnectedGreen else cs.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(
+                                if (isLiveNow) AgyColors.ConnectedGreen.copy(alpha = 0.16f)
+                                else cs.primary.copy(alpha = 0.14f)
+                            )
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
                 Text(
                     text = thread.title,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (status == ThreadStatus.UNREAD || status == ThreadStatus.NEEDS_YOU) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (status == ThreadStatus.UNREAD || status == ThreadStatus.NEEDS_YOU || status == ThreadStatus.RUNNING) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -827,17 +844,21 @@ private fun ThreadDashboardRow(
                 Icon(
                     imageVector = if (thread.deviceId == "cloud-drive") Icons.Outlined.Cloud else Icons.Outlined.Computer,
                     contentDescription = null,
-                    tint = cs.onSurfaceVariant,
+                    tint = if (thread.isLiveNative && status == ThreadStatus.RUNNING) AgyColors.ConnectedGreen else cs.onSurfaceVariant,
                     modifier = Modifier.size(13.dp)
                 )
                 val subtitle = buildString {
-                    append(thread.deviceLabel)
-                    if (!thread.projectName.isNullOrBlank()) append(" · ${thread.projectName}")
+                    if (status == ThreadStatus.RUNNING && !thread.liveFocus.isNullOrBlank()) {
+                        append(thread.liveFocus)
+                    } else {
+                        append(thread.deviceLabel)
+                        if (!thread.projectName.isNullOrBlank()) append(" · ${thread.projectName}")
+                    }
                 }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
+                    color = if (status == ThreadStatus.RUNNING && !thread.liveFocus.isNullOrBlank()) cs.onSurface.copy(alpha = 0.85f) else cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -853,10 +874,9 @@ private fun ThreadDashboardRow(
                     .clip(CircleShape)
                     .background(AgyColors.NeedsYouOrange)
             )
-            ThreadStatus.RUNNING -> CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
-                strokeWidth = 2.dp,
-                color = cs.primary
+            ThreadStatus.RUNNING -> FourDotPulseGlyph(
+                color = cs.onSurface,
+                size = 16.dp
             )
             ThreadStatus.UNREAD -> Box(
                 modifier = Modifier

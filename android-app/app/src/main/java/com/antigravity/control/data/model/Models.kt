@@ -110,7 +110,21 @@ data class DiffFile(
 data class StepItem(
     val title: String,
     val done: Boolean = false,
-    val active: Boolean = false
+    val active: Boolean = false,
+    val status: String = ""
+) {
+    fun isDone(): Boolean = done || status.equals("done", ignoreCase = true)
+    fun isInProgress(): Boolean = active || status.equals("in_progress", ignoreCase = true)
+    fun isFailed(): Boolean = status.equals("failed", ignoreCase = true)
+}
+
+@Serializable
+data class ActivityItem(
+    val id: String,
+    val label: String,
+    val kind: String = "tool", // command, read, edit, write, search, thinking, agent, tool
+    val status: String = "done", // running, done, error
+    val detail: String = ""
 )
 
 @Serializable
@@ -169,8 +183,14 @@ data class ConversationThread(
     val pinned: Boolean = false,
     val archived: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val runStartedAtMs: Long = 0L,
+    val liveFocus: String? = null,
+    val isLiveNative: Boolean = false,
+    val nativeConversationId: String? = null,
+    val sourceKind: String = "android", // "pc_native" or "android"
     val messages: List<ChatMessage> = emptyList(),
     val steps: List<StepItem> = emptyList(),
+    val activities: List<ActivityItem> = emptyList(),
     val pendingApproval: PendingApproval? = null
 ) {
     fun statusEnum(): ThreadStatus = runCatching { ThreadStatus.valueOf(status) }.getOrDefault(ThreadStatus.IDLE)

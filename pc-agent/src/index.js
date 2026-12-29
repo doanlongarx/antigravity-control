@@ -8,6 +8,7 @@ import { AgyRunner } from './bridge/agyRunner.js';
 import { DesktopBridgeServer } from './bridge/bridgeServer.js';
 import { QuotaStore } from './quota/quotaStore.js';
 import { ModelCatalogService } from './models/modelCatalog.js';
+import { NativeTranscriptWatcher } from './sync/nativeTranscriptWatcher.js';
 import { buildPairingUri, renderTerminalQr } from './bridge/qrPairing.js';
 import { detectNetworkAddresses } from './utils/network.js';
 import { createLogger } from './utils/logger.js';
@@ -40,8 +41,13 @@ async function main() {
   const watcher = new WorkspaceFileWatcher(config);
   const quotaStore = new QuotaStore();
   const modelCatalog = new ModelCatalogService();
+  const nativeWatcher = new NativeTranscriptWatcher(config);
   const agyRunner = new AgyRunner(config);
-  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner });
+  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher });
+
+  nativeWatcher.on('sessionUpdated', (session) => {
+    syncEngine.scheduleLiveSessionPublish(session);
+  });
 
   // Auto-refresh live Antigravity models (agy CLI + antigravity.google) on startup & every 6h
   modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishModelCatalog());
@@ -93,6 +99,7 @@ async function main() {
   log.info(`Thư mục dự án đang theo dõi: ${config.watchRoots.join(', ')}`);
 
   watcher.start();
+  nativeWatcher.start();
 
   if (!bridgeOnly) {
     if (driveAuth.isSignedIn()) {
@@ -112,6 +119,7 @@ async function main() {
       driveAuth,
       quotaStore,
       modelCatalog,
+      nativeWatcher,
     });
     await bridgeServer.start();
 
@@ -127,6 +135,7 @@ async function main() {
     log.info('Đang dừng Antigravity Control PC Agent...');
     syncEngine.stop();
     watcher.stop();
+    nativeWatcher.stop();
     bridgeServer?.stop();
     process.exit(0);
   };

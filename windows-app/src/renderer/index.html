@@ -32,6 +32,10 @@
         <button class="nav-btn active" data-tab="dashboard">
           <span>📊</span><span>Tổng quan &amp; Dự án</span>
         </button>
+        <button class="nav-btn" data-tab="live">
+          <span>🔴</span><span>Live Mirror (Antigravity)</span>
+          <span class="nav-badge hidden" id="liveNavBadge">0</span>
+        </button>
         <button class="nav-btn" data-tab="account">
           <span>🔐</span><span>Tài khoản Google (OIDC)</span>
           <span class="nav-badge hidden" id="oidcNavBadge">OIDC</span>
@@ -77,6 +81,34 @@
 
     <main class="content">
       <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB LIVE MIRROR (2-WAY ANTIGRAVITY REALTIME) -->
+      <section class="tab-panel" id="tab-live">
+        <header class="page-header">
+          <div>
+            <h1>Đồng bộ thời gian thực 2 chiều (Antigravity Live Mirror)</h1>
+            <p class="muted">Phản chiếu trực tiếp quá trình chạy của Antigravity gốc trên Windows (Steps, Ran…, Focus) sang điện thoại Android qua LAN WebSocket (&lt; 0.5s) + Google Drive (4G) và nhận hội thoại ngược từ Android.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn primary" id="btnLiveSyncNow">Đẩy Live lên Drive ngay</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <h2>Phiên Antigravity gốc đang theo dõi trên PC</h2>
+          <div id="livePcSessionsList" class="proj-list">
+            <div class="muted">Đang quét phiên Antigravity tại <code>~/.gemini/antigravity/brain/</code>…</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:14px">
+          <h2>Lệnh &amp; Hội thoại đồng bộ ngược từ Android</h2>
+          <div id="liveAndroidInboxList" class="proj-list" style="margin-bottom:10px"></div>
+          <div id="liveAndroidSessionsList" class="proj-list">
+            <div class="muted">Chưa có hội thoại nào đồng bộ từ điện thoại Android.</div>
+          </div>
+        </div>
+      </section>
 
       <!-- TAB 1: DASHBOARD -->
       <section class="tab-panel active" id="tab-dashboard">

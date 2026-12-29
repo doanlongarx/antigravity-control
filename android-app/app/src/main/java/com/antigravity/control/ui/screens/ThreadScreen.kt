@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.ai.ApprovalDecision
+import com.antigravity.control.data.model.ActivityItem
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ConversationThread
@@ -84,8 +87,11 @@ import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.ThreadStatus
 import com.antigravity.control.data.model.ToolCallRecord
 import com.antigravity.control.ui.components.ComposerBar
+import com.antigravity.control.ui.components.FourDotPulseGlyph
 import com.antigravity.control.ui.components.MarkdownText
+import com.antigravity.control.ui.components.formatLiveElapsed
 import com.antigravity.control.ui.theme.AgyColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun ThreadScreen(
@@ -129,8 +135,11 @@ fun ThreadScreen(
     val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
         .getOrDefault(PermissionPreset.REQUEST_REVIEW)
 
-    LaunchedEffect(thread.messages.size, thread.pendingApproval?.id, thread.steps.size) {
-        if (thread.messages.isNotEmpty()) {
+    LaunchedEffect(thread.messages.size, thread.pendingApproval?.id, thread.steps.size, thread.activities.size, thread.liveFocus) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0) {
+            listState.animateScrollToItem(total - 1)
+        } else if (thread.messages.isNotEmpty()) {
             listState.animateScrollToItem(thread.messages.lastIndex)
         }
     }
@@ -154,12 +163,47 @@ fun ThreadScreen(
             }
 
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Text(
-                    text = thread.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = thread.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (thread.isLiveNative) {
+                        val liveRunning = thread.statusEnum() == ThreadStatus.RUNNING
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (liveRunning) AgyColors.ConnectedGreen.copy(alpha = 0.16f)
+                                    else cs.surfaceVariant
+                                )
+                                .border(
+                                    1.dp,
+                                    if (liveRunning) AgyColors.ConnectedGreen.copy(alpha = 0.55f) else cs.outline,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (liveRunning) AgyColors.ConnectedGreen else cs.onSurfaceVariant)
+                            )
+                            Text(
+                                text = if (liveRunning) "LIVE" else "PC",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (liveRunning) AgyColors.ConnectedGreen else cs.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = buildString {
                         append(thread.deviceLabel)
@@ -238,12 +282,22 @@ fun ThreadScreen(
                 )
             }
 
-            // Live Step Checklist Card inline inside the conversation (matches Antigravity Desktop screenshot!)
+            // Official Antigravity Desktop Live Progress Block (1:1 with Google Antigravity PC!):
+            // 1) Bordered Steps Checklist Card (`✓` done · `∷` animated 4-dot active · `○` pending)
+            // 2) Collapsible Activity Summary Row (`Ran commit, push main... >`)
+            // 3) Live Focus Line (`Pushing v1.11.0 to GitHub... 14s >`)
             val isThreadRunning = thread.statusEnum() == ThreadStatus.RUNNING
-            if (thread.steps.isNotEmpty() && (isThreadRunning || thread.steps.any { it.done })) {
-                item(key = "live_steps_card") {
-                    DesktopStepsCard(
-                        steps = thread.steps,
+            val hasStepsToShow = thread.steps.isNotEmpty() && (isThreadRunning || thread.steps.any { it.isDone() })
+            val hasActivitiesToShow = thread.activities.isNotEmpty()
+            val hasFocusToShow = isThreadRunning && !thread.liveFocus.isNullOrBlank()
+
+            if (hasStepsToShow || hasActivitiesToShow || hasFocusToShow) {
+                item(key = "live_official_progress") {
+                    OfficialAntigravityProgressBlock(
+                        steps = if (hasStepsToShow) thread.steps else emptyList(),
+                        activities = thread.activities,
+                        liveFocus = if (isThreadRunning) thread.liveFocus else null,
+                        runStartedAtMs = thread.runStartedAtMs,
                         isRunning = isThreadRunning
                     )
                 }
@@ -509,54 +563,217 @@ private fun MessageItemView(
     }
 }
 
+/**
+ * Exact 1:1 reproduction of Google Antigravity Desktop's real-time execution block:
+ *   ┌──────────────────────────────────────────────────────────┐
+ *   │  ✓  Completed step title (muted)                         │
+ *   │  ∷  Active step title (bright white + 4-dot pulse)       │
+ *   │  ○  Pending step title (muted)                           │
+ *   └──────────────────────────────────────────────────────────┘
+ *   Ran commit, push main, and publish GitHub Release  >
+ *
+ *   Pushing v1.11.0 to GitHub and publishing parallel release assets   2m 18s
+ */
 @Composable
-private fun DesktopStepsCard(
+private fun OfficialAntigravityProgressBlock(
     steps: List<StepItem>,
+    activities: List<ActivityItem>,
+    liveFocus: String?,
+    runStartedAtMs: Long,
     isRunning: Boolean
 ) {
     val cs = MaterialTheme.colorScheme
-    val activeStep = steps.firstOrNull { it.active }
+    var activitiesExpanded by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(isRunning, runStartedAtMs) {
+        if (isRunning && runStartedAtMs > 0L) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(cs.surface)
-                .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            steps.forEach { st ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    when {
-                        st.done -> Icon(Icons.Outlined.CheckCircle, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                        isRunning && st.active -> CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = cs.onSurface)
-                        else -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = cs.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
+        // 1. Bordered Steps Checklist Card
+        if (steps.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surface)
+                    .border(1.dp, cs.outline.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                steps.forEach { st ->
+                    val isDone = st.isDone()
+                    val isActive = isRunning && st.isInProgress() && !isDone
+                    val isFailed = st.isFailed()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        when {
+                            isDone -> Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            isActive -> FourDotPulseGlyph(
+                                color = cs.onSurface,
+                                size = 16.dp
+                            )
+                            isFailed -> Icon(
+                                Icons.Outlined.Cancel,
+                                contentDescription = null,
+                                tint = AgyColors.DangerRed,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            else -> Icon(
+                                Icons.Outlined.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.52f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = st.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                            color = when {
+                                isActive -> cs.onSurface
+                                isFailed -> AgyColors.DangerRed
+                                else -> cs.onSurfaceVariant.copy(alpha = 0.82f)
+                            }
+                        )
                     }
-                    Text(
-                        text = st.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = if (st.active) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (st.active) cs.onSurface else cs.onSurfaceVariant
-                    )
                 }
             }
         }
 
-        if (isRunning && activeStep != null) {
-            Text(
-                text = "${activeStep.title}…",
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
+        // 2. Collapsible Activity Summary Line ("Ran commit, push main... >")
+        if (activities.isNotEmpty()) {
+            val latest = activities.last()
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { activitiesExpanded = !activitiesExpanded }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = latest.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 13.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = if (activitiesExpanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant.copy(alpha = 0.75f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    if (activities.size > 1 && !activitiesExpanded) {
+                        Text(
+                            text = "(${activities.size})",
+                            fontSize = 11.sp,
+                            color = cs.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+
+                if (activitiesExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cs.surface.copy(alpha = 0.75f))
+                            .border(1.dp, cs.outline.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        activities.forEach { act ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    if (isRunning && act.status == "running") {
+                                        FourDotPulseGlyph(color = cs.primary, size = 12.dp)
+                                    } else {
+                                        Icon(
+                                            Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = cs.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = act.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (act.status == "running") cs.onSurface else cs.onSurfaceVariant
+                                    )
+                                }
+                                if (act.detail.isNotBlank()) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = act.detail.take(240),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp,
+                                            color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                                            modifier = Modifier.padding(start = 19.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Live Focus Line ("Pushing v1.11.0 to GitHub and publishing parallel release assets   2m 18s")
+        val focusText = liveFocus?.takeIf { it.isNotBlank() }
+            ?: if (isRunning) steps.firstOrNull { it.isInProgress() }?.title else null
+
+        if (isRunning && !focusText.isNullOrBlank()) {
+            val elapsed = formatLiveElapsed(runStartedAtMs, nowMs)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = focusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 13.5.sp,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.92f),
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (elapsed.isNotBlank()) {
+                    Text(
+                        text = "$elapsed ›",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
+                }
+            }
         }
     }
 }

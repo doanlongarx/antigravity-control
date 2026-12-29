@@ -12,6 +12,7 @@ import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner } from '../src/bridge/agyRunner.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
+import { NativeTranscriptWatcher, parseTranscriptText } from '../src/sync/nativeTranscriptWatcher.js';
 import { parseGithubRepoFromRemote } from '../src/bridge/gitService.js';
 import { parseAgyModelsOutput, parseOfficialModelsMarkdown } from '../src/models/modelCatalog.js';
 import {
@@ -480,5 +481,109 @@ test('Sync Lock prevents Watcher feedback loop, Git remote parses GitHub repo, a
   assert.equal(resPayload.exitCode, 0);
   assert.ok(resPayload.output.includes('CLOUD_CMD_OK'));
 
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('NativeTranscriptWatcher parses Antigravity steps/focus/activities and publishes live_sessions', async () => {
+  const root = createTempDir('agy-native-mirror-');
+  const brainDir = path.join(root, 'brain');
+  const convId = 'conv-live-001';
+  const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+
+  const nowIso = new Date().toISOString();
+  const sampleLines = [
+    JSON.stringify({
+      step_index: 1,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: nowIso,
+      content: '<USER_REQUEST>\nĐồng bộ thời gian thực Antigravity\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n- d:\\Antigravity all APP\\Antigravity Remote\\README.md\n</ADDITIONAL_METADATA>',
+    }),
+    JSON.stringify({
+      step_index: 2,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: nowIso,
+      model: 'gemini-4-neon-xhigh',
+      content: 'Đang triển khai đồng bộ Live Mirror.',
+      tool_calls: [
+        {
+          name: 'update_steps',
+          args: {
+            steps: JSON.stringify([
+              { status: 'done', title: 'Add Gemini 429 fallback and fix stuck spinner' },
+              { status: 'in_progress', title: 'Commit, push, and publish v1.11.0 release' },
+            ]),
+          },
+        },
+        {
+          name: 'update_focus',
+          args: { focus: 'Pushing v1.11.0 to GitHub and publishing parallel release assets' },
+        },
+        {
+          name: 'run_command',
+          args: { toolSummary: 'Commit, push main, and publish GitHub Release v1.11.0', CommandLine: 'git push' },
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 3,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'RUNNING',
+      created_at: nowIso,
+      content: 'Running...',
+    }),
+  ].join('\n');
+
+  fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), sampleLines, 'utf8');
+
+  const config = {
+    deviceId: 'pc-mirror-1',
+    deviceName: 'Main-PC',
+    watchRoots: ['d:\\Antigravity all APP'],
+    driveRootFolderName: 'AntigravityControl',
+  };
+  const nativeWatcher = new NativeTranscriptWatcher(config, { brainDir });
+  nativeWatcher.scanAll({ emitChanges: false });
+
+  const sessions = nativeWatcher.listSessions();
+  assert.equal(sessions.length, 1);
+  const s = sessions[0];
+  assert.equal(s.id, `native-${convId}`);
+  assert.equal(s.projectName, 'Antigravity Remote');
+  assert.equal(s.status, 'RUNNING');
+  assert.equal(s.model, 'gemini-4-neon');
+  assert.equal(s.effort, 'xhigh');
+  assert.equal(s.steps.length, 2);
+  assert.equal(s.steps[0].done, true);
+  assert.equal(s.steps[1].active, true);
+  assert.equal(s.liveFocus, 'Pushing v1.11.0 to GitHub and publishing parallel release assets');
+  assert.ok(s.activities.some((a) => a.label === 'Ran commit, push main, and publish GitHub Release v1.11.0'));
+
+  // Verify DriveSyncEngine publishes live_sessions/index.json & session JSON
+  const drive = new MockDriveClient();
+  const watcher = new WorkspaceFileWatcher({ watchRoots: [root] });
+  const engine = new DriveSyncEngine({ config, driveClient: drive, watcher, nativeWatcher });
+  engine.stateStore = new SyncStateStore(path.join(root, '.state.json'));
+  await engine.publishNativeLiveSessions();
+
+  const rootFolder = Array.from(drive.nodes.values()).find((n) => n.name === 'AntigravityControl');
+  const liveFolder = Array.from(drive.nodes.values()).find((n) => n.parentId === rootFolder.id && n.name === 'live_sessions');
+  assert.ok(liveFolder, 'live_sessions folder should exist on Drive');
+  const idxNode = Array.from(drive.nodes.values()).find((n) => n.parentId === liveFolder.id && n.name === 'index.json');
+  assert.ok(idxNode, 'live_sessions/index.json should be published');
+  const idx = JSON.parse(idxNode.buf.toString('utf8'));
+  assert.equal(idx.sessions.length, 1);
+  assert.equal(idx.sessions[0].liveFocus, 'Pushing v1.11.0 to GitHub and publishing parallel release assets');
+
+  // Verify pure parser handles completed state cleanly
+  const doneSession = parseTranscriptText('done-1', sampleLines.split('\n').slice(0, 1).join('\n'), config);
+  assert.equal(doneSession.messages.length, 1);
+
+  nativeWatcher.stop();
   fs.rmSync(root, { recursive: true, force: true });
 });

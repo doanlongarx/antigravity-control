@@ -32,7 +32,7 @@ async function runWithConcurrency(items, limit, worker) {
 }
 
 export class DriveSyncEngine extends EventEmitter {
-  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null }) {
+  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null, nativeWatcher = null }) {
     super();
     this.config = config;
     this.drive = driveClient;
@@ -40,6 +40,11 @@ export class DriveSyncEngine extends EventEmitter {
     this.quotaStore = quotaStore;
     this.modelCatalog = modelCatalog;
     this.agyRunner = agyRunner;
+    this.nativeWatcher = nativeWatcher;
+    this.androidConversations = [];
+    this.liveSyncTimer = null;
+    this.pendingLiveSessionIds = new Set();
+    this.lastLivePushMs = 0;
     this.stateStore = new SyncStateStore();
     this.rootIds = null;
     this.rootIdsPromise = null;
@@ -96,6 +101,7 @@ export class DriveSyncEngine extends EventEmitter {
       const projectsRootId = await this.drive.ensureFolder(rootId, 'projects');
       const devicesRootId = await this.drive.ensureFolder(rootId, 'devices');
       const conversationsRootId = await this.drive.ensureFolder(rootId, 'conversations');
+      const liveSessionsRootId = await this.drive.ensureFolder(rootId, 'live_sessions');
       const quotaRootId = await this.drive.ensureFolder(rootId, 'quota');
       const modelsRootId = await this.drive.ensureFolder(rootId, 'models');
       const commandsRootId = await this.drive.ensureFolder(rootId, 'commands');
@@ -105,6 +111,7 @@ export class DriveSyncEngine extends EventEmitter {
         projectsRootId,
         devicesRootId,
         conversationsRootId,
+        liveSessionsRootId,
         quotaRootId,
         modelsRootId,
         commandsRootId,
@@ -138,6 +145,110 @@ export class DriveSyncEngine extends EventEmitter {
       this.markSelfUpload(up?.id);
     } catch (err) {
       log.warn('Không thể đẩy dữ liệu Antigravity Quota lên Google Drive:', err.message);
+    }
+  }
+
+  /**
+   * Throttled real-time publisher for official Antigravity PC sessions -> Google Drive `live_sessions/`
+   * so Android 4G clients can watch live steps, `Ran ... >` activities, and live Focus even off Wi-Fi!
+   */
+  scheduleLiveSessionPublish(session) {
+    if (!this.nativeWatcher || !this.drive.auth.isSignedIn()) return;
+    if (session?.id) this.pendingLiveSessionIds.add(session.id);
+
+    const immediate = session?.status !== 'RUNNING';
+    const elapsed = Date.now() - this.lastLivePushMs;
+    const delayMs = immediate ? 350 : Math.max(400, 3800 - elapsed);
+
+    if (this.liveSyncTimer) {
+      if (!immediate) return;
+      clearTimeout(this.liveSyncTimer);
+    }
+    this.liveSyncTimer = setTimeout(() => {
+      this.liveSyncTimer = null;
+      this.publishNativeLiveSessions();
+    }, delayMs);
+  }
+
+  async publishNativeLiveSessions() {
+    if (!this.nativeWatcher || !this.drive.auth.isSignedIn()) return;
+    try {
+      const { liveSessionsRootId } = await this.ensureDriveRoots();
+      const allSessions = this.nativeWatcher.listSessions();
+      if (!allSessions.length) return;
+
+      this.lastLivePushMs = Date.now();
+      const dirtyIds = new Set(this.pendingLiveSessionIds);
+      this.pendingLiveSessionIds.clear();
+
+      const toUpload = dirtyIds.size > 0
+        ? allSessions.filter((s) => dirtyIds.has(s.id))
+        : allSessions.slice(0, 3);
+
+      for (const s of toUpload) {
+        const up = await this.drive.upsertJsonFile(liveSessionsRootId, `${s.id}.json`, s);
+        this.markSelfUpload(up?.id);
+      }
+
+      const indexPayload = {
+        version: 1,
+        updatedAtIso: new Date().toISOString(),
+        deviceId: this.config.deviceId,
+        deviceName: this.config.deviceName,
+        sessions: allSessions.map((s) => ({
+          id: s.id,
+          nativeConversationId: s.nativeConversationId,
+          title: s.title,
+          projectName: s.projectName,
+          deviceId: s.deviceId,
+          deviceLabel: s.deviceLabel,
+          model: s.model,
+          effort: s.effort,
+          status: s.status,
+          updatedAtMs: s.updatedAtMs,
+          runStartedAtMs: s.runStartedAtMs,
+          liveFocus: s.liveFocus,
+          stepCount: s.steps?.length || 0,
+          messageCount: s.messages?.length || 0,
+        })),
+      };
+      const idxUp = await this.drive.upsertJsonFile(liveSessionsRootId, 'index.json', indexPayload);
+      this.markSelfUpload(idxUp?.id);
+    } catch (err) {
+      log.warn('Không thể đẩy Live Mirror Antigravity lên Google Drive:', err.message);
+    }
+  }
+
+  /**
+   * Reverse 2-way sync: pulls Android-originated conversations from `AntigravityControl/conversations/`
+   * so Windows `Antigravity Control Support` displays mobile sessions live alongside PC sessions!
+   */
+  async pullAndroidConversations() {
+    if (!this.drive.auth.isSignedIn() || typeof this.drive.downloadJsonFile !== 'function') return [];
+    try {
+      const { conversationsRootId } = await this.ensureDriveRoots();
+      const items = await this.drive.listChildren(conversationsRootId);
+      const jsonFiles = items
+        .filter((f) => f.mimeType !== FOLDER_MIME && f.name.endsWith('.json'))
+        .sort((a, b) => new Date(b.modifiedTime || 0) - new Date(a.modifiedTime || 0))
+        .slice(0, 12);
+
+      const loaded = [];
+      for (const f of jsonFiles) {
+        try {
+          const data = await this.drive.downloadJsonFile(f.id);
+          if (data && data.id) loaded.push(data);
+        } catch {
+          // ignore unreadable JSON
+        }
+      }
+      loaded.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      this.androidConversations = loaded;
+      this.emit('androidConversationsUpdated', loaded);
+      return loaded;
+    } catch (err) {
+      log.warn('Không thể kéo lịch sử hội thoại từ Android:', err.message);
+      return this.androidConversations;
     }
   }
 
@@ -201,8 +312,8 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.10.1',
-        protocolVersion: 7,
+        appVersion: '1.11.0',
+        protocolVersion: 8,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -352,7 +463,7 @@ export class DriveSyncEngine extends EventEmitter {
 
       if (!changes.length) return;
 
-      const { projectsRootId, commandsRootId } = await this.ensureDriveRoots();
+      const { projectsRootId, commandsRootId, conversationsRootId, liveSessionsRootId } = await this.ensureDriveRoots();
       const externalChanges = changes.filter((ch) => !this.isRecentSelfUpload(ch.fileId));
       if (!externalChanges.length) return;
 
@@ -378,10 +489,19 @@ export class DriveSyncEngine extends EventEmitter {
 
       const affectedProjects = new Set();
       let needFullDiscover = false;
+      let androidConversationsChanged = false;
 
       for (const ch of externalChanges) {
         const f = ch.file;
         const name = f?.name || '';
+        const parents = f?.parents || [];
+        if (parents.includes(liveSessionsRootId)) {
+          continue;
+        }
+        if (parents.includes(conversationsRootId)) {
+          androidConversationsChanged = true;
+          continue;
+        }
         if (name === 'registry.json' || name === 'accounts.json' || name === 'catalog.json' || /^cmd-|^res-/.test(name)) {
           continue;
         }
@@ -389,7 +509,6 @@ export class DriveSyncEngine extends EventEmitter {
           affectedProjects.add(fileIdToProject.get(ch.fileId));
           continue;
         }
-        const parents = f?.parents || [];
         if (parents.includes(projectsRootId)) {
           needFullDiscover = true;
           continue;
@@ -405,6 +524,10 @@ export class DriveSyncEngine extends EventEmitter {
           // Changed file in a nested subfolder of a project -> reconcile cleanly
           needFullDiscover = true;
         }
+      }
+
+      if (androidConversationsChanged) {
+        await this.pullAndroidConversations();
       }
 
       if (needFullDiscover) {
@@ -445,11 +568,13 @@ export class DriveSyncEngine extends EventEmitter {
       const localProjects = this.watcher.discoverProjects();
       const localByName = new Map(localProjects.map((p) => [p.name, p]));
 
-      // Publish PC heartbeat, quota & model catalog upfront so Android immediately discovers this PC
+      // Publish PC heartbeat, quota, model catalog & live Antigravity PC sessions upfront
       await Promise.allSettled([
         this.publishDeviceHeartbeat(),
         this.publishQuotaSnapshot(),
         this.publishModelCatalog(),
+        this.publishNativeLiveSessions(),
+        this.pullAndroidConversations(),
       ]);
 
       // Check remote projects created on Android while PC was off!
@@ -851,6 +976,10 @@ export class DriveSyncEngine extends EventEmitter {
     if (this.changesTimer) {
       clearInterval(this.changesTimer);
       this.changesTimer = null;
+    }
+    if (this.liveSyncTimer) {
+      clearTimeout(this.liveSyncTimer);
+      this.liveSyncTimer = null;
     }
   }
 }
