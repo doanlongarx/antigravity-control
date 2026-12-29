@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.8.0",
-  "androidVersionCode": 9,
-  "protocolVersion": 6,
+  "appVersion": "1.9.0",
+  "androidVersionCode": 10,
+  "protocolVersion": 7,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -41,6 +41,9 @@
     "github_mobile_commit_push",
     "github_actions_ci_monitor",
     "visual_conflict_ai_merge",
-    "cloud_command_queue_4g"
+    "cloud_command_queue_4g",
+    "cloud_first_minimal_storage_lru",
+    "copy_on_write_snapshots",
+    "drive_fulltext_cloud_search"
   ]
 }

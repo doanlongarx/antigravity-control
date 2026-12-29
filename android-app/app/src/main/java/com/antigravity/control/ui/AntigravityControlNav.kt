@@ -425,6 +425,10 @@ fun AntigravityControlRoot(
                             modelCatalog = modelCatalog,
                             isRefreshingModels = ui.isRefreshingModels,
                             onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
+                            storageStats = ui.storageStats,
+                            isCleaningCache = ui.isCleaningCache,
+                            onClearLocalCache = { viewModel.clearLocalCacheNow() },
+                            onUpdateCacheBudget = { mb -> viewModel.updateCacheBudget(mb) },
                             onUpdateSettings = { viewModel.updateSettings(it) },
                             onSignInDrive = { viewModel.signInWithGoogle(context) },
                             onOpenGoogleAccountScreen = { route = ActiveRoute.GoogleSignIn },
@@ -576,7 +580,8 @@ private fun SecondaryPaneContent(
             selectedProject = route.projectName,
             initialFilePath = route.initialFile,
             listNodes = { p, dir -> viewModel.listProjectFiles(p, dir) },
-            readFile = { p, path -> viewModel.readProjectFile(p, path) },
+            onEnsureProjectIndex = { p -> viewModel.ensureProjectIndexLoaded(p) },
+            onLoadFileOnDemand = { p, path -> viewModel.loadProjectFileOnDemand(p, path) },
             onSelectProject = { proj ->
                 viewModel.setSelectedProject(proj)
                 onNavigate(ActiveRoute.Files(proj))

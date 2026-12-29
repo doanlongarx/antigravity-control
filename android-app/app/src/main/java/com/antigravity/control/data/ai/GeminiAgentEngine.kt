@@ -104,17 +104,20 @@ class GeminiAgentEngine(
             appendLine("Bạn là Antigravity Control Cloud Agent chạy trực tiếp trên Android 8+.")
             appendLine("Bạn đang làm việc Cloud-First trên thư mục dự án đồng bộ Google Drive (hoạt động ngay cả khi PC tắt).")
             if (!projectName.isNullOrBlank()) {
+                if (storage.listAllRelativeFiles(projectName).isEmpty()) {
+                    runCatching { driveSync.ensureProjectIndexLoaded(projectName) }
+                }
                 val allFiles = storage.listAllRelativeFiles(projectName)
                 val topDirs = allFiles.mapNotNull { it.substringBefore('/', "").takeIf { d -> d.isNotBlank() } }
                     .distinct().sorted().take(25)
                 val files = allFiles.take(80)
-                appendLine("Dự án đang mở: $projectName (Tổng ${allFiles.size} tệp)")
+                appendLine("Dự án đang mở: $projectName (Tổng ${allFiles.size} tệp trên Google Drive)")
                 if (topDirs.isNotEmpty()) {
                     appendLine("Thư mục chính: ${topDirs.joinToString(", ")}")
                 }
                 appendLine("Cây tệp mẫu (${files.size}/${allFiles.size}): ${files.joinToString(", ")}")
 
-                // Smart Context Injection: automatically attach AGENTS.md / PROGRESS.md / README.md / build config!
+                // Smart Context Injection: stream tiny spec files on-demand from Google Drive without downloading whole repo!
                 val specCandidates = listOf(
                     "AGENTS.md",
                     "PROGRESS.md",
@@ -128,7 +131,7 @@ class GeminiAgentEngine(
                 for (spec in specCandidates) {
                     if (budget <= 200) break
                     val matchedPath = allFiles.firstOrNull { it.equals(spec, ignoreCase = true) } ?: continue
-                    val raw = runCatching { storage.readWorkingFile(projectName, matchedPath) }.getOrNull() ?: continue
+                    val raw = runCatching { driveSync.ensureFileCached(projectName, matchedPath) }.getOrNull() ?: continue
                     if (raw.isBlank()) continue
                     val snippet = raw.take(minOf(1400, budget))
                     appendLine("\n--- Ngữ cảnh tự động: $matchedPath ---")
@@ -282,6 +285,9 @@ class GeminiAgentEngine(
             when (toolName) {
                 "list_files" -> {
                     val dir = args["directory"]?.jsonPrimitive?.content.orEmpty()
+                    if (storage.listAllRelativeFiles(projectName).isEmpty()) {
+                        runCatching { driveSync.ensureProjectIndexLoaded(projectName) }
+                    }
                     val all = storage.listAllRelativeFiles(projectName)
                         .filter { dir.isBlank() || it.startsWith(dir.trimEnd('/') + "/") }
                     if (all.isEmpty()) "(Thư mục trống)" else all.joinToString("\n")
@@ -289,7 +295,7 @@ class GeminiAgentEngine(
 
                 "read_file" -> {
                     val path = args["path"]?.jsonPrimitive?.content ?: error("Thiếu path")
-                    val lines = storage.readWorkingFile(projectName, path).lines()
+                    val lines = driveSync.ensureFileCached(projectName, path).lines()
                     val start = (args["start_line"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
                     val end = (args["end_line"]?.jsonPrimitive?.intOrNull ?: lines.size).coerceAtMost(lines.size)
                     lines.subList(start - 1, end)
@@ -299,14 +305,14 @@ class GeminiAgentEngine(
 
                 "search_code" -> {
                     val q = args["query"]?.jsonPrimitive?.content ?: error("Thiếu query")
-                    val hits = storage.searchCode(projectName, q)
+                    val hits = driveSync.searchProjectCloudCode(projectName, q)
                     if (hits.isEmpty()) "Không tìm thấy kết quả cho \"$q\"" else hits.joinToString("\n")
                 }
 
                 "write_file" -> {
                     val path = args["path"]?.jsonPrimitive?.content ?: error("Thiếu path")
                     val content = args["content"]?.jsonPrimitive?.content ?: error("Thiếu content")
-                    val old = runCatching { storage.readWorkingFile(projectName, path) }.getOrDefault("")
+                    val old = runCatching { driveSync.ensureFileCached(projectName, path) }.getOrDefault("")
                     val preview = DiffGenerator.generateFileDiff(
                         path,
                         old,
@@ -339,7 +345,7 @@ class GeminiAgentEngine(
                     val path = args["path"]?.jsonPrimitive?.content ?: error("Thiếu path")
                     val target = args["target"]?.jsonPrimitive?.content ?: error("Thiếu target")
                     val replacement = args["replacement"]?.jsonPrimitive?.content ?: error("Thiếu replacement")
-                    val current = storage.readWorkingFile(projectName, path)
+                    val current = driveSync.ensureFileCached(projectName, path)
                     if (!current.contains(target)) {
                         return "ERROR: Không tìm thấy đoạn target trong $path."
                     }

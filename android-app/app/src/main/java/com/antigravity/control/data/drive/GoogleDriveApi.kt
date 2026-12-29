@@ -198,6 +198,20 @@ class GoogleDriveApi(
         executeString(Request.Builder().url("$DRIVE_API/files/$fileId").patch(body))
     }
 
+    /**
+     * Cloud-First Full-Text Search on Google Drive — finds matching code files WITHOUT downloading
+     * the whole repository to Android storage!
+     */
+    suspend fun searchFullText(query: String, pageSize: Int = 25): List<RemoteDriveFile> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        val q = encode("fullText contains '${escapeQuery(clean)}' and trashed = false and mimeType != '$FOLDER_MIME'")
+        val fields = encode("files(id,name,mimeType,md5Checksum,modifiedTime,size)")
+        val raw = executeString(Request.Builder().url("$DRIVE_API/files?q=$q&fields=$fields&pageSize=$pageSize"))
+        val arr = json.parseToJsonElement(raw).jsonObject["files"] as? JsonArray ?: return emptyList()
+        return arr.map { it.jsonObject.toRemoteFile() }
+    }
+
     private fun JsonObject.toRemoteFile(): RemoteDriveFile = RemoteDriveFile(
         id = this["id"]?.jsonPrimitive?.content.orEmpty(),
         name = this["name"]?.jsonPrimitive?.content.orEmpty(),

@@ -25,6 +25,7 @@ import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.StepItem
+import com.antigravity.control.data.model.StorageStats
 import com.antigravity.control.data.model.ToolCallRecord
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
@@ -72,7 +73,9 @@ data class UiState(
     val isRefreshingQuota: Boolean = false,
     val isScanningLaptops: Boolean = false,
     val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList(),
-    val isRefreshingModels: Boolean = false
+    val isRefreshingModels: Boolean = false,
+    val storageStats: StorageStats = StorageStats(),
+    val isCleaningCache: Boolean = false
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -176,10 +179,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 state.copy(
                     projects = list,
-                    selectedProjectName = nextSel
+                    selectedProjectName = nextSel,
+                    storageStats = app.workspaceStorage.computeStorageStats()
                 )
             }
         }
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val stats = app.workspaceStorage.computeStorageStats()
+            _ui.update { it.copy(storageStats = stats) }
+        }
+    }
+
+    fun clearLocalCacheNow() {
+        if (_ui.value.isCleaningCache) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isCleaningCache = true) }
+            val (filesRemoved, bytesFreed) = withContext(Dispatchers.IO) {
+                val (cnt, wsBytes) = app.workspaceStorage.clearCleanCacheNow()
+                val apkBytes = app.appUpdateManager.clearAllCachedApks()
+                cnt to (wsBytes + apkBytes)
+            }
+            refreshLocalProjects()
+            _ui.update { it.copy(isCleaningCache = false) }
+            val mb = "%.1f MB".format(bytesFreed / (1024.0 * 1024.0))
+            showMessage("Đã giải phóng $mb ($filesRemoved tệp cache sạch · giữ nguyên 100% tệp chưa đồng bộ)")
+        }
+    }
+
+    fun updateCacheBudget(maxCacheMb: Int) {
+        app.prefs.update { it.copy(maxLocalCacheMb = maxCacheMb) }
+        viewModelScope.launch(Dispatchers.IO) {
+            app.workspaceStorage.enforceCacheBudget(maxCacheMb, protectedProject = _ui.value.selectedProjectName)
+            refreshLocalProjects()
+        }
+    }
+
+    suspend fun ensureProjectIndexLoaded(projectName: String) {
+        runCatching {
+            app.driveSyncManager.ensureProjectIndexLoaded(projectName)
+            refreshLocalProjects()
+        }
+    }
+
+    suspend fun loadProjectFileOnDemand(projectName: String, relPath: String): Result<String> {
+        val res = runCatching { app.driveSyncManager.ensureFileCached(projectName, relPath) }
+        refreshStorageStats()
+        return res
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -404,8 +452,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAndEnsureProjectSynced(projectName: String) {
         setSelectedProject(projectName)
         val proj = _ui.value.projects.find { it.name == projectName }
-        if (proj != null && proj.fileCount == 0 && settings.value.isDriveSignedIn()) {
-            pushProjectToDrive(projectName)
+        if (proj != null && settings.value.isDriveSignedIn()) {
+            val manifest = app.workspaceStorage.loadManifest(projectName)
+            if (manifest == null || manifest.files.isEmpty()) {
+                viewModelScope.launch {
+                    ensureProjectIndexLoaded(projectName)
+                }
+            }
         }
     }
 

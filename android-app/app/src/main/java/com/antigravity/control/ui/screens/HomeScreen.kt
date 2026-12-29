@@ -739,16 +739,17 @@ private fun ProjectWorkspaceCard(
             Text(
                 text = when {
                     project.conflictCount > 0 -> "⚠️ ${project.conflictCount} xung đột"
-                    project.fileCount > 0 && project.dirtyCount > 0 -> "${project.fileCount} tệp · +${project.dirtyCount} sửa"
-                    project.fileCount > 0 -> "${project.fileCount} tệp · ${project.gitBranch ?: project.source}"
-                    project.remoteFileCount > 0 -> "${project.remoteFileCount} tệp Drive · Chạm tải"
-                    else -> "Chạm để tải từ Drive"
+                    project.dirtyCount > 0 -> "${project.fileCount} tệp · +${project.dirtyCount} sửa"
+                    project.fileCount > 0 && project.cachedFileCount == 0 -> "${project.fileCount} tệp · ☁ Drive"
+                    project.fileCount > 0 -> "${project.fileCount} tệp · ${project.gitBranch ?: "☁ Drive"}"
+                    project.remoteFileCount > 0 -> "${project.remoteFileCount} tệp · ☁ Drive"
+                    else -> "☁ Google Drive"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
                     project.conflictCount > 0 -> AgyColors.NeedsYouOrange
-                    project.fileCount > 0 -> cs.onSurfaceVariant
-                    else -> cs.primary
+                    project.dirtyCount > 0 -> cs.primary
+                    else -> cs.onSurfaceVariant
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

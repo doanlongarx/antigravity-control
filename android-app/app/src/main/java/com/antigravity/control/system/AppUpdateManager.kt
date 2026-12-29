@@ -31,6 +31,45 @@ class AppUpdateManager(
     private val updatesDir: File
         get() = File(context.cacheDir, "updates").apply { mkdirs() }
 
+    /**
+     * Automatically deletes obsolete downloaded APK installers from cache (saves ~22 MB per release!).
+     */
+    fun cleanupObsoleteApkCache(currentVersionName: String): Long {
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.exists()) return 0L
+        var freed = 0L
+        val now = System.currentTimeMillis()
+        dir.listFiles()?.forEach { f ->
+            if (!f.isFile) return@forEach
+            val verMatch = Regex("v(\\d+\\.\\d+\\.\\d+)").find(f.name)
+            val fileVer = verMatch?.groupValues?.getOrNull(1)
+            val isObsolete = when {
+                f.name.endsWith(".part") && (now - f.lastModified() > 3600_000L) -> true
+                fileVer != null && !isNewerVersion(fileVer, currentVersionName) -> true
+                now - f.lastModified() > 24 * 3600_000L -> true
+                else -> false
+            }
+            if (isObsolete) {
+                val sz = f.length()
+                if (runCatching { f.delete() }.getOrDefault(false)) freed += sz
+            }
+        }
+        return freed
+    }
+
+    fun clearAllCachedApks(): Long {
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.exists()) return 0L
+        var freed = 0L
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile) {
+                val sz = f.length()
+                if (runCatching { f.delete() }.getOrDefault(false)) freed += sz
+            }
+        }
+        return freed
+    }
+
     suspend fun fetchLatestRelease(repo: String, githubToken: String = ""): ReleaseInfo? = withContext(Dispatchers.IO) {
         val cleanRepo = repo.trim().removePrefix("https://github.com/").trim('/')
         require(cleanRepo.contains("/")) { "Định dạng GitHub repo không hợp lệ (cần owner/repo)." }

@@ -49,6 +49,7 @@ import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.AppThemeMode
 import com.antigravity.control.data.model.LogoStyle
 import com.antigravity.control.data.model.ModelCatalogSnapshot
+import com.antigravity.control.data.model.StorageStats
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
 import com.antigravity.control.ui.components.GoogleSignInPillButton
@@ -62,6 +63,10 @@ fun SettingsScreen(
     modelCatalog: ModelCatalogSnapshot = ModelCatalogSnapshot(),
     isRefreshingModels: Boolean = false,
     onRefreshModels: () -> Unit = {},
+    storageStats: StorageStats = StorageStats(),
+    isCleaningCache: Boolean = false,
+    onClearLocalCache: () -> Unit = {},
+    onUpdateCacheBudget: (Int) -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSignInDrive: () -> Unit,
     onOpenGoogleAccountScreen: () -> Unit,
@@ -240,6 +245,72 @@ fun SettingsScreen(
                         Spacer(Modifier.width(4.dp))
                         Text(if (isRefreshingModels) "Đang tải…" else "Cập nhật mô hình")
                     }
+                }
+            }
+
+            // Section 2B: Ultra-Light Cloud-First Storage & Performance Optimizer
+            SettingsCard(title = "2B. Bộ nhớ thiết bị & Tối ưu Cloud-First") {
+                val usedMb = storageStats.totalDeviceBytes / (1024.0 * 1024.0)
+                val limitMb = settings.maxLocalCacheMb.coerceAtLeast(5)
+                val usageRatio = (usedMb / limitMb.toDouble()).toFloat().coerceIn(0f, 1f)
+
+                Text(
+                    text = "Đang dùng trên Android: ${"%.2f".format(usedMb)} MB / Giới hạn $limitMb MB",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (usageRatio > 0.85f) AgyColors.NeedsYouOrange else AgyColors.ConnectedGreen
+                )
+                LinearProgressIndicator(
+                    progress = { usageRatio },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "☁ Lưu trên Google Drive: ${storageStats.totalCloudFileCount} tệp · Đã cache cục bộ: ${storageStats.cachedFileCount} tệp" +
+                        (if (storageStats.dirtyFileCount > 0) " · ${storageStats.dirtyFileCount} tệp đang sửa" else "") +
+                        (if (storageStats.apkCacheBytes > 0L) " · APK cũ: ${formatMb(storageStats.apkCacheBytes)}" else ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Chế độ Cloud-First Siêu nhẹ", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Chỉ lưu chỉ mục cây tệp trên máy (~0 MB), chỉ tải tệp khi mở hoặc AI đọc và tự dọn cache cũ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.cloudFirstMinimalStorage,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(cloudFirstMinimalStorage = v) } }
+                    )
+                }
+
+                Text("Giới hạn bộ nhớ đệm cục bộ (LRU tự dọn)", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 15, 30, 50).forEach { mb ->
+                        FilterChip(
+                            selected = settings.maxLocalCacheMb == mb,
+                            onClick = { onUpdateCacheBudget(mb) },
+                            label = { Text("$mb MB") }
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onClearLocalCache,
+                    enabled = !isCleaningCache,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.Delete, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isCleaningCache) "Đang giải phóng bộ nhớ…" else "Dọn sạch bộ nhớ đệm ngay (Giữ file đang sửa)")
                 }
             }
 

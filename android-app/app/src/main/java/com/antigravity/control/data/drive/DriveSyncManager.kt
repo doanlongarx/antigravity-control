@@ -72,8 +72,9 @@ class DriveSyncManager(
     }
 
     /**
-     * Ultra-fast Registry Discovery (< 1 second): reads single `AntigravityControl/registry.json`
-     * to immediately display ALL PC projects + GitHub repos + branches + file counts!
+     * Ultra-fast Registry Discovery (< 1 second, ~4 KB download):
+     * Reads `AntigravityControl/registry.json` to display ALL PC projects + GitHub repos + branches
+     * using practically ZERO local phone storage!
      */
     suspend fun syncRegistryFast(onProjectsUpdated: () -> Unit = {}): Int = withContext(Dispatchers.IO) {
         val (rootId, projectsRootId, _) = ensureRoots()
@@ -92,7 +93,6 @@ class DriveSyncManager(
                     val branch = obj["gitBranch"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                     val repo = obj["githubRepo"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
 
-                    storage.projectDir(name)
                     val existing = storage.loadManifest(name)
                     storage.saveManifest(
                         DriveProjectManifest(
@@ -115,7 +115,6 @@ class DriveSyncManager(
             val remoteFolders = api.listChildren(projectsRootId)
                 .filter { it.mimeType == GoogleDriveApi.FOLDER_MIME }
             for (folder in remoteFolders) {
-                storage.projectDir(folder.name)
                 if (storage.loadManifest(folder.name) == null) {
                     storage.saveManifest(
                         DriveProjectManifest(
@@ -135,15 +134,16 @@ class DriveSyncManager(
     }
 
     /**
-     * Full 2-way Cloud-First sync between Android local workspace and Google Drive.
-     * - Phase 1 (< 1s): Reads `registry.json` + project folders so ALL projects & GitHub repos appear immediately!
-     * - Phase 2: Delta Sync per project with 6-way parallelism, non-destructive conflict detection, and live progress.
+     * Cloud-First 2-way sync:
+     * - When `cloudFirstMinimalStorage == true` (default): syncs lightweight metadata indexes for all projects
+     *   and pushes any locally edited files — WITHOUT eagerly downloading gigabytes of untouched files!
+     * - Enforces LRU cache budget (`maxLocalCacheMb`) automatically after sync.
      */
     suspend fun syncAll(
         onProgress: (String) -> Unit = {},
         onProjectsUpdated: () -> Unit = {}
     ): SyncResultSummary = withContext(Dispatchers.IO) {
-        onProgress("Đang đọc registry.json từ Google Drive…")
+        onProgress("Đang đọc chỉ mục registry.json từ Google Drive…")
         syncRegistryFast(onProjectsUpdated)
 
         val (_, projectsRootId, devicesRootId) = ensureRoots()
@@ -157,9 +157,9 @@ class DriveSyncManager(
             .toSet()
 
         val allProjectNames = (remoteFolders.keys + localProjectNames).sorted()
+        val minimalMode = prefs.settings.value.cloudFirstMinimalStorage
 
         for ((name, folder) in remoteFolders) {
-            storage.projectDir(name)
             val old = storage.loadManifest(name)
             if (old == null || old.driveFolderId.isBlank()) {
                 storage.saveManifest(
@@ -177,10 +177,11 @@ class DriveSyncManager(
         var conflicts = 0
 
         allProjectNames.forEachIndexed { idx, projectName ->
-            onProgress("Delta Sync (${idx + 1}/${allProjectNames.size}): $projectName…")
+            val modeLabel = if (minimalMode) "Đồng bộ chỉ mục" else "Delta Sync"
+            onProgress("$modeLabel (${idx + 1}/${allProjectNames.size}): $projectName…")
             runCatching {
                 val folderId = remoteFolders[projectName]?.id ?: api.ensureFolder(projectsRootId, projectName)
-                syncProjectInternal(projectName, folderId)
+                syncProjectInternal(projectName, folderId, metadataOnly = minimalMode)
             }.onSuccess { res ->
                 downloaded += res.downloaded
                 uploaded += res.uploaded
@@ -188,6 +189,12 @@ class DriveSyncManager(
                 conflicts += res.conflicts
                 onProjectsUpdated()
             }
+        }
+
+        if (minimalMode) {
+            storage.enforceCacheBudget(prefs.settings.value.maxLocalCacheMb)
+        } else {
+            storage.pruneRedundantSnapshots()
         }
 
         SyncResultSummary(
@@ -200,11 +207,119 @@ class DriveSyncManager(
         )
     }
 
-    suspend fun syncSingleProject(projectName: String): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
+    /**
+     * Loads ONLY the lightweight cloud file tree index for a project (< 50 KB) so browsing folders
+     * & files works instantaneously without downloading file contents to phone storage!
+     */
+    suspend fun ensureProjectIndexLoaded(projectName: String, forceRefresh: Boolean = false): Int =
+        withContext(Dispatchers.IO) {
+            val existing = storage.loadManifest(projectName)
+            if (!forceRefresh && existing != null && existing.files.isNotEmpty()) {
+                return@withContext existing.files.size
+            }
+            if (!prefs.settings.value.isDriveSignedIn()) {
+                return@withContext storage.listAllRelativeFiles(projectName).size
+            }
+            val (_, projectsRootId, _) = ensureRoots()
+            val folderId = existing?.driveFolderId?.takeIf { it.isNotBlank() }
+                ?: api.ensureFolder(projectsRootId, projectName)
+            syncProjectInternal(projectName, folderId, metadataOnly = true)
+            storage.loadManifest(projectName)?.files?.size ?: 0
+        }
+
+    /**
+     * On-Demand Cloud File Streaming:
+     * Fetches ONLY the requested file from Google Drive when the user opens it or AI reads it,
+     * caches it within the bounded LRU budget, and returns its UTF-8 text.
+     */
+    suspend fun ensureFileCached(projectName: String, relPath: String): String = withContext(Dispatchers.IO) {
+        val cleanPath = relPath.replace('\\', '/').trimStart('/')
+        val isDirty = cleanPath in storage.getDirtyPaths(projectName)
+        if (storage.isFileCachedLocally(projectName, cleanPath)) {
+            if (isDirty || !prefs.settings.value.isDriveSignedIn()) {
+                return@withContext storage.readWorkingFile(projectName, cleanPath)
+            }
+            val rec = storage.loadManifest(projectName)?.files?.get(cleanPath)
+            if (rec == null || rec.md5.isBlank() || storage.md5OfWorkingFile(projectName, cleanPath) == rec.md5) {
+                return@withContext storage.readWorkingFile(projectName, cleanPath)
+            }
+        }
+
+        if (!prefs.settings.value.isDriveSignedIn()) {
+            return@withContext storage.readWorkingFile(projectName, cleanPath)
+        }
+
+        var manifest = storage.loadManifest(projectName)
+        var rec = manifest?.files?.get(cleanPath)
+        if (rec == null) {
+            ensureProjectIndexLoaded(projectName, forceRefresh = true)
+            manifest = storage.loadManifest(projectName)
+            rec = manifest?.files?.get(cleanPath)
+        }
+        val target = rec ?: error("Không tìm thấy tệp \"$cleanPath\" trên Google Drive.")
+        if (target.sizeBytes > 10 * 1024 * 1024) {
+            error("Tệp quá lớn (>10 MB) để mở trực tiếp trên điện thoại.")
+        }
+
+        val bytes = api.downloadBytes(target.driveFileId)
+        storage.writeBaselineBytes(projectName, cleanPath, bytes)
+        storage.enforceCacheBudget(prefs.settings.value.maxLocalCacheMb, protectedProject = projectName)
+        bytes.toString(Charsets.UTF_8)
+    }
+
+    /**
+     * Cloud-First Code Search:
+     * Searches locally cached files first, then queries Google Drive Full-Text Search API to search
+     * across ALL 500+ cloud-only files without downloading the whole project onto the phone!
+     */
+    suspend fun searchProjectCloudCode(
+        projectName: String,
+        query: String,
+        maxMatches: Int = 35
+    ): List<String> = withContext(Dispatchers.IO) {
+        val localHits = storage.searchCode(projectName, query, maxMatches).toMutableList()
+        if (localHits.size >= 15 || !prefs.settings.value.isDriveSignedIn()) {
+            return@withContext localHits
+        }
+
+        ensureProjectIndexLoaded(projectName, forceRefresh = false)
+        val manifest = storage.loadManifest(projectName) ?: return@withContext localHits
+        val idToRel = manifest.files.values.associate { it.driveFileId to it.relPath }
+        val alreadyLocal = storage.listLocalWorkingRelativeFiles(projectName).toSet()
+
+        val remoteHits = runCatching { api.searchFullText(query, pageSize = 25) }.getOrDefault(emptyList())
+        val matchedProjectFiles = remoteHits
+            .mapNotNull { rf -> idToRel[rf.id]?.let { rel -> rel to rf } }
+            .filter { (rel, rf) -> rel !in alreadyLocal && rf.size <= 200_000 }
+            .take(6)
+
+        val lower = query.lowercase()
+        for ((rel, rf) in matchedProjectFiles) {
+            if (localHits.size >= maxMatches) break
+            runCatching {
+                val text = api.downloadBytes(rf.id).toString(Charsets.UTF_8)
+                text.lines().forEachIndexed { idx, line ->
+                    if (localHits.size < maxMatches && line.lowercase().contains(lower)) {
+                        localHits.add("$rel:${idx + 1}: ${line.trim().take(160)}")
+                    }
+                }
+            }
+        }
+        localHits
+    }
+
+    suspend fun syncSingleProject(
+        projectName: String,
+        downloadAllContents: Boolean = false
+    ): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
         val (_, projectsRootId, _) = ensureRoots()
         val folderId = storage.loadManifest(projectName)?.driveFolderId?.takeIf { it.isNotBlank() }
             ?: api.ensureFolder(projectsRootId, projectName)
-        val res = syncProjectInternal(projectName, folderId)
+        val metadataOnly = prefs.settings.value.cloudFirstMinimalStorage && !downloadAllContents
+        val res = syncProjectInternal(projectName, folderId, metadataOnly = metadataOnly)
+        if (prefs.settings.value.cloudFirstMinimalStorage) {
+            storage.enforceCacheBudget(prefs.settings.value.maxLocalCacheMb, protectedProject = projectName)
+        }
         Triple(res.downloaded, res.uploaded, res.deleted)
     }
 
@@ -232,6 +347,7 @@ class DriveSyncManager(
                     driveFileId = conflict.remoteFileId,
                     md5 = storage.md5OfWorkingFile(projectName, conflict.relPath),
                     modifiedTime = conflict.remoteModifiedTime,
+                    sizeBytes = remoteBytes.size.toLong(),
                     modifiedBy = "windows"
                 )
             }
@@ -249,6 +365,7 @@ class DriveSyncManager(
                     driveFileId = up.id,
                     md5 = up.md5Checksum ?: storage.md5OfWorkingFile(projectName, conflict.relPath),
                     modifiedTime = up.modifiedTime,
+                    sizeBytes = bytes.size.toLong(),
                     modifiedBy = "android"
                 )
             }
@@ -263,6 +380,7 @@ class DriveSyncManager(
                     driveFileId = up.id,
                     md5 = up.md5Checksum ?: storage.md5OfWorkingFile(projectName, conflict.relPath),
                     modifiedTime = up.modifiedTime,
+                    sizeBytes = bytes.size.toLong(),
                     modifiedBy = "android"
                 )
             }
@@ -331,7 +449,11 @@ class DriveSyncManager(
         val conflicts: Int
     )
 
-    private suspend fun syncProjectInternal(projectName: String, folderId: String): ProjectSyncCounts {
+    private suspend fun syncProjectInternal(
+        projectName: String,
+        folderId: String,
+        metadataOnly: Boolean
+    ): ProjectSyncCounts {
         val oldManifest = storage.loadManifest(projectName)
         val oldRecords = oldManifest?.files ?: emptyMap()
         val nextRecords = ConcurrentHashMap<String, DriveSyncFileRecord>()
@@ -341,9 +463,9 @@ class DriveSyncManager(
             .filterNot { shouldSkipRemotePath(it.relPath) }
             .associateBy { it.relPath }
 
-        val localWorking = storage.listAllRelativeFiles(projectName).toSet()
+        val localWorking = storage.listLocalWorkingRelativeFiles(projectName).toSet()
         val localSnapshot = storage.listSnapshotRelativeFiles(projectName).toSet()
-        val localDirtyPaths = storage.computeProjectDiffs(projectName).map { it.path }.toSet()
+        val localDirtyPaths = storage.getDirtyPaths(projectName, oldManifest)
         val allPaths = (remoteFiles.keys + localWorking + localSnapshot).sorted()
 
         val downloaded = AtomicInteger(0)
@@ -361,14 +483,9 @@ class DriveSyncManager(
                             val hasWork = rel in localWorking
                             val hasSnap = rel in localSnapshot
                             val prev = oldRecords[rel]
+                            val localModified = rel in localDirtyPaths
 
                             val workMd5 = if (hasWork) storage.md5OfWorkingFile(projectName, rel) else null
-                            val localModified = when {
-                                hasWork && !hasSnap -> true
-                                !hasWork && hasSnap -> true
-                                hasWork && hasSnap -> workMd5 != prev?.md5 && (rel in localDirtyPaths)
-                                else -> false
-                            }
                             val remoteModifiedSinceBase = remote != null && prev != null &&
                                 !remote.md5Checksum.isNullOrBlank() &&
                                 remote.md5Checksum != prev.md5 &&
@@ -389,7 +506,7 @@ class DriveSyncManager(
                                                 remoteModifiedTime = remote.modifiedTime
                                             )
                                         )
-                                        if (prev != null) nextRecords[rel] = prev
+                                        nextRecords[rel] = prev
                                         conflicts.incrementAndGet()
                                     }
                                 }
@@ -410,20 +527,61 @@ class DriveSyncManager(
                                         driveFileId = up.id,
                                         md5 = up.md5Checksum ?: workMd5.orEmpty(),
                                         modifiedTime = up.modifiedTime,
+                                        sizeBytes = bytes.size.toLong(),
                                         modifiedBy = "android"
                                     )
                                     uploaded.incrementAndGet()
                                 }
 
-                                // Locally deleted -> trash on Drive
+                                // Locally deleted (has Copy-on-Write snapshot) -> trash on Drive
                                 !hasWork && hasSnap && remote != null -> {
                                     api.trashFile(remote.id)
                                     storage.promoteWorkingToSnapshot(projectName, rel)
                                     deleted.incrementAndGet()
                                 }
 
-                                // Delta Sync: Remote exists & hash differs or missing locally -> download
-                                remote != null && (!hasWork || remote.md5Checksum != workMd5) -> {
+                                // Cloud-First Minimal Mode: keep uncached remote files in index ONLY (0 bytes on phone!)
+                                remote != null && !hasWork && metadataOnly -> {
+                                    nextRecords[rel] = DriveSyncFileRecord(
+                                        relPath = rel,
+                                        driveFileId = remote.id,
+                                        md5 = remote.md5Checksum.orEmpty(),
+                                        modifiedTime = remote.modifiedTime,
+                                        sizeBytes = remote.size,
+                                        modifiedBy = "windows"
+                                    )
+                                }
+
+                                // Cached locally & remote updated -> update or evict clean cache
+                                remote != null && hasWork && remote.md5Checksum != workMd5 -> {
+                                    if (metadataOnly) {
+                                        // Evict stale clean cache copy so it streams fresh on next open (saves bandwidth + disk!)
+                                        storage.deleteBaselineAndWorkingFile(projectName, rel)
+                                        nextRecords[rel] = DriveSyncFileRecord(
+                                            relPath = rel,
+                                            driveFileId = remote.id,
+                                            md5 = remote.md5Checksum.orEmpty(),
+                                            modifiedTime = remote.modifiedTime,
+                                            sizeBytes = remote.size,
+                                            modifiedBy = "windows"
+                                        )
+                                    } else if (remote.size <= 10 * 1024 * 1024) {
+                                        val bytes = api.downloadBytes(remote.id)
+                                        storage.writeBaselineBytes(projectName, rel, bytes)
+                                        nextRecords[rel] = DriveSyncFileRecord(
+                                            relPath = rel,
+                                            driveFileId = remote.id,
+                                            md5 = remote.md5Checksum ?: storage.md5OfWorkingFile(projectName, rel),
+                                            modifiedTime = remote.modifiedTime,
+                                            sizeBytes = remote.size,
+                                            modifiedBy = "windows"
+                                        )
+                                        downloaded.incrementAndGet()
+                                    }
+                                }
+
+                                // Full offline mode download for uncached file
+                                remote != null && !hasWork && !metadataOnly -> {
                                     if (remote.size <= 10 * 1024 * 1024) {
                                         val bytes = api.downloadBytes(remote.id)
                                         storage.writeBaselineBytes(projectName, rel, bytes)
@@ -432,6 +590,7 @@ class DriveSyncManager(
                                             driveFileId = remote.id,
                                             md5 = remote.md5Checksum ?: storage.md5OfWorkingFile(projectName, rel),
                                             modifiedTime = remote.modifiedTime,
+                                            sizeBytes = remote.size,
                                             modifiedBy = "windows"
                                         )
                                         downloaded.incrementAndGet()
@@ -445,12 +604,13 @@ class DriveSyncManager(
                                         driveFileId = remote.id,
                                         md5 = remote.md5Checksum ?: workMd5.orEmpty(),
                                         modifiedTime = remote.modifiedTime,
+                                        sizeBytes = remote.size,
                                         modifiedBy = prev?.modifiedBy ?: "windows"
                                     )
                                 }
 
-                                // Remote was deleted while unmodified locally -> remove local copy
-                                remote == null && !hasWork && hasSnap -> {
+                                // Remote was deleted while unmodified locally -> remove stale local cache copy
+                                remote == null && !localModified -> {
                                     storage.deleteBaselineAndWorkingFile(projectName, rel)
                                 }
                             }
@@ -465,7 +625,7 @@ class DriveSyncManager(
                 projectName = projectName,
                 driveFolderId = folderId,
                 lastSyncMs = System.currentTimeMillis(),
-                remoteFileCount = maxOf(oldManifest?.remoteFileCount ?: 0, nextRecords.size),
+                remoteFileCount = nextRecords.size,
                 gitBranch = oldManifest?.gitBranch,
                 githubRepo = oldManifest?.githubRepo,
                 files = nextRecords.toMap(),

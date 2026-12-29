@@ -76,6 +76,8 @@ data class ProjectInfo(
     val driveFolderId: String? = null,
     val fileCount: Int = 0,
     val remoteFileCount: Int = 0,
+    val cachedFileCount: Int = 0,
+    val cachedSizeBytes: Long = 0L,
     val dirtyCount: Int = 0,
     val conflictCount: Int = 0,
     val lastSyncTimeMs: Long = 0L,
@@ -91,6 +93,7 @@ data class ProjectFileNode(
     val isDirectory: Boolean,
     val sizeBytes: Long = 0L,
     val isDirty: Boolean = false,
+    val isCachedLocally: Boolean = true,
     val changeStatus: String? = null // ADDED, MODIFIED, DELETED
 )
 
@@ -169,8 +172,21 @@ data class DriveSyncFileRecord(
     val driveFileId: String,
     val md5: String,
     val modifiedTime: String,
+    val sizeBytes: Long = 0L,
     val modifiedBy: String = "windows"
 )
+
+data class StorageStats(
+    val workspaceCacheBytes: Long = 0L,
+    val snapshotBytes: Long = 0L,
+    val manifestBytes: Long = 0L,
+    val apkCacheBytes: Long = 0L,
+    val cachedFileCount: Int = 0,
+    val totalCloudFileCount: Int = 0,
+    val dirtyFileCount: Int = 0
+) {
+    val totalDeviceBytes: Long get() = workspaceCacheBytes + snapshotBytes + manifestBytes + apkCacheBytes
+}
 
 @Serializable
 data class ConflictRecord(
@@ -265,7 +281,9 @@ data class AppSettings(
     val pinQuotaNotification: Boolean = false,
     val showClaudeQuota: Boolean = false,
     val lastQuotaPcHost: String = "",
-    val lastQuotaPcPort: Int = 4810
+    val lastQuotaPcPort: Int = 4810,
+    val cloudFirstMinimalStorage: Boolean = true,
+    val maxLocalCacheMb: Int = 15
 ) {
     fun isDriveSignedIn(): Boolean = driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
     fun isOidcSignedIn(): Boolean = oidcSub.isNotBlank() && isDriveSignedIn()

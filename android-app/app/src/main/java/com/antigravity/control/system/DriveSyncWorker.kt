@@ -30,6 +30,12 @@ class DriveSyncWorker(
             if (s.isDriveSignedIn()) {
                 app.driveSyncManager.syncAll()
             }
+            runCatching {
+                app.appUpdateManager.cleanupObsoleteApkCache(com.antigravity.control.BuildConfig.VERSION_NAME)
+                if (s.cloudFirstMinimalStorage) {
+                    app.workspaceStorage.enforceCacheBudget(s.maxLocalCacheMb)
+                }
+            }
             val pcSynced = if (s.lastQuotaPcHost.isNotBlank()) {
                 app.quotaRepository.fetchFromHost(s.lastQuotaPcHost, s.lastQuotaPcPort).isSuccess
             } else false
