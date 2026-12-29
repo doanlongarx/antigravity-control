@@ -50,6 +50,7 @@ import com.antigravity.control.data.model.AppThemeMode
 import com.antigravity.control.data.model.LogoStyle
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
+import com.antigravity.control.ui.components.GoogleSignInPillButton
 import com.antigravity.control.ui.components.formatMb
 import com.antigravity.control.ui.theme.AgyColors
 
@@ -59,6 +60,7 @@ fun SettingsScreen(
     updateState: UpdateState,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onSignInDrive: () -> Unit,
+    onOpenGoogleAccountScreen: () -> Unit,
     onSignOutDrive: () -> Unit,
     onSyncDriveNow: () -> Unit,
     onOpenQrScanner: () -> Unit,
@@ -72,6 +74,7 @@ fun SettingsScreen(
     val cs = MaterialTheme.colorScheme
     var clientId by remember(settings.googleClientId) { mutableStateOf(settings.googleClientId) }
     var clientSecret by remember(settings.googleClientSecret) { mutableStateOf(settings.googleClientSecret) }
+    var redirectMode by remember(settings.oauthRedirectMode) { mutableStateOf(settings.oauthRedirectMode) }
     var driveFolder by remember(settings.driveRootFolderName) { mutableStateOf(settings.driveRootFolderName) }
     var geminiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var githubRepo by remember(settings.githubRepo) { mutableStateOf(settings.githubRepo) }
@@ -138,22 +141,45 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = redirectMode == "LOOPBACK",
+                        onClick = { redirectMode = "LOOPBACK" },
+                        label = { Text("Desktop Client (Loopback)") }
+                    )
+                    FilterChip(
+                        selected = redirectMode == "CUSTOM_SCHEME",
+                        onClick = { redirectMode = "CUSTOM_SCHEME" },
+                        label = { Text("Android Client") }
+                    )
+                }
+
+                GoogleSignInPillButton(
+                    text = if (settings.isDriveSignedIn()) {
+                        "Chuyển tài khoản Google khác"
+                    } else {
+                        "Đăng nhập với tài khoản Google"
+                    },
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(
+                                googleClientId = clientId.trim(),
+                                googleClientSecret = clientSecret.trim(),
+                                oauthRedirectMode = redirectMode,
+                                driveRootFolderName = driveFolder.trim().ifBlank { "AntigravityControl" }
+                            )
+                        }
+                        onSignInDrive()
+                    }
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            onUpdateSettings {
-                                it.copy(
-                                    googleClientId = clientId.trim(),
-                                    googleClientSecret = clientSecret.trim(),
-                                    driveRootFolderName = driveFolder.trim().ifBlank { "AntigravityControl" }
-                                )
-                            }
-                            onSignInDrive()
-                        },
+                    OutlinedButton(
+                        onClick = onOpenGoogleAccountScreen,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text(if (settings.isDriveSignedIn()) "Kết nối lại Drive" else "Đăng nhập Drive")
+                        Text("Trang đăng nhập Google")
                     }
 
                     if (settings.isDriveSignedIn()) {
@@ -164,9 +190,9 @@ fun SettingsScreen(
                         }
                     }
                 }
-                if (settings.isDriveSignedIn()) {
+                if (settings.hasGoogleAccount()) {
                     TextButton(onClick = onSignOutDrive) {
-                        Text("Đăng xuất Google Drive", color = AgyColors.DangerRed)
+                        Text("Đăng xuất tài khoản Google", color = AgyColors.DangerRed)
                     }
                 }
             }

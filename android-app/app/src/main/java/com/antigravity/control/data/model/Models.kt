@@ -178,11 +178,15 @@ data class DriveProjectManifest(
 data class AppSettings(
     val googleClientId: String = "",
     val googleClientSecret: String = "",
+    val oauthRedirectMode: String = "LOOPBACK", // LOOPBACK (Desktop Client ID) or CUSTOM_SCHEME (Android Client ID)
     val driveRootFolderName: String = "AntigravityControl",
     val driveAccountEmail: String = "",
+    val driveAccountName: String = "",
+    val driveAccountPicture: String = "",
     val driveAccessToken: String = "",
     val driveRefreshToken: String = "",
     val driveTokenExpiryMs: Long = 0L,
+    val hasCompletedWelcome: Boolean = false,
     val geminiApiKey: String = "",
     val defaultModel: String = "gemini-2.5-flash",
     val defaultEffort: String = "high",
@@ -198,6 +202,7 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true
 ) {
     fun isDriveSignedIn(): Boolean = driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
+    fun hasGoogleAccount(): Boolean = isDriveSignedIn() || driveAccountEmail.isNotBlank()
 }
 
 @Serializable

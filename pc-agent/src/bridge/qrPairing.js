@@ -18,6 +18,9 @@ export function buildPairingUri(config, { includeSecrets = true } = {}) {
   if (includeSecrets && config.googleOAuth?.clientId) {
     params.set('googleClientId', config.googleOAuth.clientId);
   }
+  if (includeSecrets && config.googleOAuth?.clientSecret) {
+    params.set('googleClientSecret', config.googleOAuth.clientSecret);
+  }
   if (includeSecrets && config.geminiApiKeyForPairing) {
     params.set('geminiKey', config.geminiApiKeyForPairing);
   }

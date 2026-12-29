@@ -46,6 +46,7 @@ data class UiState(
     val searchQuery: String = "",
     val projects: List<ProjectInfo> = emptyList(),
     val isSyncingDrive: Boolean = false,
+    val isSigningInGoogle: Boolean = false,
     val syncStatusBanner: String? = null,
     val snackbarMessage: String? = null,
     val activeThreadId: String? = null,
@@ -146,16 +147,69 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         app.prefs.update(transform)
     }
 
+    fun signInWithGoogle(context: Context, onSignedIn: () -> Unit = {}) {
+        val clientId = settings.value.googleClientId.trim()
+        if (clientId.isBlank()) {
+            // Immediately open accounts.google.com Account Chooser into Antigravity Web!
+            app.googleDriveAuth.launchWebAccountChooser(context)
+            showMessage("Đang mở trang Chọn tài khoản Google (accounts.google.com)…")
+            return
+        }
+
+        viewModelScope.launch {
+            _ui.update { it.copy(isSigningInGoogle = true) }
+            val res = app.googleDriveAuth.signInWithGoogleOAuth(context)
+            _ui.update { it.copy(isSigningInGoogle = false) }
+
+            res.onSuccess { profile ->
+                if (profile.name == "PENDING_CUSTOM_SCHEME") {
+                    showMessage("Đang mở trang Chọn tài khoản Google…")
+                } else {
+                    val label = profile.name.ifBlank { profile.email }
+                    showMessage("Đã đăng nhập Google: $label (${profile.email})")
+                    onSignedIn()
+                    syncWithGoogleDrive()
+                }
+            }.onFailure { err ->
+                showMessage("Đăng nhập Google chưa hoàn tất: ${err.message}")
+            }
+        }
+    }
+
+    fun openGoogleAccountChooserWeb(context: Context) {
+        app.googleDriveAuth.launchWebAccountChooser(context)
+    }
+
+    fun openGoogleCloudConsole(context: Context) {
+        app.googleDriveAuth.launchCloudConsoleSetup(context)
+    }
+
+    fun selectDeviceGoogleAccount(email: String) {
+        val clean = email.trim()
+        if (clean.isBlank()) return
+        app.prefs.update {
+            it.copy(
+                driveAccountEmail = clean,
+                driveAccountName = it.driveAccountName.ifBlank { clean.substringBefore("@") },
+                hasCompletedWelcome = true
+            )
+        }
+        showMessage("Đã chọn tài khoản Google: $clean")
+    }
+
+    fun markWelcomeCompleted() {
+        app.prefs.update { it.copy(hasCompletedWelcome = true) }
+    }
+
     fun launchGoogleDriveSignIn(context: Context) {
-        runCatching { app.googleDriveAuth.launchSignIn(context) }
-            .onFailure { showMessage(it.message ?: "Không thể mở trang đăng nhập Google") }
+        signInWithGoogle(context)
     }
 
     fun handleOAuthRedirect(uri: Uri) {
         viewModelScope.launch {
             val res = app.googleDriveAuth.handleAuthRedirect(uri)
-            res.onSuccess { email ->
-                showMessage("Đã đăng nhập Google Drive: $email")
+            res.onSuccess { profile ->
+                showMessage("Đã đăng nhập Google: ${profile.name.ifBlank { profile.email }}")
                 syncWithGoogleDrive()
             }.onFailure { err ->
                 showMessage("Đăng nhập Google thất bại: ${err.message}")
@@ -165,7 +219,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOutGoogleDrive() {
         app.googleDriveAuth.signOut()
-        showMessage("Đã đăng xuất Google Drive")
+        showMessage("Đã đăng xuất tài khoản Google")
     }
 
     fun syncWithGoogleDrive() {
@@ -266,6 +320,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val token = uri.getQueryParameter("token").orEmpty()
             val driveRoot = uri.getQueryParameter("driveRoot")
             val googleClientId = uri.getQueryParameter("googleClientId")
+            val googleClientSecret = uri.getQueryParameter("googleClientSecret")
             val geminiKey = uri.getQueryParameter("geminiKey")
 
             val pc = PairedComputer(
@@ -283,6 +338,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     pairedComputers = listOf(pc) + others,
                     driveRootFolderName = driveRoot?.ifBlank { cur.driveRootFolderName } ?: cur.driveRootFolderName,
                     googleClientId = googleClientId?.ifBlank { cur.googleClientId } ?: cur.googleClientId,
+                    googleClientSecret = googleClientSecret?.ifBlank { cur.googleClientSecret } ?: cur.googleClientSecret,
                     geminiApiKey = geminiKey?.ifBlank { cur.geminiApiKey } ?: cur.geminiApiKey
                 )
             }

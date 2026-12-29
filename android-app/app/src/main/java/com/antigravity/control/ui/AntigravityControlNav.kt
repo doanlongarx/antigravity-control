@@ -1,5 +1,6 @@
 package com.antigravity.control.ui
 
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -43,6 +44,7 @@ import com.antigravity.control.ui.components.UpdateDialog
 import com.antigravity.control.ui.components.ViewOptionsBottomSheet
 import com.antigravity.control.ui.screens.BridgeTerminalScreen
 import com.antigravity.control.ui.screens.FilesEditorScreen
+import com.antigravity.control.ui.screens.GoogleSignInScreen
 import com.antigravity.control.ui.screens.HomeScreen
 import com.antigravity.control.ui.screens.PreviewScreen
 import com.antigravity.control.ui.screens.QrScannerScreen
@@ -60,6 +62,7 @@ sealed class ActiveRoute {
     data object QrScanner : ActiveRoute()
     data object Terminal : ActiveRoute()
     data object Settings : ActiveRoute()
+    data object GoogleSignIn : ActiveRoute()
 }
 
 @Composable
@@ -77,7 +80,15 @@ fun AntigravityControlRoot(
     val themeMode = runCatching { AppThemeMode.valueOf(settings.themeMode) }.getOrDefault(AppThemeMode.DARK)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var route by remember { mutableStateOf<ActiveRoute>(ActiveRoute.Home) }
+    var route by remember {
+        mutableStateOf<ActiveRoute>(
+            if (!settings.hasCompletedWelcome && !settings.hasGoogleAccount()) {
+                ActiveRoute.GoogleSignIn
+            } else {
+                ActiveRoute.Home
+            }
+        )
+    }
     var composerText by remember { mutableStateOf("") }
     var selectedModel by remember(settings.defaultModel) { mutableStateOf(settings.defaultModel) }
     var selectedEffort by remember(settings.defaultEffort) { mutableStateOf(settings.defaultEffort) }
@@ -131,6 +142,34 @@ fun AntigravityControlRoot(
         }
     }
 
+    // Native Android 8+ System Google Account Picker (no Play Services / no Client ID needed)
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val email = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!email.isNullOrBlank()) {
+                viewModel.selectDeviceGoogleAccount(email)
+                route = ActiveRoute.Home
+            }
+        }
+    }
+
+    val launchDeviceGoogleAccountPicker: () -> Unit = {
+        val intent = AccountManager.newChooseAccountIntent(
+            null,
+            null,
+            arrayOf("com.google"),
+            null,
+            null,
+            null,
+            null
+        )
+        runCatching { accountPickerLauncher.launch(intent) }
+            .onFailure { viewModel.showMessage("Không tìm thấy tài khoản Google trên máy") }
+        Unit
+    }
+
     val startVoiceDictation: () -> Unit = {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -182,7 +221,7 @@ fun AntigravityControlRoot(
                 // Adaptive 2-pane Material 3 Split View on Tablets & Unfolded Foldables (>= 600dp)!
                 val isWideScreen = maxWidth >= 600.dp
 
-                if (isWideScreen && route !is ActiveRoute.Settings && route !is ActiveRoute.QrScanner) {
+                if (isWideScreen && route !is ActiveRoute.Settings && route !is ActiveRoute.QrScanner && route !is ActiveRoute.GoogleSignIn) {
                     var leftFraction by remember { mutableFloatStateOf(0.40f) }
                     val density = LocalDensity.current
                     val totalWidthPx = with(density) { maxWidth.toPx() }
@@ -234,7 +273,8 @@ fun AntigravityControlRoot(
                                     route = ActiveRoute.Thread(id)
                                 },
                                 updateState = updateState,
-                                onOpenUpdateDialog = { showUpdateDialog = true }
+                                onOpenUpdateDialog = { showUpdateDialog = true },
+                                onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn }
                             )
                         }
 
@@ -327,14 +367,53 @@ fun AntigravityControlRoot(
                                 route = ActiveRoute.Thread(id)
                             },
                             updateState = updateState,
-                            onOpenUpdateDialog = { showUpdateDialog = true }
+                            onOpenUpdateDialog = { showUpdateDialog = true },
+                            onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn }
+                        )
+
+                        is ActiveRoute.GoogleSignIn -> GoogleSignInScreen(
+                            settings = settings,
+                            isSigningIn = ui.isSigningInGoogle,
+                            onSignInWithGoogle = {
+                                viewModel.signInWithGoogle(context) {
+                                    route = ActiveRoute.Home
+                                }
+                            },
+                            onOpenGoogleAccountChooserWeb = {
+                                viewModel.openGoogleAccountChooserWeb(context)
+                            },
+                            onPickDeviceGoogleAccount = launchDeviceGoogleAccountPicker,
+                            onSaveOAuthConfigAndSignIn = { cid, secret, mode ->
+                                viewModel.updateSettings {
+                                    it.copy(
+                                        googleClientId = cid,
+                                        googleClientSecret = secret,
+                                        oauthRedirectMode = mode
+                                    )
+                                }
+                                viewModel.signInWithGoogle(context) {
+                                    route = ActiveRoute.Home
+                                }
+                            },
+                            onOpenCloudConsole = { viewModel.openGoogleCloudConsole(context) },
+                            onScanQrFromPc = { route = ActiveRoute.QrScanner },
+                            onSyncDriveNow = {
+                                viewModel.syncWithGoogleDrive()
+                                route = ActiveRoute.Home
+                            },
+                            onSignOut = { viewModel.signOutGoogleDrive() },
+                            onClose = {
+                                viewModel.markWelcomeCompleted()
+                                route = ActiveRoute.Home
+                            }
                         )
 
                         is ActiveRoute.Settings -> SettingsScreen(
                             settings = settings,
                             updateState = updateState,
                             onUpdateSettings = { viewModel.updateSettings(it) },
-                            onSignInDrive = { viewModel.launchGoogleDriveSignIn(context) },
+                            onSignInDrive = { viewModel.signInWithGoogle(context) },
+                            onOpenGoogleAccountScreen = { route = ActiveRoute.GoogleSignIn },
                             onSignOutDrive = { viewModel.signOutGoogleDrive() },
                             onSyncDriveNow = { viewModel.syncWithGoogleDrive() },
                             onOpenQrScanner = { route = ActiveRoute.QrScanner },

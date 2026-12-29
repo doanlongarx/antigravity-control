@@ -68,8 +68,10 @@ import com.antigravity.control.data.model.ThreadStatus
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
 import com.antigravity.control.ui.UiState
+import com.antigravity.control.ui.components.AccountInitialAvatar
 import com.antigravity.control.ui.components.AntigravityLogoMark
 import com.antigravity.control.ui.components.ComposerBar
+import com.antigravity.control.ui.components.GoogleGMark
 import com.antigravity.control.ui.theme.AgyColors
 
 @Composable
@@ -101,7 +103,8 @@ fun HomeScreen(
     onVoiceInput: () -> Unit,
     onSendNewRun: () -> Unit,
     updateState: UpdateState = UpdateState(),
-    onOpenUpdateDialog: () -> Unit = {}
+    onOpenUpdateDialog: () -> Unit = {},
+    onOpenGoogleSignIn: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var showSearchBar by remember { mutableStateOf(false) }
@@ -246,6 +249,25 @@ fun HomeScreen(
                 IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Cài đặt", modifier = Modifier.size(19.dp))
                 }
+
+                Box(
+                    modifier = Modifier
+                        .padding(end = 5.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(cs.background)
+                        .clickable(onClick = onOpenGoogleSignIn),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (settings.hasGoogleAccount()) {
+                        AccountInitialAvatar(
+                            label = settings.driveAccountName.ifBlank { settings.driveAccountEmail },
+                            size = 28.dp
+                        )
+                    } else {
+                        GoogleGMark(size = 18.dp)
+                    }
+                }
             }
         }
 
@@ -296,6 +318,46 @@ fun HomeScreen(
                 label = "Quét QR",
                 onClick = onOpenQrScanner
             )
+        }
+
+        // Quick Sign-In with Google prompt banner if user hasn't connected Google yet
+        if (!settings.hasGoogleAccount()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surface)
+                    .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenGoogleSignIn)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GoogleGMark(size = 18.dp)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Đăng nhập với tài khoản Google",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface
+                    )
+                    Text(
+                        text = "Chọn tài khoản Google & đồng bộ Drive ngay cả khi tắt PC",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Text("Đăng nhập", style = MaterialTheme.typography.labelMedium, color = cs.primary, fontWeight = FontWeight.Bold)
+            }
         }
 
         // Direct In-App Update Banner when a newer GitHub Release is found

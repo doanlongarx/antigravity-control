@@ -66,7 +66,8 @@ cd "d:\Antigravity all APP\Antigravity Remote\pc-agent"
 ## 2. Phía Android 8.0+ (`android-app/`)
 
 ### Tính năng nổi bật (tương thích từ Android 8.0 / API 26 đến Android 16)
-- **Giao diện Native Material 3 giống Antigravity Mobile**: chủ đề AMOLED Dark / Light / System, biểu tượng Antigravity 3 phong cách (Full color, Zenith, Graphite), thanh chọn **Thiết bị** (`Tất cả thiết bị`, `Cloud · Google Drive`, các PC `Trực tuyến / Ngoại tuyến`), lọc `Cần bạn duyệt`, nhóm theo Trạng thái hoặc Dự án.
+- **Đăng nhập với tài khoản Google (Account Chooser):** Mở trực tiếp trang chọn tài khoản `accounts.google.com` qua Chrome Custom Tabs (hiển thị sẵn danh sách tài khoản Google trên máy, chọn 1 chạm không cần nhập lại mật khẩu), hỗ trợ cả **Google OAuth 2.0 PKCE Loopback** (dùng chung 1 Desktop Client ID với PC không cần SHA-1) lẫn **Android Account Picker** trên máy.
+- **Giao diện Native Material 3 giống Antigravity Mobile:** chủ đề AMOLED Dark / Light / System, biểu tượng Antigravity 3 phong cách (Full color, Zenith, Graphite), thanh chọn **Thiết bị** (`Tất cả thiết bị`, `Cloud · Google Drive`, các PC `Trực tuyến / Ngoại tuyến`), lọc `Cần bạn duyệt`, nhóm theo Trạng thái hoặc Dự án.
 - **Adaptive Split View (600dp+)**: tự động chia 2 khung có thanh kéo điều chỉnh độ rộng trên máy tính bảng và điện thoại gập.
 - **Làm việc Cloud-First khi tắt PC**:
   - Kết nối trực tiếp **Google Drive REST API v3** (OAuth 2.0 PKCE qua Chrome Custom Tabs).

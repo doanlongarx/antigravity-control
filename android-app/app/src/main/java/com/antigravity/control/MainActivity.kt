@@ -92,6 +92,12 @@ class MainActivity : FragmentActivity() {
         when {
             data.scheme == "com.antigravity.control" && data.path == "/oauth2redirect" -> {
                 viewModel.handleOAuthRedirect(data)
+                pendingRouteOverride.value = ActiveRoute.Home
+            }
+            data.scheme == "com.antigravity.control" && data.host == "auth-complete" -> {
+                if (data.getQueryParameter("status") == "ok") {
+                    pendingRouteOverride.value = ActiveRoute.Home
+                }
             }
             data.scheme == "antigravity-control" && data.host == "pair" -> {
                 viewModel.handleQrOrDeepLink(data.toString(), this)

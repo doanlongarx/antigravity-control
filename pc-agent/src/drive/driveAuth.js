@@ -230,7 +230,7 @@ export class DriveAuth {
         authUrl.searchParams.set('response_type', 'code');
         authUrl.searchParams.set('scope', DRIVE_SCOPES);
         authUrl.searchParams.set('access_type', 'offline');
-        authUrl.searchParams.set('prompt', 'consent');
+        authUrl.searchParams.set('prompt', 'select_account consent');
         authUrl.searchParams.set('code_challenge', codeChallenge);
         authUrl.searchParams.set('code_challenge_method', 'S256');
         authUrl.searchParams.set('state', state);
