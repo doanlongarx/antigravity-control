@@ -141,24 +141,29 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = redirectMode == "ANDROID_OIDC",
+                        onClick = { redirectMode = "ANDROID_OIDC" },
+                        label = { Text("Android OIDC") }
+                    )
+                    FilterChip(
+                        selected = redirectMode == "PACKAGE_SCHEME",
+                        onClick = { redirectMode = "PACKAGE_SCHEME" },
+                        label = { Text("Package URI") }
+                    )
                     FilterChip(
                         selected = redirectMode == "LOOPBACK",
                         onClick = { redirectMode = "LOOPBACK" },
-                        label = { Text("Desktop Client (Loopback)") }
-                    )
-                    FilterChip(
-                        selected = redirectMode == "CUSTOM_SCHEME",
-                        onClick = { redirectMode = "CUSTOM_SCHEME" },
-                        label = { Text("Android Client") }
+                        label = { Text("Desktop") }
                     )
                 }
 
                 GoogleSignInPillButton(
                     text = if (settings.isDriveSignedIn()) {
-                        "Chuyển tài khoản Google khác"
+                        "Chuyển tài khoản Google (OIDC)"
                     } else {
-                        "Đăng nhập với tài khoản Google"
+                        "Đăng nhập bằng Google (OAuth 2.0 / OIDC)"
                     },
                     onClick = {
                         onUpdateSettings {

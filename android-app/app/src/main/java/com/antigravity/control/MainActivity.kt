@@ -90,7 +90,8 @@ class MainActivity : FragmentActivity() {
         // 3. OAuth redirect, Pairing deep link, Quick Settings Tile, Launcher shortcuts
         val data = intent.data ?: return
         when {
-            data.scheme == "com.antigravity.control" && data.path == "/oauth2redirect" -> {
+            data.scheme?.startsWith("com.googleusercontent.apps.") == true ||
+                (data.scheme == "com.antigravity.control" && data.path == "/oauth2redirect") -> {
                 viewModel.handleOAuthRedirect(data)
                 pendingRouteOverride.value = ActiveRoute.Home
             }

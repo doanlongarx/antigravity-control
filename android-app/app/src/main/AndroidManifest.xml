@@ -35,13 +35,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- OAuth 2.0 PKCE redirect & loopback return for Google Sign-In / Drive -->
+            <!-- Google OAuth 2.0 / OIDC Reversed Client ID callback (Android native public client) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="com.antigravity.control" android:path="/oauth2redirect" />
-                <data android:scheme="com.antigravity.control" android:host="auth-complete" />
+                <data android:scheme="com.googleusercontent.apps.1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q" />
+            </intent-filter>
+
+            <!-- Package custom URI scheme & loopback return -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.antigravity.control" />
             </intent-filter>
 
             <!-- PC Bridge & Cloud Pairing Deep Links -->

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import androidx.browser.customtabs.CustomTabsIntent
+import com.antigravity.control.data.local.PendingOAuthSession
 import com.antigravity.control.data.local.PreferencesStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,11 +23,26 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 data class GoogleAccountProfile(
+    val sub: String = "",
     val email: String,
+    val emailVerified: Boolean = false,
     val name: String = "",
-    val picture: String = ""
+    val picture: String = "",
+    val idToken: String = ""
 )
 
+/**
+ * Full Sign in with Google — OAuth 2.0 + OpenID Connect (OIDC) implementation for Android 8.0+ (API 26+):
+ *
+ * 1. Generates PKCE (`code_verifier` + SHA-256 `code_challenge`), CSRF `state`, and OIDC `nonce`.
+ * 2. Launches `https://accounts.google.com/o/oauth2/v2/auth` in Chrome Custom Tabs with:
+ *    - `scope = openid email profile https://www.googleapis.com/auth/drive`
+ *    - `redirect_uri = com.googleusercontent.apps.<client-id-prefix>:/oauth2redirect` (Android native OIDC public client)
+ *    - `prompt = select_account consent` & `access_type = offline`
+ * 3. Intercepts callback directly in `MainActivity`, exchanges `code + code_verifier` (no client_secret for Android!)
+ *    at `https://oauth2.googleapis.com/token` for `id_token` (JWT) + `access_token` + `refresh_token`.
+ * 4. Validates OIDC JWT claims (`iss`, `aud`, `exp`, `nonce`, `sub`) and signs user right into Antigravity Control!
+ */
 class GoogleDriveAuth(
     private val prefs: PreferencesStore,
     private val http: OkHttpClient
@@ -37,81 +53,72 @@ class GoogleDriveAuth(
     private var activeLoopbackServer: ServerSocket? = null
 
     companion object {
-        const val REDIRECT_URI_CUSTOM = "com.antigravity.control:/oauth2redirect"
+        const val REDIRECT_URI_PACKAGE = "com.antigravity.control:/oauth2redirect"
         const val AUTH_COMPLETE_URI = "com.antigravity.control://auth-complete"
-        const val GOOGLE_ACCOUNT_CHOOSER_ANTIGRAVITY_URL =
-            "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fantigravity.google.com%2F"
-        const val GOOGLE_CLOUD_CREDENTIALS_URL =
-            "https://console.cloud.google.com/apis/credentials"
-
-        private const val SCOPES =
+        const val GOOGLE_CLOUD_CREDENTIALS_URL = "https://console.cloud.google.com/apis/credentials"
+        private const val OIDC_DRIVE_SCOPES =
             "openid email profile https://www.googleapis.com/auth/drive"
     }
 
-    /**
-     * Opens Google's native Account Chooser (accounts.google.com/v3/signin/accountchooser)
-     * in Chrome Custom Tabs pointing to Antigravity Web — works immediately even before a
-     * custom Google Cloud OAuth Client ID is entered!
-     */
-    fun launchWebAccountChooser(context: Context) {
-        val customTabs = CustomTabsIntent.Builder()
-            .setShowTitle(true)
-            .build()
-        customTabs.launchUrl(context, Uri.parse(GOOGLE_ACCOUNT_CHOOSER_ANTIGRAVITY_URL))
-    }
-
     fun launchCloudConsoleSetup(context: Context) {
-        val customTabs = CustomTabsIntent.Builder()
-            .setShowTitle(true)
-            .build()
+        val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
         customTabs.launchUrl(context, Uri.parse(GOOGLE_CLOUD_CREDENTIALS_URL))
     }
 
     /**
-     * Starts full Google OAuth 2.0 PKCE sign-in with Account Chooser (`prompt=select_account consent`).
-     *
-     * - When `oauthRedirectMode == "LOOPBACK"` (default): starts a temporary 127.0.0.1 loopback server
-     *   so the exact same Desktop OAuth Client ID from Windows PC Sync Agent works directly on Android 8+
-     *   with zero SHA-1 setup, and snaps Chrome Custom Tab straight back into Antigravity Control.
-     * - When `oauthRedirectMode == "CUSTOM_SCHEME"`: uses `com.antigravity.control:/oauth2redirect`
-     *   for Android-type OAuth Client IDs.
+     * Initiates real OAuth 2.0 / OIDC Sign in with Google.
+     * For Android OIDC public clients (default), returns PENDING_REDIRECT immediately and
+     * completes inside `MainActivity.onNewIntent` -> `handleAuthRedirect(uri)`.
      */
-    suspend fun signInWithGoogleOAuth(context: Context): Result<GoogleAccountProfile> {
+    suspend fun signInWithGoogleOidc(context: Context): Result<GoogleAccountProfile> {
         val s = prefs.settings.value
-        val clientId = s.googleClientId.trim()
-        if (clientId.isBlank()) {
-            return Result.failure(
-                IllegalStateException("Chưa có Google OAuth Client ID. Vui lòng nhập Client ID hoặc quét QR từ PC.")
-            )
-        }
+        val clientId = s.googleClientId.trim().ifBlank { OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID }
 
-        return if (s.oauthRedirectMode.equals("CUSTOM_SCHEME", ignoreCase = true)) {
-            launchCustomSchemeOAuth(context, clientId)
-            // Result will arrive asynchronously in MainActivity.onNewIntent -> handleAuthRedirect
-            Result.success(GoogleAccountProfile(email = "", name = "PENDING_CUSTOM_SCHEME"))
-        } else {
-            runLoopbackOAuth(context, clientId, s.googleClientSecret.trim())
+        return when (s.oauthRedirectMode.uppercase()) {
+            "LOOPBACK" -> runLoopbackOidc(context, clientId, s.googleClientSecret.trim())
+            "PACKAGE_SCHEME" -> {
+                launchCustomSchemeOidc(context, clientId, REDIRECT_URI_PACKAGE)
+                Result.success(GoogleAccountProfile(email = "", name = "PENDING_REDIRECT"))
+            }
+            else -> {
+                // Default: ANDROID_OIDC using Google's official Reversed Client ID custom URI scheme
+                val reversedRedirect = OidcTokenParser.buildReversedClientRedirectUri(clientId)
+                launchCustomSchemeOidc(context, clientId, reversedRedirect)
+                Result.success(GoogleAccountProfile(email = "", name = "PENDING_REDIRECT"))
+            }
         }
     }
 
-    private fun launchCustomSchemeOAuth(context: Context, clientId: String) {
+    private fun launchCustomSchemeOidc(context: Context, clientId: String, redirectUri: String) {
         val verifier = randomBase64Url(32)
         val challenge = sha256Base64Url(verifier)
         val state = randomBase64Url(16)
-        prefs.savePendingPkceVerifier(verifier, state)
+        val nonce = randomBase64Url(16)
 
-        val authUri = buildOAuthAuthorizeUri(
+        prefs.savePendingOAuthSession(
+            PendingOAuthSession(
+                codeVerifier = verifier,
+                state = state,
+                nonce = nonce,
+                redirectUri = redirectUri,
+                clientId = clientId,
+                includeClientSecret = false // Android public clients MUST omit client_secret (PKCE only)
+            )
+        )
+
+        val authUri = buildOidcAuthorizeUri(
             clientId = clientId,
-            redirectUri = REDIRECT_URI_CUSTOM,
+            redirectUri = redirectUri,
             codeChallenge = challenge,
-            state = state
+            state = state,
+            nonce = nonce
         )
 
         val customTabs = CustomTabsIntent.Builder().setShowTitle(true).build()
         customTabs.launchUrl(context, authUri)
     }
 
-    private suspend fun runLoopbackOAuth(
+    private suspend fun runLoopbackOidc(
         context: Context,
         clientId: String,
         clientSecret: String
@@ -120,20 +127,22 @@ class GoogleDriveAuth(
         val verifier = randomBase64Url(32)
         val challenge = sha256Base64Url(verifier)
         val state = randomBase64Url(16)
+        val nonce = randomBase64Url(16)
 
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).apply {
-            soTimeout = 300_000 // 5 minutes
+            soTimeout = 300_000
         }
         activeLoopbackServer = server
 
         try {
             val port = server.localPort
             val redirectUri = "http://127.0.0.1:$port/oauth2callback"
-            val authUri = buildOAuthAuthorizeUri(
+            val authUri = buildOidcAuthorizeUri(
                 clientId = clientId,
                 redirectUri = redirectUri,
                 codeChallenge = challenge,
-                state = state
+                state = state,
+                nonce = nonce
             )
 
             withContext(Dispatchers.Main) {
@@ -141,16 +150,12 @@ class GoogleDriveAuth(
                 customTabs.launchUrl(context, authUri)
             }
 
-            // Wait for the browser redirect to /oauth2callback (ignore /favicon.ico)
             while (true) {
                 val socket = server.accept()
                 socket.soTimeout = 10_000
-                var callbackUri: Uri? = null
-
                 try {
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
                     val requestLine = reader.readLine().orEmpty()
-                    // Drain headers
                     while (true) {
                         val h = reader.readLine()
                         if (h.isNullOrEmpty()) break
@@ -162,21 +167,16 @@ class GoogleDriveAuth(
                         continue
                     }
 
-                    callbackUri = Uri.parse("http://127.0.0.1:$port$pathPart")
+                    val callbackUri = Uri.parse("http://127.0.0.1:$port$pathPart")
                     val error = callbackUri.getQueryParameter("error")
                     if (!error.isNullOrBlank()) {
                         writeHttpResponse(
                             socket,
                             400,
                             "text/html; charset=utf-8",
-                            buildCallbackHtml(
-                                success = false,
-                                title = "Đăng nhập Google đã bị hủy",
-                                subtitle = "Lỗi: $error",
-                                deepLink = "$AUTH_COMPLETE_URI?status=error"
-                            )
+                            buildCallbackHtml(false, "Đăng nhập bị hủy", "Lỗi: $error", "$AUTH_COMPLETE_URI?status=error")
                         )
-                        return@withContext Result.failure(IllegalStateException("Google từ chối đăng nhập: $error"))
+                        return@withContext Result.failure(IllegalStateException("Google trả về lỗi: $error"))
                     }
 
                     val code = callbackUri.getQueryParameter("code")
@@ -186,22 +186,19 @@ class GoogleDriveAuth(
                             socket,
                             400,
                             "text/html; charset=utf-8",
-                            buildCallbackHtml(
-                                success = false,
-                                title = "Phiên xác thực không hợp lệ",
-                                subtitle = "Vui lòng thử đăng nhập lại từ Antigravity Control.",
-                                deepLink = "$AUTH_COMPLETE_URI?status=error"
-                            )
+                            buildCallbackHtml(false, "Phiên không hợp lệ", "State không khớp.", "$AUTH_COMPLETE_URI?status=error")
                         )
-                        return@withContext Result.failure(IllegalStateException("Thiếu mã xác thực hoặc sai state"))
+                        return@withContext Result.failure(IllegalStateException("Thiếu authorization code hoặc sai state"))
                     }
 
-                    val profile = exchangeCodeForTokens(
+                    val profile = exchangeCodeForOidcTokens(
                         code = code,
                         clientId = clientId,
                         clientSecret = clientSecret,
+                        includeClientSecret = clientSecret.isNotBlank(),
                         redirectUri = redirectUri,
-                        codeVerifier = verifier
+                        codeVerifier = verifier,
+                        expectedNonce = nonce
                     )
 
                     writeHttpResponse(
@@ -209,13 +206,12 @@ class GoogleDriveAuth(
                         200,
                         "text/html; charset=utf-8",
                         buildCallbackHtml(
-                            success = true,
-                            title = "Đăng nhập Google thành công!",
-                            subtitle = "${profile.name.ifBlank { profile.email }} (${profile.email})",
-                            deepLink = "$AUTH_COMPLETE_URI?status=ok"
+                            true,
+                            "Đăng nhập Google OIDC thành công!",
+                            "${profile.name.ifBlank { profile.email }} (${profile.email})",
+                            "$AUTH_COMPLETE_URI?status=ok"
                         )
                     )
-
                     return@withContext Result.success(profile)
                 } finally {
                     runCatching { socket.close() }
@@ -236,52 +232,66 @@ class GoogleDriveAuth(
         activeLoopbackServer = null
     }
 
-    fun buildOAuthAuthorizeUri(
+    fun buildOidcAuthorizeUri(
         clientId: String,
         redirectUri: String,
         codeChallenge: String,
-        state: String
+        state: String,
+        nonce: String
     ): Uri {
         return Uri.parse("https://accounts.google.com/o/oauth2/v2/auth").buildUpon()
             .appendQueryParameter("client_id", clientId)
             .appendQueryParameter("redirect_uri", redirectUri)
             .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("scope", SCOPES)
+            .appendQueryParameter("scope", OIDC_DRIVE_SCOPES)
             .appendQueryParameter("access_type", "offline")
             .appendQueryParameter("prompt", "select_account consent")
             .appendQueryParameter("code_challenge", codeChallenge)
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("state", state)
+            .appendQueryParameter("nonce", nonce)
             .build()
     }
 
+    /**
+     * Completes the OAuth 2.0 / OIDC redirect caught by MainActivity (`com.googleusercontent.apps.<id>:/oauth2redirect`).
+     */
     suspend fun handleAuthRedirect(uri: Uri): Result<GoogleAccountProfile> = withContext(Dispatchers.IO) {
         runCatching {
             val error = uri.getQueryParameter("error")
-            if (!error.isNullOrBlank()) error("Google từ chối đăng nhập: $error")
+            if (!error.isNullOrBlank()) {
+                val desc = uri.getQueryParameter("error_description").orEmpty()
+                error("Google từ chối đăng nhập ($error): $desc".trim())
+            }
 
-            val code = uri.getQueryParameter("code") ?: error("Thiếu mã xác thực OAuth")
+            val code = uri.getQueryParameter("code") ?: error("Thiếu authorization code từ Google.")
             val returnedState = uri.getQueryParameter("state")
-            val pending = prefs.consumePendingPkce() ?: error("Phiên đăng nhập OAuth đã hết hạn")
-            if (returnedState != pending.second) error("Trạng thái OAuth không khớp")
+            val pending = prefs.consumePendingOAuthSession()
+                ?: error("Phiên đăng nhập OIDC đã hết hạn. Vui lòng bấm Đăng nhập Google lại.")
+            if (returnedState != pending.state) {
+                error("Mã bảo mật OAuth state không khớp.")
+            }
 
-            val s = prefs.settings.value
-            exchangeCodeForTokens(
+            exchangeCodeForOidcTokens(
                 code = code,
-                clientId = s.googleClientId.trim(),
-                clientSecret = s.googleClientSecret.trim(),
-                redirectUri = REDIRECT_URI_CUSTOM,
-                codeVerifier = pending.first
+                clientId = pending.clientId,
+                clientSecret = prefs.settings.value.googleClientSecret.trim(),
+                includeClientSecret = pending.includeClientSecret,
+                redirectUri = pending.redirectUri,
+                codeVerifier = pending.codeVerifier,
+                expectedNonce = pending.nonce
             )
         }
     }
 
-    private fun exchangeCodeForTokens(
+    private fun exchangeCodeForOidcTokens(
         code: String,
         clientId: String,
         clientSecret: String,
+        includeClientSecret: Boolean,
         redirectUri: String,
-        codeVerifier: String
+        codeVerifier: String,
+        expectedNonce: String
     ): GoogleAccountProfile {
         val formBuilder = FormBody.Builder()
             .add("code", code)
@@ -289,7 +299,8 @@ class GoogleDriveAuth(
             .add("redirect_uri", redirectUri)
             .add("grant_type", "authorization_code")
             .add("code_verifier", codeVerifier)
-        if (clientSecret.isNotBlank()) {
+
+        if (includeClientSecret && clientSecret.isNotBlank()) {
             formBuilder.add("client_secret", clientSecret)
         }
 
@@ -300,20 +311,43 @@ class GoogleDriveAuth(
 
         val bodyStr = http.newCall(req).execute().use { res ->
             val str = res.body?.string().orEmpty()
-            if (!res.isSuccessful) error("Trao đổi token thất bại (${res.code}): $str")
+            if (!res.isSuccessful) {
+                error("Trao đổi OAuth/OIDC token thất bại (${res.code}): $str")
+            }
             str
         }
 
         val obj = json.parseToJsonElement(bodyStr).jsonObject
         val accessToken = obj["access_token"]?.jsonPrimitive?.content ?: error("Thiếu access_token")
         val refreshToken = obj["refresh_token"]?.jsonPrimitive?.content ?: prefs.settings.value.driveRefreshToken
+        val idToken = obj["id_token"]?.jsonPrimitive?.content.orEmpty()
         val expiresIn = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
 
-        val profile = fetchUserProfile(accessToken)
-            ?: GoogleAccountProfile(email = prefs.settings.value.driveAccountEmail.ifBlank { "Google Account" })
+        val profile = if (idToken.isNotBlank()) {
+            val claims = OidcTokenParser.parseAndValidateIdToken(
+                idToken = idToken,
+                expectedClientId = clientId,
+                expectedNonce = expectedNonce
+            )
+            GoogleAccountProfile(
+                sub = claims.sub,
+                email = claims.email,
+                emailVerified = claims.emailVerified,
+                name = claims.name,
+                picture = claims.picture,
+                idToken = idToken
+            )
+        } else {
+            fetchUserProfile(accessToken) ?: GoogleAccountProfile(
+                email = prefs.settings.value.driveAccountEmail.ifBlank { "Google Account" }
+            )
+        }
 
         prefs.update {
             it.copy(
+                oidcSub = profile.sub,
+                oidcIdToken = profile.idToken,
+                oidcEmailVerified = profile.emailVerified,
                 driveAccessToken = accessToken,
                 driveRefreshToken = refreshToken,
                 driveTokenExpiryMs = System.currentTimeMillis() + expiresIn * 1000L,
@@ -323,6 +357,7 @@ class GoogleDriveAuth(
                 hasCompletedWelcome = true
             )
         }
+
         return profile
     }
 
@@ -335,14 +370,15 @@ class GoogleDriveAuth(
 
         if (s.driveRefreshToken.isBlank()) {
             if (s.driveAccessToken.isNotBlank()) return@withContext s.driveAccessToken
-            error("Chưa đăng nhập Google Drive. Hãy nhấn \"Đăng nhập với tài khoản Google\".")
+            error("Chưa đăng nhập Google (OAuth 2.0 / OIDC). Hãy nhấn \"Đăng nhập bằng Google\".")
         }
 
+        val clientId = s.googleClientId.trim().ifBlank { OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID }
         val formBuilder = FormBody.Builder()
-            .add("client_id", s.googleClientId.trim())
+            .add("client_id", clientId)
             .add("grant_type", "refresh_token")
             .add("refresh_token", s.driveRefreshToken)
-        if (s.googleClientSecret.isNotBlank()) {
+        if (s.oauthRedirectMode.equals("LOOPBACK", ignoreCase = true) && s.googleClientSecret.isNotBlank()) {
             formBuilder.add("client_secret", s.googleClientSecret.trim())
         }
 
@@ -359,11 +395,13 @@ class GoogleDriveAuth(
 
         val obj = json.parseToJsonElement(bodyStr).jsonObject
         val newAccess = obj["access_token"]?.jsonPrimitive?.content ?: error("Thiếu access_token mới")
+        val newIdToken = obj["id_token"]?.jsonPrimitive?.content ?: s.oidcIdToken
         val expiresIn = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
 
         prefs.update {
             it.copy(
                 driveAccessToken = newAccess,
+                oidcIdToken = newIdToken,
                 driveTokenExpiryMs = System.currentTimeMillis() + expiresIn * 1000L
             )
         }
@@ -373,13 +411,14 @@ class GoogleDriveAuth(
     private fun fetchUserProfile(accessToken: String): GoogleAccountProfile? {
         return runCatching {
             val req = Request.Builder()
-                .url("https://www.googleapis.com/oauth2/v2/userinfo")
+                .url("https://openidconnect.googleapis.com/v1/userinfo")
                 .header("Authorization", "Bearer $accessToken")
                 .build()
             http.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@use null
                 val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
                 GoogleAccountProfile(
+                    sub = obj["sub"]?.jsonPrimitive?.content.orEmpty(),
                     email = obj["email"]?.jsonPrimitive?.content.orEmpty(),
                     name = obj["name"]?.jsonPrimitive?.content.orEmpty(),
                     picture = obj["picture"]?.jsonPrimitive?.content.orEmpty()
@@ -392,6 +431,9 @@ class GoogleDriveAuth(
         cancelActiveLoopback()
         prefs.update {
             it.copy(
+                oidcSub = "",
+                oidcIdToken = "",
+                oidcEmailVerified = false,
                 driveAccessToken = "",
                 driveRefreshToken = "",
                 driveTokenExpiryMs = 0L,
@@ -419,40 +461,19 @@ class GoogleDriveAuth(
         out.flush()
     }
 
-    private fun buildCallbackHtml(
-        success: Boolean,
-        title: String,
-        subtitle: String,
-        deepLink: String
-    ): String {
+    private fun buildCallbackHtml(success: Boolean, title: String, subtitle: String, deepLink: String): String {
         val accent = if (success) "#22c55e" else "#f97316"
         return """
-            <!doctype html>
-            <html lang="vi">
-            <head>
-              <meta charset="utf-8" />
-              <meta name="viewport" content="width=device-width,initial-scale=1" />
-              <meta http-equiv="refresh" content="0;url=$deepLink" />
-              <title>$title</title>
-              <style>
-                body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#090a0d; color:#f3f4f6; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; box-sizing:border-box; }
-                .card { background:#13151a; border:1px solid #282c36; border-radius:20px; padding:28px 22px; max-width:380px; width:100%; text-align:center; }
-                h2 { color:$accent; margin:0 0 10px; font-size:20px; }
-                p { color:#9ca3af; margin:0 0 20px; font-size:14px; line-height:1.5; }
-                a.btn { display:inline-block; background:#3b82f6; color:#fff; text-decoration:none; padding:12px 20px; border-radius:12px; font-weight:600; font-size:15px; }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <h2>$title</h2>
-                <p>$subtitle</p>
-                <a class="btn" href="$deepLink">Quay lại Antigravity Control</a>
-              </div>
-              <script>
-                setTimeout(function() { window.location.replace("$deepLink"); }, 120);
-              </script>
-            </body>
-            </html>
+            <!doctype html><html lang="vi"><head><meta charset="utf-8"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1"/>
+            <meta http-equiv="refresh" content="0;url=$deepLink"/>
+            <title>$title</title>
+            <style>body{margin:0;font-family:system-ui;background:#090a0d;color:#f3f4f6;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
+            .card{background:#13151a;border:1px solid #282c36;border-radius:20px;padding:28px 22px;max-width:380px;width:100%;text-align:center}
+            h2{color:$accent;margin:0 0 10px}p{color:#9ca3af;margin:0 0 20px}
+            a{display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 20px;border-radius:12px;font-weight:600}</style></head>
+            <body><div class="card"><h2>$title</h2><p>$subtitle</p><a href="$deepLink">Quay lại Antigravity Control</a></div>
+            <script>setTimeout(function(){window.location.replace("$deepLink");},120);</script></body></html>
         """.trimIndent()
     }
 

@@ -4,12 +4,22 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.antigravity.control.data.drive.OidcTokenParser
 import com.antigravity.control.data.model.AppSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+data class PendingOAuthSession(
+    val codeVerifier: String,
+    val state: String,
+    val nonce: String,
+    val redirectUri: String,
+    val clientId: String,
+    val includeClientSecret: Boolean
+)
 
 class PreferencesStore(context: Context) {
 
@@ -30,7 +40,6 @@ class PreferencesStore(context: Context) {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }.getOrElse {
-        // Fallback on rare OEM Android 8 devices with broken hardware keystore
         context.getSharedPreferences("antigravity_prefs_fallback", Context.MODE_PRIVATE)
     }
 
@@ -39,7 +48,24 @@ class PreferencesStore(context: Context) {
 
     private fun readSettings(): AppSettings {
         val raw = prefs.getString(KEY_SETTINGS, null) ?: return AppSettings()
-        return runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
+        val parsed = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
+
+        // Seamless migration from v1.0.0 / v1.1.0 -> v1.2.0: populate embedded Android OIDC Client ID
+        val needsClientMigration = parsed.googleClientId.isBlank()
+        val needsModeMigration = parsed.googleClientId.isBlank() ||
+            (parsed.googleClientId == OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID && parsed.oauthRedirectMode == "LOOPBACK") ||
+            parsed.oauthRedirectMode == "CUSTOM_SCHEME"
+
+        return if (needsClientMigration || needsModeMigration) {
+            val migrated = parsed.copy(
+                googleClientId = parsed.googleClientId.ifBlank { OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID },
+                oauthRedirectMode = if (needsModeMigration) "ANDROID_OIDC" else parsed.oauthRedirectMode
+            )
+            prefs.edit().putString(KEY_SETTINGS, json.encodeToString(migrated)).apply()
+            migrated
+        } else {
+            parsed
+        }
     }
 
     fun update(transform: (AppSettings) -> AppSettings): AppSettings {
@@ -49,24 +75,55 @@ class PreferencesStore(context: Context) {
         return next
     }
 
-    fun savePendingPkceVerifier(verifier: String, state: String) {
+    fun savePendingOAuthSession(session: PendingOAuthSession) {
         prefs.edit()
-            .putString(KEY_PKCE_VERIFIER, verifier)
-            .putString(KEY_PKCE_STATE, state)
+            .putString(KEY_PKCE_VERIFIER, session.codeVerifier)
+            .putString(KEY_PKCE_STATE, session.state)
+            .putString(KEY_OIDC_NONCE, session.nonce)
+            .putString(KEY_OAUTH_REDIRECT_URI, session.redirectUri)
+            .putString(KEY_OAUTH_CLIENT_ID, session.clientId)
+            .putBoolean(KEY_OAUTH_USE_SECRET, session.includeClientSecret)
             .apply()
     }
 
-    fun consumePendingPkce(): Pair<String, String>? {
+    fun consumePendingOAuthSession(): PendingOAuthSession? {
         val verifier = prefs.getString(KEY_PKCE_VERIFIER, null)
         val state = prefs.getString(KEY_PKCE_STATE, null)
-        if (verifier.isNullOrBlank() || state.isNullOrBlank()) return null
-        prefs.edit().remove(KEY_PKCE_VERIFIER).remove(KEY_PKCE_STATE).apply()
-        return verifier to state
+        val nonce = prefs.getString(KEY_OIDC_NONCE, null).orEmpty()
+        val redirectUri = prefs.getString(KEY_OAUTH_REDIRECT_URI, null)
+        val clientId = prefs.getString(KEY_OAUTH_CLIENT_ID, null)
+        val useSecret = prefs.getBoolean(KEY_OAUTH_USE_SECRET, false)
+
+        if (verifier.isNullOrBlank() || state.isNullOrBlank() || redirectUri.isNullOrBlank() || clientId.isNullOrBlank()) {
+            return null
+        }
+
+        prefs.edit()
+            .remove(KEY_PKCE_VERIFIER)
+            .remove(KEY_PKCE_STATE)
+            .remove(KEY_OIDC_NONCE)
+            .remove(KEY_OAUTH_REDIRECT_URI)
+            .remove(KEY_OAUTH_CLIENT_ID)
+            .remove(KEY_OAUTH_USE_SECRET)
+            .apply()
+
+        return PendingOAuthSession(
+            codeVerifier = verifier,
+            state = state,
+            nonce = nonce,
+            redirectUri = redirectUri,
+            clientId = clientId,
+            includeClientSecret = useSecret
+        )
     }
 
     companion object {
         private const val KEY_SETTINGS = "settings_json"
         private const val KEY_PKCE_VERIFIER = "pkce_verifier"
         private const val KEY_PKCE_STATE = "pkce_state"
+        private const val KEY_OIDC_NONCE = "oidc_nonce"
+        private const val KEY_OAUTH_REDIRECT_URI = "oauth_redirect_uri"
+        private const val KEY_OAUTH_CLIENT_ID = "oauth_client_id"
+        private const val KEY_OAUTH_USE_SECRET = "oauth_use_secret"
     }
 }

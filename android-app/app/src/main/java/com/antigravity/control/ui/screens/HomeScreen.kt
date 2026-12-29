@@ -320,8 +320,8 @@ fun HomeScreen(
             )
         }
 
-        // Quick Sign-In with Google prompt banner if user hasn't connected Google yet
-        if (!settings.hasGoogleAccount()) {
+        // Quick Sign-In with Google (OAuth 2.0 / OIDC) banner if not yet authenticated
+        if (!settings.isDriveSignedIn()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -341,17 +341,21 @@ fun HomeScreen(
                         .background(Color.White),
                     contentAlignment = Alignment.Center
                 ) {
-                    GoogleGMark(size = 18.dp)
+                    if (ui.isSigningInGoogle) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        GoogleGMark(size = 18.dp)
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Đăng nhập với tài khoản Google",
+                        text = if (ui.isSigningInGoogle) "Đang xác thực Google OAuth 2.0 / OIDC…" else "Đăng nhập bằng Google (OAuth 2.0 / OIDC)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurface
                     )
                     Text(
-                        text = "Chọn tài khoản Google & đồng bộ Drive ngay cả khi tắt PC",
+                        text = "Tự động đăng nhập ứng dụng & đồng bộ Google Drive 2 chiều",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )

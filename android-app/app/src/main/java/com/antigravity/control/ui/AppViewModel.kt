@@ -148,53 +148,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signInWithGoogle(context: Context, onSignedIn: () -> Unit = {}) {
-        val clientId = settings.value.googleClientId.trim()
-        if (clientId.isBlank()) {
-            // Immediately open accounts.google.com Account Chooser into Antigravity Web!
-            app.googleDriveAuth.launchWebAccountChooser(context)
-            showMessage("Đang mở trang Chọn tài khoản Google (accounts.google.com)…")
-            return
-        }
-
         viewModelScope.launch {
             _ui.update { it.copy(isSigningInGoogle = true) }
-            val res = app.googleDriveAuth.signInWithGoogleOAuth(context)
-            _ui.update { it.copy(isSigningInGoogle = false) }
+            val res = app.googleDriveAuth.signInWithGoogleOidc(context)
 
             res.onSuccess { profile ->
-                if (profile.name == "PENDING_CUSTOM_SCHEME") {
-                    showMessage("Đang mở trang Chọn tài khoản Google…")
+                if (profile.name == "PENDING_REDIRECT") {
+                    // Wait for browser OAuth 2.0 / OIDC redirect back into MainActivity
+                    _ui.update { it.copy(isSigningInGoogle = false) }
+                    showMessage("Đang mở Google OAuth 2.0 / OIDC — hãy chọn tài khoản của bạn…")
                 } else {
+                    _ui.update { it.copy(isSigningInGoogle = false) }
                     val label = profile.name.ifBlank { profile.email }
-                    showMessage("Đã đăng nhập Google: $label (${profile.email})")
+                    showMessage("Đăng nhập Google (OIDC) thành công: $label")
                     onSignedIn()
                     syncWithGoogleDrive()
                 }
             }.onFailure { err ->
-                showMessage("Đăng nhập Google chưa hoàn tất: ${err.message}")
+                _ui.update { it.copy(isSigningInGoogle = false) }
+                showMessage("Đăng nhập Google OIDC thất bại: ${err.message}")
             }
         }
     }
 
-    fun openGoogleAccountChooserWeb(context: Context) {
-        app.googleDriveAuth.launchWebAccountChooser(context)
-    }
-
     fun openGoogleCloudConsole(context: Context) {
         app.googleDriveAuth.launchCloudConsoleSetup(context)
-    }
-
-    fun selectDeviceGoogleAccount(email: String) {
-        val clean = email.trim()
-        if (clean.isBlank()) return
-        app.prefs.update {
-            it.copy(
-                driveAccountEmail = clean,
-                driveAccountName = it.driveAccountName.ifBlank { clean.substringBefore("@") },
-                hasCompletedWelcome = true
-            )
-        }
-        showMessage("Đã chọn tài khoản Google: $clean")
     }
 
     fun markWelcomeCompleted() {
@@ -207,12 +185,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleOAuthRedirect(uri: Uri) {
         viewModelScope.launch {
+            _ui.update { it.copy(isSigningInGoogle = true) }
             val res = app.googleDriveAuth.handleAuthRedirect(uri)
+            _ui.update { it.copy(isSigningInGoogle = false) }
+
             res.onSuccess { profile ->
-                showMessage("Đã đăng nhập Google: ${profile.name.ifBlank { profile.email }}")
+                val label = profile.name.ifBlank { profile.email }
+                showMessage("Đăng nhập Google (OIDC) thành công: $label (${profile.email})")
                 syncWithGoogleDrive()
             }.onFailure { err ->
-                showMessage("Đăng nhập Google thất bại: ${err.message}")
+                showMessage("Lỗi xác thực Google OIDC: ${err.message}")
             }
         }
     }

@@ -19,15 +19,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Logout
-import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.antigravity.control.data.drive.OidcTokenParser
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.LogoStyle
 import com.antigravity.control.ui.components.AccountInitialAvatar
@@ -63,8 +63,6 @@ fun GoogleSignInScreen(
     settings: AppSettings,
     isSigningIn: Boolean,
     onSignInWithGoogle: () -> Unit,
-    onOpenGoogleAccountChooserWeb: () -> Unit,
-    onPickDeviceGoogleAccount: () -> Unit,
     onSaveOAuthConfigAndSignIn: (clientId: String, clientSecret: String, redirectMode: String) -> Unit,
     onOpenCloudConsole: () -> Unit,
     onScanQrFromPc: () -> Unit,
@@ -75,8 +73,10 @@ fun GoogleSignInScreen(
     val cs = MaterialTheme.colorScheme
     val logoStyle = runCatching { LogoStyle.valueOf(settings.logoStyle) }.getOrDefault(LogoStyle.FULL_COLOR)
 
-    var showOAuthConfig by remember { mutableStateOf(false) }
-    var clientId by remember(settings.googleClientId) { mutableStateOf(settings.googleClientId) }
+    var showAdvancedOAuth by remember { mutableStateOf(false) }
+    var clientId by remember(settings.googleClientId) {
+        mutableStateOf(settings.googleClientId.ifBlank { OidcTokenParser.DEFAULT_ANDROID_CLIENT_ID })
+    }
     var clientSecret by remember(settings.googleClientSecret) { mutableStateOf(settings.googleClientSecret) }
     var redirectMode by remember(settings.oauthRedirectMode) { mutableStateOf(settings.oauthRedirectMode) }
 
@@ -88,7 +88,6 @@ fun GoogleSignInScreen(
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Close / Skip Row (matching clean dark sign-in dialog UX)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -100,8 +99,7 @@ fun GoogleSignInScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
+        Spacer(Modifier.height(8.dp))
         AntigravityLogoMark(style = logoStyle, size = 56.dp)
         Spacer(Modifier.height(14.dp))
 
@@ -112,7 +110,7 @@ fun GoogleSignInScreen(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Đăng nhập bằng tài khoản Google để chọn tài khoản, đồng bộ Google Drive 2 chiều và điều khiển AI mọi lúc (kể cả khi tắt PC).",
+            text = "Đăng nhập bằng Google chuẩn OAuth 2.0 / OpenID Connect (OIDC) — tự động đăng nhập thẳng vào ứng dụng và đồng bộ Google Drive 2 chiều.",
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -121,7 +119,6 @@ fun GoogleSignInScreen(
         Spacer(Modifier.height(22.dp))
 
         if (settings.hasGoogleAccount()) {
-            // Signed-in Google Profile Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -129,7 +126,7 @@ fun GoogleSignInScreen(
                     .background(cs.surface)
                     .border(1.dp, cs.outline, RoundedCornerShape(18.dp))
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccountInitialAvatar(
@@ -142,21 +139,28 @@ fun GoogleSignInScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = settings.driveAccountEmail.ifBlank { "Đã kết nối" },
+                            text = settings.driveAccountEmail.ifBlank { "Đã xác thực" },
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant
                         )
                     }
-                    if (settings.isDriveSignedIn()) {
-                        Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = AgyColors.ConnectedGreen)
-                    }
+                    Icon(
+                        imageVector = if (settings.isOidcSignedIn()) Icons.Outlined.VerifiedUser else Icons.Outlined.CloudDone,
+                        contentDescription = null,
+                        tint = AgyColors.ConnectedGreen
+                    )
                 }
 
                 Text(
-                    text = if (settings.isDriveSignedIn()) {
-                        "• Google Drive 2 chiều đang hoạt động (${settings.driveRootFolderName}/)"
-                    } else {
-                        "• Đã chọn tài khoản cục bộ. Kết nối Google OAuth bên dưới để đồng bộ tệp Drive tự động."
+                    text = buildString {
+                        if (settings.isOidcSignedIn()) {
+                            append("• Đã xác thực OpenID Connect (OIDC id_token · ID ${settings.oidcSub.take(10)}…)\n")
+                        }
+                        if (settings.isDriveSignedIn()) {
+                            append("• Google Drive Sync 2 chiều đang hoạt động (${settings.driveRootFolderName}/)")
+                        } else {
+                            append("• Chưa có token Google Drive — bấm Đăng nhập bằng Google để cấp quyền.")
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (settings.isDriveSignedIn()) AgyColors.ConnectedGreen else AgyColors.NeedsYouOrange
@@ -179,7 +183,7 @@ fun GoogleSignInScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = if (settings.isDriveSignedIn()) Modifier else Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Outlined.Logout, contentDescription = null, tint = AgyColors.DangerRed)
+                        Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = AgyColors.DangerRed)
                         Spacer(Modifier.width(6.dp))
                         Text("Đăng xuất", color = AgyColors.DangerRed)
                     }
@@ -189,15 +193,13 @@ fun GoogleSignInScreen(
             Spacer(Modifier.height(16.dp))
         }
 
-        // Prominent "Đăng nhập với tài khoản Google" section matching the uploaded reference!
         Text(
-            text = "Đăng nhập với tài khoản",
-            style = MaterialTheme.typography.bodyMedium,
-            color = cs.onSurfaceVariant
+            text = "Sign in with Google · OAuth 2.0 / OIDC",
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.primary
         )
         Spacer(Modifier.height(12.dp))
 
-        // Circular Google G icon badge (matches Screenshot 1) + full pill CTA
         Box(
             modifier = Modifier
                 .size(64.dp)
@@ -213,10 +215,10 @@ fun GoogleSignInScreen(
         Spacer(Modifier.height(16.dp))
 
         GoogleSignInPillButton(
-            text = if (settings.hasGoogleAccount()) {
+            text = if (settings.isDriveSignedIn()) {
                 "Chuyển tài khoản Google khác"
             } else {
-                "Đăng nhập với tài khoản Google"
+                "Đăng nhập bằng Google"
             },
             loading = isSigningIn,
             onClick = onSignInWithGoogle
@@ -225,11 +227,7 @@ fun GoogleSignInScreen(
         Spacer(Modifier.height(10.dp))
 
         Text(
-            text = if (settings.googleClientId.isNotBlank()) {
-                "Mở trực tiếp accounts.google.com → Chọn tài khoản & cấp quyền Google Drive rồi tự quay về app."
-            } else {
-                "Mở trực tiếp trang Chọn tài khoản Google (accounts.google.com) vào Antigravity — không cần nhập mật khẩu nếu đã đăng nhập trên trình duyệt."
-            },
+            text = "Mở trang Chọn tài khoản Google (PKCE S256 + OIDC id_token + Google Drive) và tự động quay về đăng nhập trong ứng dụng Antigravity Control.",
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -239,45 +237,19 @@ fun GoogleSignInScreen(
         HorizontalDivider(color = cs.outline.copy(alpha = 0.7f))
         Spacer(Modifier.height(14.dp))
 
-        // Quick secondary options
-        Column(
+        OutlinedButton(
+            onClick = onScanQrFromPc,
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            shape = RoundedCornerShape(14.dp)
         ) {
-            OutlinedButton(
-                onClick = onOpenGoogleAccountChooserWeb,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Mở đường dẫn đăng nhập Google (Web)")
-            }
-
-            OutlinedButton(
-                onClick = onPickDeviceGoogleAccount,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Outlined.AccountCircle, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Chọn nhanh tài khoản Google trên máy")
-            }
-
-            OutlinedButton(
-                onClick = onScanQrFromPc,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Quét QR từ PC để tự nhập Google Drive OAuth")
-            }
+            Icon(Icons.Outlined.QrCodeScanner, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Quét QR ghép đôi PC Sync Agent / Bridge")
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
-        // Expandable inline OAuth Client ID setup for full 2-way Google Drive Sync
+        // Expandable OAuth 2.0 / OIDC Technical Settings
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -288,34 +260,30 @@ fun GoogleSignInScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showOAuthConfig = !showOAuthConfig }
+                    .clickable { showAdvancedOAuth = !showAdvancedOAuth }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Cấu hình Google Drive OAuth (Đồng bộ file)",
+                        text = "Cấu hình OAuth 2.0 / OIDC nâng cao",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = if (settings.googleClientId.isNotBlank()) {
-                            "Đã lưu Client ID (${settings.oauthRedirectMode})"
-                        } else {
-                            "Dán Desktop OAuth Client ID để tự đồng bộ Drive 2 chiều"
-                        },
+                        text = "Client ID: ${clientId.take(22)}… · $redirectMode",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
                 }
                 Icon(
-                    if (showOAuthConfig) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    if (showAdvancedOAuth) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = null,
                     tint = cs.onSurfaceVariant
                 )
             }
 
-            if (showOAuthConfig) {
+            if (showAdvancedOAuth) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -324,37 +292,44 @@ fun GoogleSignInScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Dùng chung 1 Google OAuth Client ID loại \"Desktop app\" cho cả Windows PC Sync Agent và Android 8+ (không cần SHA-1).",
+                        text = "Redirect URI mặc định: ${OidcTokenParser.buildReversedClientRedirectUri(clientId)}\n(Hãy đảm bảo đã bật \"Enable custom URI scheme\" trong Google Cloud Console > Android OAuth Client).",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = clientId,
                         onValueChange = { clientId = it },
-                        label = { Text("Google OAuth Client ID") },
-                        placeholder = { Text("xxxx.apps.googleusercontent.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = clientSecret,
-                        onValueChange = { clientSecret = it },
-                        label = { Text("Client Secret (nếu dùng Desktop Client)") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Google OAuth 2.0 Client ID") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = redirectMode == "ANDROID_OIDC",
+                            onClick = { redirectMode = "ANDROID_OIDC" },
+                            label = { Text("Android OIDC") }
+                        )
+                        FilterChip(
+                            selected = redirectMode == "PACKAGE_SCHEME",
+                            onClick = { redirectMode = "PACKAGE_SCHEME" },
+                            label = { Text("Package URI") }
+                        )
                         FilterChip(
                             selected = redirectMode == "LOOPBACK",
                             onClick = { redirectMode = "LOOPBACK" },
-                            label = { Text("Desktop Client (Khuyên dùng)") }
+                            label = { Text("Desktop") }
                         )
-                        FilterChip(
-                            selected = redirectMode == "CUSTOM_SCHEME",
-                            onClick = { redirectMode = "CUSTOM_SCHEME" },
-                            label = { Text("Android Client") }
+                    }
+
+                    if (redirectMode == "LOOPBACK") {
+                        OutlinedTextField(
+                            value = clientSecret,
+                            onValueChange = { clientSecret = it },
+                            label = { Text("Client Secret (chỉ dùng cho Desktop Client)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
@@ -367,10 +342,10 @@ fun GoogleSignInScreen(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Lưu & Đăng nhập Google")
+                            Text("Lưu & Đăng nhập OIDC")
                         }
                         TextButton(onClick = onOpenCloudConsole) {
-                            Text("Lấy Client ID")
+                            Text("Cloud Console")
                         }
                     }
                 }
@@ -380,7 +355,7 @@ fun GoogleSignInScreen(
         Spacer(Modifier.height(12.dp))
         TextButton(onClick = onClose) {
             Text(
-                text = if (settings.hasGoogleAccount()) "Tiếp tục vào Antigravity Control" else "Bỏ qua, dùng chế độ cục bộ",
+                text = if (settings.isDriveSignedIn()) "Tiếp tục vào Antigravity Control" else "Để sau, dùng chế độ cục bộ",
                 color = cs.onSurfaceVariant
             )
         }

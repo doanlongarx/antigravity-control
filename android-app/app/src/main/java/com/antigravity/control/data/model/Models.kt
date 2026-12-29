@@ -176,13 +176,16 @@ data class DriveProjectManifest(
 
 @Serializable
 data class AppSettings(
-    val googleClientId: String = "",
+    val googleClientId: String = "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
     val googleClientSecret: String = "",
-    val oauthRedirectMode: String = "LOOPBACK", // LOOPBACK (Desktop Client ID) or CUSTOM_SCHEME (Android Client ID)
+    val oauthRedirectMode: String = "ANDROID_OIDC", // ANDROID_OIDC (Reversed Client ID), PACKAGE_SCHEME, or LOOPBACK (Desktop)
     val driveRootFolderName: String = "AntigravityControl",
     val driveAccountEmail: String = "",
     val driveAccountName: String = "",
     val driveAccountPicture: String = "",
+    val oidcSub: String = "",
+    val oidcIdToken: String = "",
+    val oidcEmailVerified: Boolean = false,
     val driveAccessToken: String = "",
     val driveRefreshToken: String = "",
     val driveTokenExpiryMs: Long = 0L,
@@ -202,7 +205,8 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true
 ) {
     fun isDriveSignedIn(): Boolean = driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
-    fun hasGoogleAccount(): Boolean = isDriveSignedIn() || driveAccountEmail.isNotBlank()
+    fun isOidcSignedIn(): Boolean = oidcSub.isNotBlank() && isDriveSignedIn()
+    fun hasGoogleAccount(): Boolean = isDriveSignedIn() || oidcSub.isNotBlank() || driveAccountEmail.isNotBlank()
 }
 
 @Serializable

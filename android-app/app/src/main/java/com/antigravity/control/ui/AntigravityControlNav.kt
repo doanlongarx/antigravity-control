@@ -1,6 +1,5 @@
 package com.antigravity.control.ui
 
-import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -140,34 +139,6 @@ fun AntigravityControlRoot(
                 composerText = if (composerText.isBlank()) spoken else "$composerText $spoken"
             }
         }
-    }
-
-    // Native Android 8+ System Google Account Picker (no Play Services / no Client ID needed)
-    val accountPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val email = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-            if (!email.isNullOrBlank()) {
-                viewModel.selectDeviceGoogleAccount(email)
-                route = ActiveRoute.Home
-            }
-        }
-    }
-
-    val launchDeviceGoogleAccountPicker: () -> Unit = {
-        val intent = AccountManager.newChooseAccountIntent(
-            null,
-            null,
-            arrayOf("com.google"),
-            null,
-            null,
-            null,
-            null
-        )
-        runCatching { accountPickerLauncher.launch(intent) }
-            .onFailure { viewModel.showMessage("Không tìm thấy tài khoản Google trên máy") }
-        Unit
     }
 
     val startVoiceDictation: () -> Unit = {
@@ -379,10 +350,6 @@ fun AntigravityControlRoot(
                                     route = ActiveRoute.Home
                                 }
                             },
-                            onOpenGoogleAccountChooserWeb = {
-                                viewModel.openGoogleAccountChooserWeb(context)
-                            },
-                            onPickDeviceGoogleAccount = launchDeviceGoogleAccountPicker,
                             onSaveOAuthConfigAndSignIn = { cid, secret, mode ->
                                 viewModel.updateSettings {
                                     it.copy(
