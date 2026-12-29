@@ -15,16 +15,31 @@ function runGit(cwd, args, timeoutMs = 15_000) {
   });
 }
 
+export function parseGithubRepoFromRemote(remoteUrl) {
+  const raw = String(remoteUrl || '').trim();
+  if (!raw) return null;
+  const httpsMatch = raw.match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i);
+  if (httpsMatch) return httpsMatch[1].replace(/\/+$/, '');
+  return null;
+}
+
+export async function getGithubRepo(projectPath) {
+  const res = await runGit(projectPath, ['remote', 'get-url', 'origin']);
+  if (!res.ok) return null;
+  return parseGithubRepoFromRemote(res.stdout);
+}
+
 export async function getGitInfo(projectPath) {
   const inside = await runGit(projectPath, ['rev-parse', '--is-inside-work-tree']);
   if (!inside.ok || inside.stdout.trim() !== 'true') {
-    return { isGitRepo: false, branch: null, branches: [], dirtyCount: 0 };
+    return { isGitRepo: false, branch: null, branches: [], dirtyCount: 0, githubRepo: null };
   }
 
-  const [branchRes, branchesRes, statusRes] = await Promise.all([
+  const [branchRes, branchesRes, statusRes, remoteRes] = await Promise.all([
     runGit(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']),
     runGit(projectPath, ['branch', '--format=%(refname:short)']),
     runGit(projectPath, ['status', '--porcelain']),
+    runGit(projectPath, ['remote', 'get-url', 'origin']),
   ]);
 
   const statusLines = statusRes.stdout
@@ -39,6 +54,7 @@ export async function getGitInfo(projectPath) {
       ? branchesRes.stdout.split(/\r?\n/).map((b) => b.trim()).filter(Boolean)
       : [],
     dirtyCount: statusLines.length,
+    githubRepo: remoteRes.ok ? parseGithubRepoFromRemote(remoteRes.stdout) : null,
   };
 }
 

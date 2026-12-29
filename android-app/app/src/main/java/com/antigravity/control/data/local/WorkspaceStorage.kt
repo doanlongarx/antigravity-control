@@ -72,8 +72,12 @@ class WorkspaceStorage(context: Context) {
                 name = dir.name,
                 driveFolderId = manifest?.driveFolderId,
                 fileCount = allFiles.size,
+                remoteFileCount = manifest?.remoteFileCount ?: 0,
                 dirtyCount = diffs.size,
+                conflictCount = manifest?.conflicts?.size ?: 0,
                 lastSyncTimeMs = manifest?.lastSyncMs ?: dir.lastModified(),
+                gitBranch = manifest?.gitBranch,
+                githubRepo = manifest?.githubRepo,
                 source = if (manifest != null) "Google Drive" else "Cục bộ (Chưa đẩy Drive)"
             )
         }
@@ -169,6 +173,27 @@ class WorkspaceStorage(context: Context) {
         workFile.writeText(content, Charsets.UTF_8)
     }
 
+    fun writeWorkingBytes(projectName: String, relPath: String, bytes: ByteArray) {
+        val workFile = safeFile(projectDir(projectName), relPath)
+        workFile.parentFile?.mkdirs()
+        workFile.writeBytes(bytes)
+    }
+
+    fun writeConflictCopyBytes(projectName: String, relPath: String, bytes: ByteArray): String {
+        val stamp = System.currentTimeMillis()
+        val dotIdx = relPath.lastIndexOf('.')
+        val slashIdx = relPath.lastIndexOf('/')
+        val conflictRel = if (dotIdx > slashIdx && dotIdx > 0) {
+            "${relPath.substring(0, dotIdx)}.conflict_$stamp${relPath.substring(dotIdx)}"
+        } else {
+            "$relPath.conflict_$stamp"
+        }
+        val f = safeFile(projectDir(projectName), conflictRel)
+        f.parentFile?.mkdirs()
+        f.writeBytes(bytes)
+        return conflictRel
+    }
+
     fun readWorkingFile(projectName: String, relPath: String): String {
         val workFile = safeFile(projectDir(projectName), relPath)
         if (!workFile.exists()) throw IllegalArgumentException("Không tìm thấy tệp: $relPath")
@@ -220,7 +245,9 @@ class WorkspaceStorage(context: Context) {
         base.walkTopDown().forEach { f ->
             if (f.isFile) {
                 val rel = f.relativeTo(base).path.replace('\\', '/')
-                out.add(rel)
+                if (!rel.contains(".conflict_")) {
+                    out.add(rel)
+                }
             }
         }
         return out.sorted()

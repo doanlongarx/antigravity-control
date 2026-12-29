@@ -123,8 +123,8 @@ async function initEngine() {
   watcher = new watcherMod.WorkspaceFileWatcher(config);
   quotaStore = new quotaStoreMod.QuotaStore();
   modelCatalog = new modelCatalogMod.ModelCatalogService();
-  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog });
   agyRunner = new agyRunnerMod.AgyRunner(config);
+  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner });
 
   quotaRunner = new StandaloneQuotaRunner({
     quotaStore,
@@ -236,7 +236,7 @@ async function restartWatcherAndSync() {
   syncEngine?.stop();
 
   watcher = new engineModules.watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog });
+  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner });
 
   watcher.on('projectDiscovered', ({ name }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name}`);

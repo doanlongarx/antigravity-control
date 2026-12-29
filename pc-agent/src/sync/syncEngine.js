@@ -4,6 +4,7 @@ import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { listProjectFiles, IgnoreFilter } from './ignoreFilter.js';
 import { SyncStateStore } from './syncState.js';
+import { getGitInfo } from '../bridge/gitService.js';
 import { hashFile } from '../utils/hash.js';
 import { detectNetworkAddresses } from '../utils/network.js';
 import { createLogger } from '../utils/logger.js';
@@ -11,6 +12,7 @@ import { createLogger } from '../utils/logger.js';
 const log = createLogger('SyncEngine');
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const FILE_CONCURRENCY = 6;
+const CHANGES_POLL_MS = 7000;
 
 function isTransientFsError(err) {
   const code = err?.code || '';
@@ -30,19 +32,25 @@ async function runWithConcurrency(items, limit, worker) {
 }
 
 export class DriveSyncEngine extends EventEmitter {
-  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null }) {
+  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null }) {
     super();
     this.config = config;
     this.drive = driveClient;
     this.watcher = watcher;
     this.quotaStore = quotaStore;
     this.modelCatalog = modelCatalog;
+    this.agyRunner = agyRunner;
     this.stateStore = new SyncStateStore();
     this.rootIds = null;
     this.rootIdsPromise = null;
     this.isSyncing = false;
+    this.isPollingChanges = false;
+    this.isProcessingCommands = false;
     this.syncQueue = new Set();
+    this.recentSelfFileIds = new Map(); // fileId -> expiresAtMs (ignore own uploads in Changes API)
     this.timer = null;
+    this.changesTimer = null;
+    this.watcherBound = false;
     this.lastSummary = {
       status: 'idle',
       lastSyncAt: null,
@@ -51,9 +59,31 @@ export class DriveSyncEngine extends EventEmitter {
       deleted: 0,
       conflicts: 0,
       skipped: 0,
+      changesApiActive: false,
       error: null,
       projects: [],
     };
+  }
+
+  markSelfUpload(fileId) {
+    if (!fileId) return;
+    this.recentSelfFileIds.set(fileId, Date.now() + 25_000);
+    if (this.recentSelfFileIds.size > 400) {
+      const now = Date.now();
+      for (const [id, exp] of this.recentSelfFileIds) {
+        if (exp < now) this.recentSelfFileIds.delete(id);
+      }
+    }
+  }
+
+  isRecentSelfUpload(fileId) {
+    const exp = this.recentSelfFileIds.get(fileId);
+    if (!exp) return false;
+    if (Date.now() > exp) {
+      this.recentSelfFileIds.delete(fileId);
+      return false;
+    }
+    return true;
   }
 
   async ensureDriveRoots() {
@@ -68,8 +98,17 @@ export class DriveSyncEngine extends EventEmitter {
       const conversationsRootId = await this.drive.ensureFolder(rootId, 'conversations');
       const quotaRootId = await this.drive.ensureFolder(rootId, 'quota');
       const modelsRootId = await this.drive.ensureFolder(rootId, 'models');
+      const commandsRootId = await this.drive.ensureFolder(rootId, 'commands');
 
-      this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId, quotaRootId, modelsRootId };
+      this.rootIds = {
+        rootId,
+        projectsRootId,
+        devicesRootId,
+        conversationsRootId,
+        quotaRootId,
+        modelsRootId,
+        commandsRootId,
+      };
       return this.rootIds;
     })();
 
@@ -84,7 +123,8 @@ export class DriveSyncEngine extends EventEmitter {
     if (!this.modelCatalog || !this.drive.auth.isSignedIn()) return;
     try {
       const { modelsRootId } = await this.ensureDriveRoots();
-      await this.drive.upsertJsonFile(modelsRootId, 'catalog.json', this.modelCatalog.getCatalog());
+      const up = await this.drive.upsertJsonFile(modelsRootId, 'catalog.json', this.modelCatalog.getCatalog());
+      this.markSelfUpload(up?.id);
     } catch (err) {
       log.warn('Không thể đẩy danh mục mô hình lên Google Drive:', err.message);
     }
@@ -94,9 +134,63 @@ export class DriveSyncEngine extends EventEmitter {
     if (!this.quotaStore || !this.drive.auth.isSignedIn()) return;
     try {
       const { quotaRootId } = await this.ensureDriveRoots();
-      await this.drive.upsertJsonFile(quotaRootId, 'accounts.json', this.quotaStore.getSnapshot());
+      const up = await this.drive.upsertJsonFile(quotaRootId, 'accounts.json', this.quotaStore.getSnapshot());
+      this.markSelfUpload(up?.id);
     } catch (err) {
       log.warn('Không thể đẩy dữ liệu Antigravity Quota lên Google Drive:', err.message);
+    }
+  }
+
+  async publishRegistry(projectsList = null) {
+    if (!this.drive.auth.isSignedIn()) return;
+    try {
+      const { rootId, projectsRootId } = await this.ensureDriveRoots();
+      const discovered = projectsList || this.watcher.discoverProjects();
+      const entries = [];
+
+      await runWithConcurrency(discovered, 5, async (p) => {
+        try {
+          const st = this.stateStore.getProject(p.name);
+          const driveFolderId = st.driveFolderId || (await this.drive.ensureFolder(projectsRootId, p.name));
+          const git = await getGitInfo(p.localPath).catch(() => ({
+            isGitRepo: false,
+            branch: null,
+            githubRepo: null,
+            dirtyCount: 0,
+          }));
+          const fileCount = Object.keys(st.files || {}).length ||
+            listProjectFiles(p.localPath, {
+              extraPatterns: this.config.extraIgnorePatterns || [],
+              maxFileSizeMB: this.config.maxFileSizeMB || 10,
+            }).files.length;
+
+          entries.push({
+            name: p.name,
+            driveFolderId,
+            fileCount,
+            gitBranch: git.branch || null,
+            githubRepo: git.githubRepo || null,
+            dirtyCount: git.dirtyCount || 0,
+            lastSyncAt: st.lastSyncAt || new Date().toISOString(),
+            modifiedBy: 'windows',
+          });
+        } catch {
+          // skip unreadable project
+        }
+      });
+
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      const registry = {
+        version: 2,
+        updatedAtIso: new Date().toISOString(),
+        deviceId: this.config.deviceId,
+        deviceName: this.config.deviceName,
+        projects: entries,
+      };
+      const up = await this.drive.upsertJsonFile(rootId, 'registry.json', registry);
+      this.markSelfUpload(up?.id);
+    } catch (err) {
+      log.warn('Không thể cập nhật registry.json lên Google Drive:', err.message);
     }
   }
 
@@ -107,8 +201,8 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.6.1',
-        protocolVersion: 5,
+        appVersion: '1.8.0',
+        protocolVersion: 6,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -120,13 +214,215 @@ export class DriveSyncEngine extends EventEmitter {
         online: true,
         lastSeen: new Date().toISOString(),
       };
-      await this.drive.upsertJsonFile(devicesRootId, `${this.config.deviceId}.json`, payload);
+      const up = await this.drive.upsertJsonFile(devicesRootId, `${this.config.deviceId}.json`, payload);
+      this.markSelfUpload(up?.id);
     } catch (err) {
       log.warn('Không thể cập nhật heartbeat thiết bị lên Drive:', err.message);
     }
   }
 
-  async syncAll() {
+  /**
+   * Executes pending remote Cloud Commands queued by Android in `AntigravityControl/commands/cmd-*.json`
+   * when the phone is on 4G (no LAN / Tailscale) and the PC is turned on!
+   */
+  async processPendingCloudCommands() {
+    if (!this.agyRunner || !this.drive.auth.isSignedIn() || this.isProcessingCommands) return 0;
+    if (typeof this.drive.downloadJsonFile !== 'function') return 0;
+
+    this.isProcessingCommands = true;
+    let processed = 0;
+    try {
+      const { commandsRootId } = await this.ensureDriveRoots();
+      const items = await this.drive.listChildren(commandsRootId);
+      const pendingFiles = items.filter((f) => /^cmd-[^/]+\.json$/i.test(f.name) && f.mimeType !== FOLDER_MIME);
+
+      for (const file of pendingFiles) {
+        try {
+          const cmd = await this.drive.downloadJsonFile(file.id);
+          if (!cmd || cmd.status !== 'pending') continue;
+          if (cmd.targetDeviceId && cmd.targetDeviceId !== 'any' && cmd.targetDeviceId !== this.config.deviceId) {
+            continue;
+          }
+
+          const cmdId = String(cmd.id || file.name.replace(/^cmd-|\.json$/g, ''));
+          const resultFileName = `res-${cmdId}.json`;
+          log.info(`Nhận Cloud Command từ Android [${cmdId}]: ${cmd.type || 'shell'} (${cmd.project || 'Root'})`);
+
+          // Mark running immediately
+          const runningMark = await this.drive.upsertJsonFile(commandsRootId, file.name, {
+            ...cmd,
+            status: 'running',
+            pickedBy: this.config.deviceName,
+            startedAtIso: new Date().toISOString(),
+          });
+          this.markSelfUpload(runningMark?.id);
+
+          const projects = this.watcher.discoverProjects();
+          const proj = cmd.project ? projects.find((p) => p.name === cmd.project) : null;
+          const cwd = proj?.localPath || this.config.watchRoots?.[0] || process.cwd();
+
+          const execResult = await new Promise((resolve) => {
+            let output = '';
+            const append = (ev) => {
+              if (ev?.text) output += ev.text;
+              else if (ev?.data?.text) output += ev.data.text;
+            };
+            if (cmd.type === 'agy_run') {
+              this.agyRunner.startAgyRun({
+                prompt: String(cmd.prompt || cmd.command || ''),
+                cwd,
+                model: cmd.model || null,
+                effort: cmd.effort || null,
+                mode: cmd.mode || 'plan',
+                onEvent: append,
+                onClose: ({ exitCode }) => resolve({ exitCode: exitCode ?? 0, output }),
+              });
+            } else {
+              this.agyRunner.startShellCommand({
+                command: String(cmd.command || cmd.prompt || ''),
+                cwd,
+                onEvent: append,
+                onClose: ({ exitCode }) => resolve({ exitCode: exitCode ?? 0, output }),
+              });
+            }
+          });
+
+          const resUp = await this.drive.upsertJsonFile(commandsRootId, resultFileName, {
+            id: cmdId,
+            status: 'completed',
+            project: cmd.project || null,
+            deviceName: this.config.deviceName,
+            exitCode: execResult.exitCode,
+            output: execResult.output.slice(-32000),
+            finishedAtIso: new Date().toISOString(),
+          });
+          this.markSelfUpload(resUp?.id);
+
+          const doneMark = await this.drive.upsertJsonFile(commandsRootId, file.name, {
+            ...cmd,
+            status: 'completed',
+            pickedBy: this.config.deviceName,
+            exitCode: execResult.exitCode,
+            finishedAtIso: new Date().toISOString(),
+          });
+          this.markSelfUpload(doneMark?.id);
+
+          // Sync any code changes made by agy/build back to Drive immediately!
+          if (proj) {
+            this.syncQueue.add(proj.name);
+          }
+          processed++;
+        } catch (err) {
+          log.warn(`Lỗi thực thi Cloud Command ${file.name}:`, err.message);
+        }
+      }
+    } catch (err) {
+      log.warn('Lỗi kiểm tra Cloud Commands:', err.message);
+    } finally {
+      this.isProcessingCommands = false;
+    }
+    return processed;
+  }
+
+  /**
+   * Ultra-lightweight Google Drive Changes API poller (1 request every 7 seconds).
+   * Detects Android edits & incoming Cloud Commands near real-time without hammering Drive tree listings!
+   */
+  async pollDriveChanges() {
+    if (!this.drive.auth.isSignedIn() || this.isSyncing || this.isPollingChanges) return;
+    if (typeof this.drive.getChangesStartPageToken !== 'function') return;
+
+    this.isPollingChanges = true;
+    try {
+      let pageToken = this.stateStore.getChangesPageToken();
+      if (!pageToken) {
+        pageToken = await this.drive.getChangesStartPageToken();
+        if (pageToken) {
+          this.stateStore.setChangesPageToken(pageToken);
+          this.lastSummary.changesApiActive = true;
+        }
+        return;
+      }
+
+      const { changes, newStartPageToken } = await this.drive.listChanges(pageToken);
+      if (newStartPageToken && newStartPageToken !== pageToken) {
+        this.stateStore.setChangesPageToken(newStartPageToken);
+      }
+      this.lastSummary.changesApiActive = true;
+
+      if (!changes.length) return;
+
+      const { projectsRootId, commandsRootId } = await this.ensureDriveRoots();
+      const externalChanges = changes.filter((ch) => !this.isRecentSelfUpload(ch.fileId));
+      if (!externalChanges.length) return;
+
+      // Check if any Cloud Command arrived from Android
+      const hasCommandChange = externalChanges.some((ch) => {
+        const parents = ch.file?.parents || [];
+        const name = ch.file?.name || '';
+        return parents.includes(commandsRootId) || /^cmd-[^/]+\.json$/i.test(name);
+      });
+      if (hasCommandChange) {
+        await this.processPendingCloudCommands();
+      }
+
+      // Map changed file IDs/parents back to affected project(s) for surgical sync!
+      const folderIdToProject = new Map();
+      const fileIdToProject = new Map();
+      for (const [projName, projData] of Object.entries(this.stateStore.state.projects || {})) {
+        if (projData.driveFolderId) folderIdToProject.set(projData.driveFolderId, projName);
+        for (const rec of Object.values(projData.files || {})) {
+          if (rec?.driveFileId) fileIdToProject.set(rec.driveFileId, projName);
+        }
+      }
+
+      const affectedProjects = new Set();
+      let needFullDiscover = false;
+
+      for (const ch of externalChanges) {
+        const f = ch.file;
+        const name = f?.name || '';
+        if (name === 'registry.json' || name === 'accounts.json' || name === 'catalog.json' || /^cmd-|^res-/.test(name)) {
+          continue;
+        }
+        if (fileIdToProject.has(ch.fileId)) {
+          affectedProjects.add(fileIdToProject.get(ch.fileId));
+          continue;
+        }
+        const parents = f?.parents || [];
+        if (parents.includes(projectsRootId)) {
+          needFullDiscover = true;
+          continue;
+        }
+        let matched = false;
+        for (const p of parents) {
+          if (folderIdToProject.has(p)) {
+            affectedProjects.add(folderIdToProject.get(p));
+            matched = true;
+          }
+        }
+        if (!matched && f && !f.trashed && f.mimeType !== FOLDER_MIME) {
+          // Changed file in a nested subfolder of a project -> reconcile cleanly
+          needFullDiscover = true;
+        }
+      }
+
+      if (needFullDiscover) {
+        log.info(`Drive Changes API phát hiện thay đổi mới từ Android (${externalChanges.length} mục) — đang đồng bộ kéo về PC…`);
+        await this.syncAll({ pullFirst: true });
+      } else if (affectedProjects.size > 0) {
+        const names = Array.from(affectedProjects);
+        log.info(`Drive Changes API phát hiện sửa đổi từ Android tại: ${names.join(', ')}`);
+        await this.syncProjects(names, { pullFirst: true });
+      }
+    } catch (err) {
+      log.warn('Drive Changes API poll lỗi (sẽ thử lại):', err.message);
+    } finally {
+      this.isPollingChanges = false;
+    }
+  }
+
+  async syncAll({ pullFirst = false } = {}) {
     if (!this.drive.auth.isSignedIn()) {
       this.lastSummary.status = 'unauthenticated';
       this.lastSummary.error = 'Chưa đăng nhập Google Drive';
@@ -138,6 +434,7 @@ export class DriveSyncEngine extends EventEmitter {
     }
 
     this.isSyncing = true;
+    if (pullFirst) this.watcher?.setPaused?.(true);
     this.emit('syncStatus', { status: 'syncing' });
 
     const totals = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: 0 };
@@ -155,7 +452,7 @@ export class DriveSyncEngine extends EventEmitter {
         this.publishModelCatalog(),
       ]);
 
-      // Also check remote projects created on Android while PC was off!
+      // Check remote projects created on Android while PC was off!
       const remoteProjectFolders = (await this.drive.listChildren(projectsRootId))
         .filter((f) => f.mimeType === FOLDER_MIME);
 
@@ -173,22 +470,24 @@ export class DriveSyncEngine extends EventEmitter {
         }
       }
 
-      // Phase 1: Register ALL project folders on Google Drive immediately (< 2s)
-      // so Android sees every project right away without waiting for large uploads!
+      // Phase 1: Register ALL project folders + publish registry.json (< 2s)
       const orderedProjects = Array.from(localByName.values()).sort((a, b) => a.name.localeCompare(b.name));
       await runWithConcurrency(orderedProjects, 5, async (project) => {
         try {
-          await this.drive.ensureFolder(projectsRootId, project.name);
+          const fid = await this.drive.ensureFolder(projectsRootId, project.name);
+          const st = this.stateStore.getProject(project.name);
+          if (!st.driveFolderId) st.driveFolderId = fid;
         } catch (err) {
           log.warn(`Không thể tạo thư mục Drive cho [${project.name}]:`, err.message);
         }
       });
+      await this.publishRegistry(orderedProjects);
 
-      // Phase 2: Sync files per project with full fault isolation (never let 1 project block others)
+      // Phase 2: Sync files per project with full fault isolation & Sync Lock
       const projectSummaries = [];
       for (const project of orderedProjects) {
         try {
-          const res = await this.syncSingleProject(project.name, project.localPath, projectsRootId);
+          const res = await this.syncSingleProject(project.name, project.localPath, projectsRootId, { pullFirst });
           totals.uploaded += res.uploaded;
           totals.downloaded += res.downloaded;
           totals.deleted += res.deleted;
@@ -206,12 +505,28 @@ export class DriveSyncEngine extends EventEmitter {
         }
       }
 
+      await this.publishRegistry(orderedProjects);
       await this.publishDeviceHeartbeat();
+      await this.processPendingCloudCommands();
+
+      // Seed Drive Changes API page token if not yet initialized
+      if (!this.stateStore.getChangesPageToken() && typeof this.drive.getChangesStartPageToken === 'function') {
+        try {
+          const tok = await this.drive.getChangesStartPageToken();
+          if (tok) {
+            this.stateStore.setChangesPageToken(tok);
+            this.lastSummary.changesApiActive = true;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
 
       this.lastSummary = {
         status: projectErrors.length > 0 && projectSummaries.length === 0 ? 'error' : 'synced',
         lastSyncAt: new Date().toISOString(),
         ...totals,
+        changesApiActive: Boolean(this.stateStore.getChangesPageToken()),
         error: projectErrors.length > 0 ? projectErrors.join(' | ') : null,
         projects: projectSummaries,
       };
@@ -230,6 +545,7 @@ export class DriveSyncEngine extends EventEmitter {
       };
       this.emit('syncStatus', this.lastSummary);
     } finally {
+      if (pullFirst) this.watcher?.setPaused?.(false);
       this.isSyncing = false;
       if (this.syncQueue.size > 0) {
         const pending = Array.from(this.syncQueue);
@@ -241,7 +557,7 @@ export class DriveSyncEngine extends EventEmitter {
     return this.lastSummary;
   }
 
-  async syncProjects(projectNames) {
+  async syncProjects(projectNames, { pullFirst = false } = {}) {
     if (!this.drive.auth.isSignedIn()) return;
     if (this.isSyncing) {
       for (const name of projectNames) this.syncQueue.add(name);
@@ -257,7 +573,7 @@ export class DriveSyncEngine extends EventEmitter {
         const proj = discovered.get(name);
         if (!proj) continue;
         try {
-          const res = await this.syncSingleProject(proj.name, proj.localPath, projectsRootId);
+          const res = await this.syncSingleProject(proj.name, proj.localPath, projectsRootId, { pullFirst });
           if (res.uploaded + res.downloaded + res.deleted > 0) {
             log.info(`Dự án [${name}]: ↑${res.uploaded} ↓${res.downloaded} ×${res.deleted} !${res.conflicts}`);
           }
@@ -265,6 +581,7 @@ export class DriveSyncEngine extends EventEmitter {
           log.error(`Lỗi đồng bộ dự án [${name}]:`, projErr.message);
         }
       }
+      await this.publishRegistry();
       this.lastSummary.status = 'synced';
       this.lastSummary.lastSyncAt = new Date().toISOString();
       this.lastSummary.error = null;
@@ -281,8 +598,9 @@ export class DriveSyncEngine extends EventEmitter {
 
   /**
    * True 2-way sync between a local project folder and Google Drive `projects/<projectName>`.
+   * Uses Watcher Sync Lock on every Drive -> PC write and respects Startup Pull-First reconciliation.
    */
-  async syncSingleProject(projectName, localPath, projectsRootId) {
+  async syncSingleProject(projectName, localPath, projectsRootId, { pullFirst = false } = {}) {
     const driveFolderId = await this.drive.ensureFolder(projectsRootId, projectName);
     const prevState = this.stateStore.getProject(projectName);
 
@@ -342,6 +660,7 @@ export class DriveSyncEngine extends EventEmitter {
       try {
         if (local && !remote) {
           if (base && base.md5 === local.md5) {
+            this.watcher?.lockPath?.(projectName, relPath, 6000);
             try {
               fs.unlinkSync(fullLocalPath);
               deleted++;
@@ -351,11 +670,13 @@ export class DriveSyncEngine extends EventEmitter {
             this.stateStore.removeFileRecord(projectName, relPath);
           } else {
             const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, null);
+            this.markSelfUpload(up?.id);
             this.stateStore.setFileRecord(projectName, relPath, {
               driveFileId: up.id,
               md5: up.md5Checksum || local.md5,
               mtimeMs: local.mtimeMs,
               remoteModifiedTime: up.modifiedTime,
+              modifiedBy: 'windows',
             });
             uploaded++;
             dirtySaves++;
@@ -363,10 +684,12 @@ export class DriveSyncEngine extends EventEmitter {
         } else if (!local && remote) {
           if (base && base.md5 === remote.md5Checksum) {
             await this.drive.trashFile(remote.id);
+            this.markSelfUpload(remote.id);
             this.stateStore.removeFileRecord(projectName, relPath);
             deleted++;
             dirtySaves++;
           } else {
+            this.watcher?.lockPath?.(projectName, relPath, 6000);
             await this.drive.downloadFileToPath(remote.id, fullLocalPath);
             const stat = fs.statSync(fullLocalPath);
             const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
@@ -375,6 +698,7 @@ export class DriveSyncEngine extends EventEmitter {
               md5,
               mtimeMs: stat.mtimeMs,
               remoteModifiedTime: remote.modifiedTime,
+              modifiedBy: 'android',
             });
             downloaded++;
             dirtySaves++;
@@ -386,6 +710,7 @@ export class DriveSyncEngine extends EventEmitter {
               md5: local.md5,
               mtimeMs: local.mtimeMs,
               remoteModifiedTime: remote.modifiedTime,
+              modifiedBy: base?.modifiedBy || 'windows',
             });
             return;
           }
@@ -395,15 +720,18 @@ export class DriveSyncEngine extends EventEmitter {
 
           if (localChanged && !remoteChanged) {
             const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, remote.id);
+            this.markSelfUpload(up?.id || remote.id);
             this.stateStore.setFileRecord(projectName, relPath, {
               driveFileId: up.id,
               md5: up.md5Checksum || local.md5,
               mtimeMs: local.mtimeMs,
               remoteModifiedTime: up.modifiedTime,
+              modifiedBy: 'windows',
             });
             uploaded++;
             dirtySaves++;
           } else if (!localChanged && remoteChanged) {
+            this.watcher?.lockPath?.(projectName, relPath, 6000);
             await this.drive.downloadFileToPath(remote.id, fullLocalPath);
             const stat = fs.statSync(fullLocalPath);
             const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
@@ -412,10 +740,12 @@ export class DriveSyncEngine extends EventEmitter {
               md5,
               mtimeMs: stat.mtimeMs,
               remoteModifiedTime: remote.modifiedTime,
+              modifiedBy: 'android',
             });
             downloaded++;
             dirtySaves++;
           } else {
+            // Both sides changed offline! Keep conflict backup; on Startup Pull-First prefer remote if newer or equal
             const remoteMs = new Date(remote.modifiedTime).getTime();
             const backupDir = path.join(localPath, '.antigravity-conflict-backup');
             fs.mkdirSync(backupDir, { recursive: true });
@@ -424,7 +754,8 @@ export class DriveSyncEngine extends EventEmitter {
             fs.copyFileSync(fullLocalPath, path.join(backupDir, `${stamp}_${safeName}`));
             conflicts++;
 
-            if (remoteMs >= local.mtimeMs) {
+            if (pullFirst || remoteMs >= local.mtimeMs) {
+              this.watcher?.lockPath?.(projectName, relPath, 6000);
               await this.drive.downloadFileToPath(remote.id, fullLocalPath);
               const stat = fs.statSync(fullLocalPath);
               const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
@@ -433,15 +764,18 @@ export class DriveSyncEngine extends EventEmitter {
                 md5,
                 mtimeMs: stat.mtimeMs,
                 remoteModifiedTime: remote.modifiedTime,
+                modifiedBy: 'android',
               });
               downloaded++;
             } else {
               const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, remote.id);
+              this.markSelfUpload(up?.id || remote.id);
               this.stateStore.setFileRecord(projectName, relPath, {
                 driveFileId: up.id,
                 md5: up.md5Checksum || local.md5,
                 mtimeMs: local.mtimeMs,
                 remoteModifiedTime: up.modifiedTime,
+                modifiedBy: 'windows',
               });
               uploaded++;
             }
@@ -482,26 +816,41 @@ export class DriveSyncEngine extends EventEmitter {
   }
 
   startPeriodicSync() {
-    this.watcher.on('projectChanged', ({ name }) => {
-      this.syncProjects([name]);
-    });
-    this.watcher.on('projectDiscovered', ({ name }) => {
-      this.syncProjects([name]);
-    });
+    if (!this.watcherBound) {
+      this.watcherBound = true;
+      this.watcher.on('projectChanged', ({ name }) => {
+        this.syncProjects([name]);
+      });
+      this.watcher.on('projectDiscovered', ({ name }) => {
+        this.syncProjects([name]);
+      });
+    }
 
-    const intervalMs = Math.max(10, this.config.syncIntervalSeconds || 20) * 1000;
+    // 1. Lightweight Drive Changes API poller every 7 seconds (real-time Android -> PC & Cloud Commands!)
+    if (this.changesTimer) clearInterval(this.changesTimer);
+    this.changesTimer = setInterval(() => {
+      this.pollDriveChanges();
+    }, CHANGES_POLL_MS);
+
+    // 2. Safety full reconciliation heartbeat every 5 minutes (or configured * 6)
+    if (this.timer) clearInterval(this.timer);
+    const fullIntervalMs = Math.max(120, (this.config.syncIntervalSeconds || 20) * 6) * 1000;
     this.timer = setInterval(() => {
       this.syncAll();
-    }, intervalMs);
+    }, fullIntervalMs);
 
-    // Trigger initial sync immediately
-    this.syncAll();
+    // 3. Startup Pull-First Reconciliation (pulls offline Android edits before enabling watcher uploads!)
+    this.syncAll({ pullFirst: true });
   }
 
   stop() {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    if (this.changesTimer) {
+      clearInterval(this.changesTimer);
+      this.changesTimer = null;
     }
   }
 }

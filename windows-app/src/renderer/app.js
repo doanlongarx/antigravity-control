@@ -68,10 +68,12 @@ function renderState(s) {
     : 'Bridge: Đang tắt';
 
   // KPIs
-  $('kpiDriveState').textContent = s.drive.signedIn ? 'Đang hoạt động' : 'Chưa kết nối';
+  $('kpiDriveState').textContent = s.drive.signedIn
+    ? (s.drive.summary?.changesApiActive ? 'Changes API · 7s' : 'Đang hoạt động')
+    : 'Chưa kết nối';
   $('kpiDriveSub').textContent = s.drive.signedIn
-    ? `${s.drive.account?.email || 'Google Account'} · Thư mục ${s.config.driveRootFolderName}/`
-    : 'Vào tab Google Drive & Cài đặt để đăng nhập';
+    ? `${s.drive.account?.email || 'Google Account'} · ${s.config.driveRootFolderName}/ + registry.json & commands/`
+    : 'Vào tab Tài khoản Google (OIDC) để đăng nhập';
 
   $('kpiProjectsCount').textContent = String(s.projects.length);
   $('kpiWatchRoots').textContent = (s.config.watchRoots || []).join(' · ');

@@ -43,6 +43,7 @@ import com.antigravity.control.ui.components.UpdateDialog
 import com.antigravity.control.ui.components.ViewOptionsBottomSheet
 import com.antigravity.control.ui.screens.BridgeTerminalScreen
 import com.antigravity.control.ui.screens.FilesEditorScreen
+import com.antigravity.control.ui.screens.GitHubCiScreen
 import com.antigravity.control.ui.screens.GoogleSignInScreen
 import com.antigravity.control.ui.screens.HomeScreen
 import com.antigravity.control.ui.screens.PreviewScreen
@@ -64,6 +65,7 @@ sealed class ActiveRoute {
     data object Settings : ActiveRoute()
     data object GoogleSignIn : ActiveRoute()
     data object Quota : ActiveRoute()
+    data class GitHubCi(val repo: String) : ActiveRoute()
 }
 
 @Composable
@@ -236,6 +238,11 @@ fun AntigravityControlRoot(
                                 },
                                 onOpenReviewChanges = { route = ActiveRoute.Diff(activeProjectName) },
                                 onOpenTerminal = { route = ActiveRoute.Terminal },
+                                onOpenGitHubCi = {
+                                    val repo = ui.projects.find { it.name == activeProjectName }?.githubRepo
+                                        ?: settings.githubRepo
+                                    route = ActiveRoute.GitHubCi(repo)
+                                },
                                 onOpenQrScanner = { route = ActiveRoute.QrScanner },
                                 onSelectProject = { proj ->
                                     if (proj != null) viewModel.selectAndEnsureProjectSynced(proj)
@@ -344,6 +351,11 @@ fun AntigravityControlRoot(
                             },
                             onOpenReviewChanges = { route = ActiveRoute.Diff(activeProjectName) },
                             onOpenTerminal = { route = ActiveRoute.Terminal },
+                            onOpenGitHubCi = {
+                                val repo = ui.projects.find { it.name == activeProjectName }?.githubRepo
+                                    ?: settings.githubRepo
+                                route = ActiveRoute.GitHubCi(repo)
+                            },
                             onOpenQrScanner = { route = ActiveRoute.QrScanner },
                             onSelectProject = { proj ->
                                 if (proj != null) viewModel.selectAndEnsureProjectSynced(proj)
@@ -580,16 +592,51 @@ private fun SecondaryPaneContent(
             showBackButton = showBackButton
         )
 
-        is ActiveRoute.Diff -> ReviewChangesScreen(
-            projectName = route.projectName,
-            diffs = ui.currentDiffs,
-            onRefresh = { viewModel.loadProjectDiffs(route.projectName) },
-            onViewFile = { path -> onNavigate(ActiveRoute.Files(route.projectName, path)) },
-            onRevertFile = { path -> viewModel.revertProjectFile(route.projectName, path) },
-            onPushAllToDrive = { viewModel.pushProjectToDrive(route.projectName) },
-            onBack = onBack,
-            showBackButton = showBackButton
-        )
+        is ActiveRoute.Diff -> {
+            val projInfo = ui.projects.find { it.name == route.projectName }
+            val defaultRepo = projInfo?.githubRepo?.takeIf { it.isNotBlank() } ?: settings.githubRepo
+            val defaultBranch = projInfo?.gitBranch?.takeIf { it.isNotBlank() } ?: "main"
+            ReviewChangesScreen(
+                projectName = route.projectName,
+                diffs = ui.currentDiffs,
+                conflicts = ui.currentConflicts,
+                defaultGithubRepo = defaultRepo,
+                defaultGitBranch = defaultBranch,
+                isPushingGitHub = ui.isPushingGitHub,
+                isResolvingConflict = ui.isResolvingConflict,
+                onRefresh = { viewModel.loadProjectDiffs(route.projectName) },
+                onViewFile = { path -> onNavigate(ActiveRoute.Files(route.projectName, path)) },
+                onRevertFile = { path -> viewModel.revertProjectFile(route.projectName, path) },
+                onPushAllToDrive = { viewModel.pushProjectToDrive(route.projectName) },
+                onCommitAndPushGitHub = { repo, branch, msg ->
+                    viewModel.commitAndPushProjectToGitHub(route.projectName, repo, branch, msg)
+                },
+                onOpenGitHubCi = { repo -> onNavigate(ActiveRoute.GitHubCi(repo.ifBlank { settings.githubRepo })) },
+                onResolveConflict = { conflict, strategy ->
+                    viewModel.resolveProjectConflict(route.projectName, conflict, strategy)
+                },
+                onBack = onBack,
+                showBackButton = showBackButton
+            )
+        }
+
+        is ActiveRoute.GitHubCi -> {
+            val ctx = LocalContext.current
+            GitHubCiScreen(
+                initialRepo = route.repo.ifBlank { settings.githubRepo },
+                runs = ui.githubRuns,
+                releases = ui.githubReleases,
+                isLoading = ui.isLoadingGitHubCi,
+                onRefresh = { repo -> viewModel.refreshGitHubCi(repo) },
+                onOpenUrl = { url ->
+                    if (url.startsWith("http")) {
+                        CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, Uri.parse(url))
+                    }
+                },
+                onBack = onBack,
+                showBackButton = showBackButton
+            )
+        }
 
         is ActiveRoute.Preview -> PreviewScreen(
             title = route.title,
@@ -601,10 +648,12 @@ private fun SecondaryPaneContent(
         is ActiveRoute.Terminal -> BridgeTerminalScreen(
             onlinePc = settings.pairedComputers.find { it.id == ui.selectedDeviceId && it.isOnline }
                 ?: settings.pairedComputers.firstOrNull { it.isOnline },
+            driveSignedIn = settings.isDriveSignedIn(),
             selectedProject = ui.selectedProjectName,
             output = ui.terminalOutput,
             isRunning = ui.terminalRunning,
             onRunCommand = { pc, proj, cmd -> viewModel.runBridgeTerminalCommand(pc, proj, cmd) },
+            onRunCloudCommand = { proj, cmd, type -> viewModel.runCloudDriveCommand(proj, cmd, type) },
             onStop = { viewModel.stopBridgeTerminal() },
             onBack = onBack
         )

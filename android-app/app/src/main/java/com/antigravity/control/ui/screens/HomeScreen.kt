@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -100,6 +101,7 @@ fun HomeScreen(
     onOpenProjectFiles: (String) -> Unit = { onOpenFiles() },
     onOpenReviewChanges: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenGitHubCi: () -> Unit = {},
     onOpenQrScanner: () -> Unit,
     onSelectProject: (String?) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -330,14 +332,17 @@ fun HomeScreen(
                 highlight = totalDirtyFiles > 0,
                 onClick = onOpenReviewChanges
             )
-            if (onlinePc != null) {
-                QuickActionPill(
-                    icon = Icons.Outlined.Terminal,
-                    label = "Build · ${onlinePc.name}",
-                    highlight = true,
-                    onClick = onOpenTerminal
-                )
-            }
+            QuickActionPill(
+                icon = Icons.Outlined.RocketLaunch,
+                label = "CI/CD GitHub",
+                onClick = onOpenGitHubCi
+            )
+            QuickActionPill(
+                icon = Icons.Outlined.Terminal,
+                label = if (onlinePc != null) "Build · ${onlinePc.name}" else "Lệnh PC / 4G",
+                highlight = onlinePc != null,
+                onClick = onOpenTerminal
+            )
             QuickActionPill(
                 icon = Icons.Outlined.QrCodeScanner,
                 label = "Quét QR",
@@ -733,12 +738,18 @@ private fun ProjectWorkspaceCard(
         ) {
             Text(
                 text = when {
+                    project.conflictCount > 0 -> "⚠️ ${project.conflictCount} xung đột"
                     project.fileCount > 0 && project.dirtyCount > 0 -> "${project.fileCount} tệp · +${project.dirtyCount} sửa"
-                    project.fileCount > 0 -> "${project.fileCount} tệp · ${project.source}"
+                    project.fileCount > 0 -> "${project.fileCount} tệp · ${project.gitBranch ?: project.source}"
+                    project.remoteFileCount > 0 -> "${project.remoteFileCount} tệp Drive · Chạm tải"
                     else -> "Chạm để tải từ Drive"
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (project.fileCount > 0) cs.onSurfaceVariant else cs.primary,
+                color = when {
+                    project.conflictCount > 0 -> AgyColors.NeedsYouOrange
+                    project.fileCount > 0 -> cs.onSurfaceVariant
+                    else -> cs.primary
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)

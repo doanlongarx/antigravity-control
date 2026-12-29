@@ -9,14 +9,24 @@ export class SyncStateStore {
 
   load() {
     if (!fs.existsSync(this.statePath)) {
-      return { projects: {}, lastFullSyncAt: null };
+      return { projects: {}, lastFullSyncAt: null, driveChangesPageToken: null };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
-      return { projects: {}, lastFullSyncAt: null, ...parsed };
+      return { projects: {}, lastFullSyncAt: null, driveChangesPageToken: null, ...parsed };
     } catch {
-      return { projects: {}, lastFullSyncAt: null };
+      return { projects: {}, lastFullSyncAt: null, driveChangesPageToken: null };
     }
+  }
+
+  getChangesPageToken() {
+    return this.state.driveChangesPageToken || null;
+  }
+
+  setChangesPageToken(token) {
+    if (!token) return;
+    this.state.driveChangesPageToken = String(token);
+    this.save();
   }
 
   save() {

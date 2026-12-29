@@ -19,6 +19,33 @@ export class WorkspaceFileWatcher extends EventEmitter {
     this.watchers = new Map();
     this.timers = new Map();
     this.knownProjects = new Map();
+    this.pathLocks = new Map(); // "projectName/relPath" -> expiresAtMs (Sync Lock against feedback loops)
+    this.paused = false;
+  }
+
+  setPaused(paused) {
+    this.paused = Boolean(paused);
+  }
+
+  /**
+   * Temporarily locks a file path while Drive -> PC download writes to disk
+   * so fs.watch never mistakes an incoming Android edit for a new PC edit!
+   */
+  lockPath(projectName, relPath, ttlMs = 6000) {
+    const key = `${projectName}/${String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '')}`;
+    this.pathLocks.set(key, Date.now() + ttlMs);
+  }
+
+  isPathLocked(projectName, relPath) {
+    const now = Date.now();
+    const key = `${projectName}/${String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '')}`;
+    const exp = this.pathLocks.get(key);
+    if (!exp) return false;
+    if (now > exp) {
+      this.pathLocks.delete(key);
+      return false;
+    }
+    return true;
   }
 
   discoverProjects() {
@@ -94,7 +121,11 @@ export class WorkspaceFileWatcher extends EventEmitter {
             this.emit('projectDiscovered', { name: projectName, root, localPath: projectPath });
           }
 
+          if (this.paused) return;
           const relInsideProject = parts.slice(1).join('/');
+          if (relInsideProject && this.isPathLocked(projectName, relInsideProject)) {
+            return;
+          }
           if (relInsideProject) {
             const filter = new IgnoreFilter({
               projectRoot: projectPath,

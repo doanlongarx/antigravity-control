@@ -12,6 +12,7 @@ import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner } from '../src/bridge/agyRunner.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
+import { parseGithubRepoFromRemote } from '../src/bridge/gitService.js';
 import { parseAgyModelsOutput, parseOfficialModelsMarkdown } from '../src/models/modelCatalog.js';
 import {
   buildOidcAuthorizeUrl,
@@ -122,6 +123,19 @@ class MockDriveClient {
   async upsertJsonFile(parentId, fileName, obj) {
     const existing = (await this.listChildren(parentId)).find((c) => c.name === fileName);
     return this.uploadFile(parentId, fileName, Buffer.from(JSON.stringify(obj)), existing?.id || null);
+  }
+
+  async downloadJsonFile(fileId) {
+    const node = this.nodes.get(fileId);
+    return JSON.parse(node.buf.toString('utf8'));
+  }
+
+  async getChangesStartPageToken() {
+    return 'tok_1';
+  }
+
+  async listChanges(pageToken) {
+    return { changes: this.mockChanges || [], newStartPageToken: `${pageToken}_next` };
   }
 }
 
@@ -404,4 +418,67 @@ test('DriveAuth OIDC builds PKCE+nonce URL, validates JWT id_token, and imports 
   assert.equal(imported.clientType, 'desktop');
   assert.equal(isKnownAndroidClientId(ANDROID_ONLY_CLIENT_ID), true);
   assert.equal(isKnownAndroidClientId(clientId), false);
+});
+
+test('Sync Lock prevents Watcher feedback loop, Git remote parses GitHub repo, and registry.json + Cloud Commands work', async () => {
+  assert.equal(parseGithubRepoFromRemote('https://github.com/doanlongarx/antigravity-control.git'), 'doanlongarx/antigravity-control');
+  assert.equal(parseGithubRepoFromRemote('git@github.com:doanlongarx/HiFiHubTV.git'), 'doanlongarx/HiFiHubTV');
+  assert.equal(parseGithubRepoFromRemote(''), null);
+
+  const root = createTempDir('agy-wave12-');
+  const projDir = path.join(root, 'TestProj');
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'README.md'), '# Test\n');
+
+  const config = {
+    deviceId: 'pc-wave-test',
+    deviceName: 'WaveTestPC',
+    watchRoots: [root],
+    driveRootFolderName: 'AntigravityControl',
+    extraIgnorePatterns: [],
+    maxFileSizeMB: 10,
+    bridge: { port: 0, token: 'tok' },
+  };
+  const watcher = new WorkspaceFileWatcher(config);
+  watcher.lockPath('TestProj', 'README.md', 5000);
+  assert.equal(watcher.isPathLocked('TestProj', 'README.md'), true);
+  assert.equal(watcher.isPathLocked('TestProj', 'other.txt'), false);
+
+  const drive = new MockDriveClient();
+  const agyRunner = new AgyRunner(config);
+  const engine = new DriveSyncEngine({ config, driveClient: drive, watcher, agyRunner });
+  engine.stateStore = new SyncStateStore(path.join(root, '.state.json'));
+
+  const summary = await engine.syncAll({ pullFirst: true });
+  assert.equal(summary.status, 'synced');
+
+  // Verify registry.json was published
+  const rootFolder = Array.from(drive.nodes.values()).find((n) => n.name === 'AntigravityControl');
+  const regNode = Array.from(drive.nodes.values()).find((n) => n.parentId === rootFolder.id && n.name === 'registry.json');
+  assert.ok(regNode, 'registry.json should be published on Drive');
+  const registry = JSON.parse(regNode.buf.toString('utf8'));
+  assert.equal(registry.projects.length, 1);
+  assert.equal(registry.projects[0].name, 'TestProj');
+
+  // Verify Cloud Command Queue execution (Android 4G -> Drive commands/ -> PC executes -> res-*.json)
+  const cmdsFolder = Array.from(drive.nodes.values()).find((n) => n.parentId === rootFolder.id && n.name === 'commands');
+  assert.ok(cmdsFolder, 'commands folder should exist on Drive');
+  await drive.upsertJsonFile(cmdsFolder.id, 'cmd-abc123.json', {
+    id: 'abc123',
+    type: 'shell_exec',
+    project: 'TestProj',
+    command: 'echo CLOUD_CMD_OK',
+    status: 'pending',
+  });
+  const count = await engine.processPendingCloudCommands();
+  assert.equal(count, 1);
+
+  const resNode = Array.from(drive.nodes.values()).find((n) => n.parentId === cmdsFolder.id && n.name === 'res-abc123.json');
+  assert.ok(resNode, 'res-abc123.json result should be written to Drive');
+  const resPayload = JSON.parse(resNode.buf.toString('utf8'));
+  assert.equal(resPayload.status, 'completed');
+  assert.equal(resPayload.exitCode, 0);
+  assert.ok(resPayload.output.includes('CLOUD_CMD_OK'));
+
+  fs.rmSync(root, { recursive: true, force: true });
 });

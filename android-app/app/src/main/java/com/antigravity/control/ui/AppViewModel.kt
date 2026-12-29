@@ -9,11 +9,15 @@ import androidx.lifecycle.viewModelScope
 import com.antigravity.control.AntigravityApp
 import com.antigravity.control.BuildConfig
 import com.antigravity.control.data.ai.ApprovalDecision
+import com.antigravity.control.data.github.GitHubFileChange
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ChatMessage
+import com.antigravity.control.data.model.ConflictRecord
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.DiscoveredQuotaHost
+import com.antigravity.control.data.model.GitHubReleaseSummary
+import com.antigravity.control.data.model.GitHubWorkflowRun
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PairedComputer
@@ -55,6 +59,12 @@ data class UiState(
     val snackbarMessage: String? = null,
     val activeThreadId: String? = null,
     val currentDiffs: List<DiffFile> = emptyList(),
+    val currentConflicts: List<ConflictRecord> = emptyList(),
+    val isResolvingConflict: Boolean = false,
+    val isPushingGitHub: Boolean = false,
+    val isLoadingGitHubCi: Boolean = false,
+    val githubRuns: List<GitHubWorkflowRun> = emptyList(),
+    val githubReleases: List<GitHubReleaseSummary> = emptyList(),
     val terminalOutput: String = "",
     val terminalRunning: Boolean = false,
     val unlockedPcIds: Set<String> = emptySet(),
@@ -84,6 +94,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val pendingApprovals = mutableMapOf<String, CompletableDeferred<ApprovalDecision>>()
     private var terminalSocket: WebSocket? = null
     private var terminalRunId: String? = null
+    private var cloudCommandJob: Job? = null
     private var updateDownloadJob: Job? = null
 
     init {
@@ -95,6 +106,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshQuotaAll(silent = true)
         refreshModelCatalog(silent = true)
+        if (settings.value.isDriveSignedIn()) {
+            viewModelScope.launch {
+                runCatching { app.driveSyncManager.syncRegistryFast { refreshLocalProjects() } }
+            }
+        }
     }
 
     private fun observeNotificationDirectReplies() {
@@ -322,7 +338,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     refreshLocalProjects()
                     refreshPcHealth()
                     refreshModelCatalog(silent = true)
-                    val msg = "Đồng bộ Drive xong: ${summary.projectsSynced} dự án (↓${summary.downloaded} ↑${summary.uploaded})"
+                    val conflictNote = if (summary.conflicts > 0) " · ⚠️ ${summary.conflicts} xung đột cần xử lý" else ""
+                    val msg = "Đồng bộ Drive xong: ${summary.projectsSynced} dự án (↓${summary.downloaded} ↑${summary.uploaded})$conflictNote"
                     _ui.update { it.copy(isSyncingDrive = false, syncStatusBanner = null) }
                     showMessage(msg)
                 }
@@ -507,7 +524,169 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 app.workspaceStorage.computeProjectDiffs(projectName)
             }
-            _ui.update { it.copy(currentDiffs = diffs) }
+            val conflicts = app.workspaceStorage.loadManifest(projectName)?.conflicts.orEmpty()
+            _ui.update { it.copy(currentDiffs = diffs, currentConflicts = conflicts) }
+        }
+    }
+
+    fun resolveProjectConflict(projectName: String, conflict: ConflictRecord, strategy: String) {
+        if (_ui.value.isResolvingConflict) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isResolvingConflict = true) }
+            runCatching {
+                val merged = if (strategy == "AI_MERGE") {
+                    val androidContent = app.workspaceStorage.readWorkingFile(projectName, conflict.relPath)
+                    val pcContent = app.workspaceStorage.readWorkingFile(projectName, conflict.conflictCopyPath)
+                    app.geminiAgentEngine.mergeConflictWithAi(
+                        filePath = conflict.relPath,
+                        androidContent = androidContent,
+                        pcContent = pcContent,
+                        model = settings.value.defaultModel
+                    )
+                } else null
+                app.driveSyncManager.resolveConflict(projectName, conflict, strategy, merged)
+            }.onSuccess {
+                refreshLocalProjects()
+                loadProjectDiffs(projectName)
+                _ui.update { it.copy(isResolvingConflict = false) }
+                val label = when (strategy) {
+                    "AI_MERGE" -> "AI đã gộp & đẩy lên Drive"
+                    "KEEP_REMOTE" -> "Đã giữ bản PC Windows"
+                    else -> "Đã giữ bản Android & đẩy lên Drive"
+                }
+                showMessage("$label: ${conflict.relPath}")
+            }.onFailure { err ->
+                _ui.update { it.copy(isResolvingConflict = false) }
+                showMessage("Lỗi xử lý xung đột: ${err.message}")
+            }
+        }
+    }
+
+    fun commitAndPushProjectToGitHub(projectName: String, repo: String, branch: String, message: String) {
+        if (_ui.value.isPushingGitHub) return
+        val token = settings.value.githubToken.trim()
+        if (token.isBlank()) {
+            showMessage("Hãy nhập GitHub Personal Access Token (PAT) trong Cài đặt > mục 5 để Push GitHub.")
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isPushingGitHub = true) }
+            val diffs = withContext(Dispatchers.IO) { app.workspaceStorage.computeProjectDiffs(projectName) }
+            val changes = withContext(Dispatchers.IO) {
+                diffs.map { d ->
+                    if (d.status == "DELETED") {
+                        GitHubFileChange(path = d.path, contentBytes = null, deleted = true)
+                    } else {
+                        val bytes = app.workspaceStorage.readWorkingBytes(projectName, d.path)
+                        GitHubFileChange(path = d.path, contentBytes = bytes, deleted = false)
+                    }
+                }
+            }
+            val res = app.gitHubApiClient.commitAndPushChanges(
+                repoInput = repo,
+                branchInput = branch,
+                commitMessage = message,
+                token = token,
+                changes = changes
+            )
+            _ui.update { it.copy(isPushingGitHub = false) }
+            res.onSuccess { pushed ->
+                // Save discovered repo & branch into project manifest and sync Drive too!
+                withContext(Dispatchers.IO) {
+                    val m = app.workspaceStorage.loadManifest(projectName)
+                    if (m != null) {
+                        app.workspaceStorage.saveManifest(m.copy(githubRepo = repo, gitBranch = branch))
+                    }
+                }
+                if (settings.value.isDriveSignedIn()) {
+                    pushProjectToDrive(projectName)
+                }
+                refreshLocalProjects()
+                showMessage("Đã Commit & Push ${pushed.filesCommitted} tệp lên $repo (${pushed.commitSha.take(7)})!")
+            }.onFailure { err ->
+                showMessage("Push GitHub thất bại: ${err.message}")
+            }
+        }
+    }
+
+    fun refreshGitHubCi(repo: String) {
+        if (repo.isBlank()) return
+        val token = settings.value.githubToken.trim()
+        viewModelScope.launch {
+            _ui.update { it.copy(isLoadingGitHubCi = true) }
+            val runsRes = app.gitHubApiClient.listWorkflowRuns(repo, token)
+            val relRes = app.gitHubApiClient.listReleases(repo, token)
+            _ui.update {
+                it.copy(
+                    isLoadingGitHubCi = false,
+                    githubRuns = runsRes.getOrDefault(it.githubRuns),
+                    githubReleases = relRes.getOrDefault(it.githubReleases)
+                )
+            }
+            runsRes.onFailure { err -> showMessage("Không tải được GitHub Actions: ${err.message}") }
+        }
+    }
+
+    fun runCloudDriveCommand(projectName: String?, command: String, type: String = "shell_exec") {
+        if (!settings.value.isDriveSignedIn()) {
+            showMessage("Hãy đăng nhập Google Drive để gửi lệnh qua Cloud Command Queue (4G).")
+            return
+        }
+        stopBridgeTerminal()
+        cloudCommandJob = viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    terminalRunning = true,
+                    terminalOutput = "☁️ [Cloud Queue · Google Drive 4G]\n$ $command\n[Dự án: ${projectName ?: "Root"} | Kiểu: $type]\n⏳ Đang gửi lệnh lên Google Drive/commands/…\n"
+                )
+            }
+            runCatching {
+                val modelId = if (type == "agy_run") {
+                    app.modelCatalogManager.resolveCliModelId(settings.value.defaultModel, settings.value.defaultEffort)
+                } else null
+                val cmdId = app.driveSyncManager.submitCloudCommand(
+                    projectName = projectName,
+                    command = command,
+                    type = type,
+                    model = modelId,
+                    effort = settings.value.defaultEffort
+                )
+                _ui.update {
+                    it.copy(terminalOutput = it.terminalOutput + "✓ Đã xếp hàng lệnh #$cmdId — chờ PC nhận qua Drive Changes API (~7 giây)…\n")
+                }
+                var finished = false
+                for (tick in 1..40) {
+                    kotlinx.coroutines.delay(4500L)
+                    val res = app.driveSyncManager.pollCloudCommandResult(cmdId)
+                    if (res != null) {
+                        _ui.update {
+                            it.copy(
+                                terminalRunning = false,
+                                terminalOutput = it.terminalOutput +
+                                    "\n[PC: ${res.deviceName} · Exit code: ${res.exitCode}]\n\n${res.output}\n"
+                            )
+                        }
+                        finished = true
+                        if (!projectName.isNullOrBlank()) pushProjectToDrive(projectName)
+                        break
+                    }
+                }
+                if (!finished) {
+                    _ui.update {
+                        it.copy(
+                            terminalRunning = false,
+                            terminalOutput = it.terminalOutput + "\n⏱ Quá thời gian chờ (3 phút). Lệnh vẫn nằm trên Drive và sẽ chạy ngay khi PC bật Antigravity Control Support.\n"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        terminalRunning = false,
+                        terminalOutput = it.terminalOutput + "\n⚠️ Lỗi gửi Cloud Command: ${err.message}\n"
+                    )
+                }
+            }
         }
     }
 
@@ -826,6 +1005,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopBridgeTerminal() {
+        cloudCommandJob?.cancel()
+        cloudCommandJob = null
         val runId = terminalRunId
         if (runId != null) {
             terminalSocket?.send(app.desktopBridgeClient.buildStopPayload(runId))

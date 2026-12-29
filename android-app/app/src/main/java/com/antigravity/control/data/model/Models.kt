@@ -75,9 +75,12 @@ data class ProjectInfo(
     val name: String,
     val driveFolderId: String? = null,
     val fileCount: Int = 0,
+    val remoteFileCount: Int = 0,
     val dirtyCount: Int = 0,
+    val conflictCount: Int = 0,
     val lastSyncTimeMs: Long = 0L,
     val gitBranch: String? = null,
+    val githubRepo: String? = null,
     val source: String = "Google Drive"
 )
 
@@ -165,7 +168,17 @@ data class DriveSyncFileRecord(
     val relPath: String,
     val driveFileId: String,
     val md5: String,
-    val modifiedTime: String
+    val modifiedTime: String,
+    val modifiedBy: String = "windows"
+)
+
+@Serializable
+data class ConflictRecord(
+    val relPath: String,
+    val conflictCopyPath: String,
+    val remoteFileId: String,
+    val remoteModifiedTime: String,
+    val detectedAtMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -173,7 +186,51 @@ data class DriveProjectManifest(
     val projectName: String,
     val driveFolderId: String,
     val lastSyncMs: Long,
-    val files: Map<String, DriveSyncFileRecord> = emptyMap()
+    val remoteFileCount: Int = 0,
+    val gitBranch: String? = null,
+    val githubRepo: String? = null,
+    val files: Map<String, DriveSyncFileRecord> = emptyMap(),
+    val conflicts: List<ConflictRecord> = emptyList()
+)
+
+@Serializable
+data class GitHubWorkflowRun(
+    val id: Long,
+    val name: String,
+    val status: String, // queued, in_progress, completed
+    val conclusion: String? = null, // success, failure, cancelled
+    val headBranch: String = "",
+    val commitMessage: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+    val htmlUrl: String = ""
+)
+
+@Serializable
+data class GitHubReleaseAssetItem(
+    val name: String,
+    val downloadUrl: String,
+    val sizeBytes: Long = 0L
+)
+
+@Serializable
+data class GitHubReleaseSummary(
+    val tagName: String,
+    val name: String,
+    val publishedAt: String,
+    val htmlUrl: String,
+    val assets: List<GitHubReleaseAssetItem> = emptyList()
+)
+
+@Serializable
+data class CloudCommandResult(
+    val id: String,
+    val status: String,
+    val project: String? = null,
+    val deviceName: String = "",
+    val exitCode: Int = 0,
+    val output: String = "",
+    val finishedAtIso: String = ""
 )
 
 @Serializable

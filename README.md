@@ -33,7 +33,7 @@
 
 ## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
 
-Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.6.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.8.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
 - **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
@@ -47,10 +47,10 @@
   - Cập nhật đúng toàn bộ mô hình Antigravity hiện tại: **Gemini Neon** (`Low / Medium / High / Extra High`, New), **Gemini Carbon**, **Gemini Helium** (New), **Gemini Hydrogen**, **Orchestrator (Gemini Neon & Carbon)**, **Claude Opus 5.5**, **Claude Sonnet 5.5**.
   - **Luôn tự động cập nhật mô hình mới khi Google ra mắt/thay đổi** từ nhiều nguồn đồng thời: `agy models` trên PC → `GET /api/models/catalog` + Google Drive `models/catalog.json` → `https://antigravity.google/api/releases.json` & `docs/models.md` → `https://generativelanguage.googleapis.com/v1beta/models`.
 - **Đăng nhập bằng Google chuẩn OAuth 2.0 / OpenID Connect (OIDC):** Hỗ trợ đầy đủ PKCE S256, `state`, OIDC `nonce`, xác thực JWT `id_token`, tự động nhập tệp `client_secret_*.json` từ Google Cloud Console, tự động quay lại ứng dụng sau khi xác thực qua loopback RFC 8252 và thu hồi token khi đăng xuất.
-- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v5) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
+- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v6) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
-1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.6.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.8.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
 2. Mở **Antigravity Control Support** → tab **Tài khoản Google (OIDC)** → nhập Desktop OAuth Client ID (hoặc bấm **Nhập file JSON từ Google Cloud**) → nhấn **Đăng nhập bằng Google** để xác thực OIDC & bật đồng bộ Google Drive 2 chiều.
 3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
 
@@ -74,7 +74,8 @@ Cài chạy ngầm bằng Task Scheduler (nếu dùng bản CLI): `.\scripts\ins
   - Kết nối trực tiếp **Google Drive REST API v3** (OAuth 2.0 PKCE qua Chrome Custom Tabs).
   - Trình duyệt **Tệp & Trình soạn thảo code** tích hợp sẵn (lưu cục bộ + **Lưu & Đẩy Drive**).
   - **Cloud AI Agent & Tự động cập nhật Mô hình** hỗ trợ đầy đủ **Gemini Neon / Carbon / Helium / Hydrogen, Orchestrator, Claude Opus/Sonnet 5.5** kèm bảng chọn **Model + Thinking effort** có nút `↻` làm mới trực tiếp và bộ công cụ thật (`list_files`, `read_file`, `search_code`, `write_file`, `edit_file`, `delete_file`, `sync_to_drive`, `ask_user`), thẻ **Cho phép / Từ chối** kèm diff xem trước, danh sách bước tiến độ (`3/5 bước`), gợi ý `@tệp` và `/lệnh`, nhập giọng nói.
-  - **Review Changes** xem unified diff (`+` xanh / `-` đỏ) ngay cả khi ngoại tuyến và đẩy thẳng lên Google Drive.
+  - **Review Changes, Xử lý xung đột + AI Merge & GitHub Mobile DevOps:** xem unified diff (`+` xanh / `-` đỏ) ngay cả khi ngoại tuyến, xử lý xung đột 2 phía (**Giữ Android / Giữ PC / AI Gộp**), **Commit & Push trực tiếp lên GitHub** qua REST API khi tắt PC và theo dõi tiến độ build **GitHub Actions CI/CD & Releases** ngay trong ứng dụng.
+  - **Hàng đợi lệnh Cloud Command Queue (4G):** gửi lệnh `agy` CLI hoặc build qua Google Drive `commands/` khi ra ngoài dùng 4G (không cần LAN/Tailscale), PC ở nhà tự nhận qua Changes API sau ~7 giây và trả log kết quả về điện thoại.
   - **Live Preview (`Preview / Code`)** hiển thị HTML/SVG tương tác trong WebView sandbox.
 - **Tích hợp hệ thống Android 8+**:
   - Kênh thông báo riêng `Cần bạn duyệt` (ẩn nội dung nhạy cảm trên màn hình khóa + **Trả lời nhanh trực tiếp từ thanh thông báo**) và `Tác vụ hoàn tất`.

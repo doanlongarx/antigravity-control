@@ -40,8 +40,8 @@ async function main() {
   const watcher = new WorkspaceFileWatcher(config);
   const quotaStore = new QuotaStore();
   const modelCatalog = new ModelCatalogService();
-  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog });
   const agyRunner = new AgyRunner(config);
+  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner });
 
   // Auto-refresh live Antigravity models (agy CLI + antigravity.google) on startup & every 6h
   modelCatalog.refresh(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishModelCatalog());

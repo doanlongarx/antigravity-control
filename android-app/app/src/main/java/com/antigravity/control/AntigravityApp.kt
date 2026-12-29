@@ -6,6 +6,7 @@ import com.antigravity.control.data.bridge.DesktopBridgeClient
 import com.antigravity.control.data.drive.DriveSyncManager
 import com.antigravity.control.data.drive.GoogleDriveApi
 import com.antigravity.control.data.drive.GoogleDriveAuth
+import com.antigravity.control.data.github.GitHubApiClient
 import com.antigravity.control.data.local.ConversationStore
 import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
@@ -43,6 +44,8 @@ class AntigravityApp : Application() {
         private set
     lateinit var modelCatalogManager: ModelCatalogManager
         private set
+    lateinit var gitHubApiClient: GitHubApiClient
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -65,6 +68,7 @@ class AntigravityApp : Application() {
         desktopBridgeClient = DesktopBridgeClient(httpClient)
         appUpdateManager = AppUpdateManager(this, httpClient)
         quotaRepository = QuotaRepository(this, prefs, googleDriveApi, httpClient)
+        gitHubApiClient = GitHubApiClient(httpClient)
 
         DriveSyncWorker.schedule(this)
     }

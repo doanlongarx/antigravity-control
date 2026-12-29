@@ -235,4 +235,45 @@ export class DriveClient {
     const buf = Buffer.from(JSON.stringify(jsonObject, null, 2), 'utf8');
     return this.uploadFile(parentId, fileName, buf, existing?.id || null, 'application/json');
   }
+
+  async downloadJsonFile(fileId) {
+    const buf = await this.downloadFileBuffer(fileId);
+    return JSON.parse(buf.toString('utf8'));
+  }
+
+  /**
+   * Google Drive Changes API: gets initial startPageToken for ultra-lightweight polling (1 call / 7s).
+   */
+  async getChangesStartPageToken() {
+    const res = await this.apiFetch(`${DRIVE_API}/changes/startPageToken`);
+    const data = await res.json();
+    return data.startPageToken || null;
+  }
+
+  /**
+   * Google Drive Changes API: lists only items changed since `pageToken`.
+   */
+  async listChanges(pageToken) {
+    const changes = [];
+    let token = pageToken;
+    let newStartPageToken = pageToken;
+
+    while (token) {
+      const fields = encodeURIComponent(
+        'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,parents,md5Checksum,modifiedTime,trashed,size))'
+      );
+      const url = `${DRIVE_API}/changes?pageToken=${encodeURIComponent(token)}&fields=${fields}&includeRemoved=true&pageSize=200`;
+      const res = await this.apiFetch(url);
+      const data = await res.json();
+      if (Array.isArray(data.changes)) {
+        changes.push(...data.changes);
+      }
+      if (data.newStartPageToken) {
+        newStartPageToken = data.newStartPageToken;
+      }
+      token = data.nextPageToken || null;
+    }
+
+    return { changes, newStartPageToken };
+  }
 }

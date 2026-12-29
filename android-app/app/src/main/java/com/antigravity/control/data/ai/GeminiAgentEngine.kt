@@ -104,13 +104,41 @@ class GeminiAgentEngine(
             appendLine("Bạn là Antigravity Control Cloud Agent chạy trực tiếp trên Android 8+.")
             appendLine("Bạn đang làm việc Cloud-First trên thư mục dự án đồng bộ Google Drive (hoạt động ngay cả khi PC tắt).")
             if (!projectName.isNullOrBlank()) {
-                val files = storage.listAllRelativeFiles(projectName).take(60)
-                appendLine("Dự án đang mở: $projectName")
-                appendLine("Các tệp hiện có (${files.size}): ${files.joinToString(", ")}")
+                val allFiles = storage.listAllRelativeFiles(projectName)
+                val topDirs = allFiles.mapNotNull { it.substringBefore('/', "").takeIf { d -> d.isNotBlank() } }
+                    .distinct().sorted().take(25)
+                val files = allFiles.take(80)
+                appendLine("Dự án đang mở: $projectName (Tổng ${allFiles.size} tệp)")
+                if (topDirs.isNotEmpty()) {
+                    appendLine("Thư mục chính: ${topDirs.joinToString(", ")}")
+                }
+                appendLine("Cây tệp mẫu (${files.size}/${allFiles.size}): ${files.joinToString(", ")}")
+
+                // Smart Context Injection: automatically attach AGENTS.md / PROGRESS.md / README.md / build config!
+                val specCandidates = listOf(
+                    "AGENTS.md",
+                    "PROGRESS.md",
+                    "CLAUDE.md",
+                    "README.md",
+                    "package.json",
+                    "settings.gradle.kts",
+                    "pubspec.yaml"
+                )
+                var budget = 4200
+                for (spec in specCandidates) {
+                    if (budget <= 200) break
+                    val matchedPath = allFiles.firstOrNull { it.equals(spec, ignoreCase = true) } ?: continue
+                    val raw = runCatching { storage.readWorkingFile(projectName, matchedPath) }.getOrNull() ?: continue
+                    if (raw.isBlank()) continue
+                    val snippet = raw.take(minOf(1400, budget))
+                    appendLine("\n--- Ngữ cảnh tự động: $matchedPath ---")
+                    appendLine(snippet)
+                    budget -= snippet.length
+                }
             } else {
                 appendLine("Hiện chưa chọn dự án cụ thể; hãy trả lời trực tiếp hoặc gợi ý người dùng chọn dự án.")
             }
-            appendLine("Luôn dùng tool read_file / list_files / search_code để kiểm tra code thật trước khi sửa.")
+            appendLine("\nLuôn dùng tool read_file / list_files / search_code để kiểm tra code thật trước khi sửa.")
             appendLine("Khi sửa code xong, hãy tóm tắt rõ ràng các thay đổi bằng tiếng Việt (hoặc ngôn ngữ người dùng dùng).")
         }
 
@@ -436,6 +464,50 @@ class GeminiAgentEngine(
             str
         }
         return json.parseToJsonElement(raw).jsonObject
+    }
+
+    /**
+     * Intelligently merges two conflicting versions (Android offline edit vs PC Drive version)
+     * and returns only the clean merged file contents.
+     */
+    suspend fun mergeConflictWithAi(
+        filePath: String,
+        androidContent: String,
+        pcContent: String,
+        model: String
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = prefs.settings.value.geminiApiKey.trim()
+        require(apiKey.isNotBlank()) { "Cần nhập Gemini API Key trong Cài đặt để dùng AI Gộp xung đột." }
+
+        val resolvedModel = modelCatalog.resolveCloudApiModelId(model)
+        val systemText = "Bạn là chuyên gia gộp xung đột mã nguồn (3-way merge). Hãy kết hợp đầy đủ các thay đổi hợp lý từ cả bản Android và bản PC Windows, không làm mất code quan trọng. CHỈ trả về nội dung mã nguồn hoàn chỉnh sau khi gộp, không giải thích thêm và không chèn đánh dấu conflict."
+        val prompt = """
+            Tệp xung đột: $filePath
+
+            === BẢN ANDROID (CỤC BỘ) ===
+            ${androidContent.take(30000)}
+
+            === BẢN WINDOWS PC (GOOGLE DRIVE) ===
+            ${pcContent.take(30000)}
+        """.trimIndent()
+
+        val contents = listOf(
+            buildJsonObject {
+                put("role", "user")
+                put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
+            }
+        )
+        val res = callGeminiApi(apiKey, resolvedModel, "medium", systemText, contents, false)
+        val raw = res["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+            ?.get("content")?.jsonObject?.get("parts")?.jsonArray
+            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+            ?.joinToString("\n")
+            ?.trim()
+            ?: error("AI không trả về nội dung gộp.")
+
+        // Strip optional surrounding markdown code fence
+        val fenced = Regex("^```[a-zA-Z0-9_-]*\\r?\\n([\\s\\S]*?)\\r?\\n```$").find(raw)
+        fenced?.groupValues?.get(1) ?: raw
     }
 
     private fun buildToolsSchema(): JsonArray = buildJsonArray {

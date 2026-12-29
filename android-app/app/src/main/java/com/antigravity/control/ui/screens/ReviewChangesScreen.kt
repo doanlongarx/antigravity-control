@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,14 +22,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Publish
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Undo
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +54,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.antigravity.control.data.model.ConflictRecord
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.ui.theme.AgyColors
 
@@ -52,16 +62,25 @@ import com.antigravity.control.ui.theme.AgyColors
 fun ReviewChangesScreen(
     projectName: String,
     diffs: List<DiffFile>,
+    conflicts: List<ConflictRecord> = emptyList(),
+    defaultGithubRepo: String = "",
+    defaultGitBranch: String = "main",
+    isPushingGitHub: Boolean = false,
+    isResolvingConflict: Boolean = false,
     onRefresh: () -> Unit,
     onViewFile: (String) -> Unit,
     onRevertFile: (String) -> Unit,
     onPushAllToDrive: () -> Unit,
+    onCommitAndPushGitHub: (repo: String, branch: String, message: String) -> Unit = { _, _, _ -> },
+    onOpenGitHubCi: (repo: String) -> Unit = {},
+    onResolveConflict: (ConflictRecord, strategy: String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     showBackButton: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
     val totalAdd = diffs.sumOf { it.additions }
     val totalDel = diffs.sumOf { it.deletions }
+    var showGitHubDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(projectName) { onRefresh() }
 
@@ -70,7 +89,6 @@ fun ReviewChangesScreen(
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // Header matching Pixel 11 Pro Review Changes screenshot
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -83,6 +101,9 @@ fun ReviewChangesScreen(
                 }
             }
             Text("Review Changes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { onOpenGitHubCi(defaultGithubRepo) }) {
+                Icon(Icons.Outlined.RocketLaunch, contentDescription = "GitHub Actions CI/CD", tint = cs.primary)
+            }
             if (diffs.isNotEmpty()) {
                 IconButton(onClick = onPushAllToDrive) {
                     Icon(Icons.Outlined.CloudUpload, contentDescription = "Đẩy lên Google Drive", tint = AgyColors.ConnectedGreen)
@@ -90,7 +111,7 @@ fun ReviewChangesScreen(
             }
         }
 
-        // Summary Bar ("2 files changed   +140 -13")
+        // Summary Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -101,22 +122,37 @@ fun ReviewChangesScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "${diffs.size} tệp thay đổi · $projectName",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${diffs.size} tệp thay đổi · $projectName",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                if (defaultGithubRepo.isNotBlank()) {
+                    Text(
+                        text = "GitHub: $defaultGithubRepo ($defaultGitBranch)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            }
             Text("+$totalAdd", color = AgyColors.DiffAddText, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Spacer(Modifier.width(8.dp))
             Text("-$totalDel", color = AgyColors.DiffDelText, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         }
 
-        if (diffs.isEmpty()) {
+        if (diffs.isEmpty() && conflicts.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Không có thay đổi chưa đồng bộ", style = MaterialTheme.typography.titleMedium)
                     Text("Mọi tệp trong $projectName đã khớp với bản Google Drive.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    if (defaultGithubRepo.isNotBlank()) {
+                        OutlinedButton(onClick = { onOpenGitHubCi(defaultGithubRepo) }, shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.Outlined.RocketLaunch, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Xem tiến độ GitHub Actions CI/CD")
+                        }
+                    }
                 }
             }
         } else {
@@ -125,6 +161,18 @@ fun ReviewChangesScreen(
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (conflicts.isNotEmpty()) {
+                    items(conflicts, key = { "conf_${it.relPath}" }) { conflict ->
+                        ConflictResolutionCard(
+                            conflict = conflict,
+                            isBusy = isResolvingConflict,
+                            onKeepAndroid = { onResolveConflict(conflict, "KEEP_ANDROID") },
+                            onKeepPc = { onResolveConflict(conflict, "KEEP_REMOTE") },
+                            onAiMerge = { onResolveConflict(conflict, "AI_MERGE") }
+                        )
+                    }
+                }
+
                 items(diffs, key = { it.path }) { file ->
                     DiffFileCard(
                         file = file,
@@ -134,16 +182,138 @@ fun ReviewChangesScreen(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                Button(
-                    onClick = onPushAllToDrive,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+            if (diffs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Outlined.CloudUpload, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Đẩy tất cả thay đổi lên Google Drive")
+                    Button(
+                        onClick = onPushAllToDrive,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Đẩy Drive", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showGitHubDialog = true },
+                        enabled = !isPushingGitHub,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (isPushingGitHub) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.Publish, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isPushingGitHub) "Đang Push…" else "Push GitHub", maxLines = 1)
+                    }
                 }
+            }
+        }
+    }
+
+    if (showGitHubDialog) {
+        var repo by remember { mutableStateOf(defaultGithubRepo) }
+        var branch by remember { mutableStateOf(defaultGitBranch.ifBlank { "main" }) }
+        var message by remember { mutableStateOf("feat($projectName): update ${diffs.size} files from Antigravity Control Android") }
+
+        AlertDialog(
+            onDismissRequest = { showGitHubDialog = false },
+            title = { Text("Commit & Push lên GitHub") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Đẩy trực tiếp ${diffs.size} tệp thay đổi qua GitHub REST API (không cần bật PC).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = repo,
+                        onValueChange = { repo = it },
+                        label = { Text("GitHub Repo (owner/repo)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = branch,
+                        onValueChange = { branch = it },
+                        label = { Text("Nhánh đích (branch)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = message,
+                        onValueChange = { message = it },
+                        label = { Text("Nội dung Commit") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showGitHubDialog = false
+                        onCommitAndPushGitHub(repo.trim(), branch.trim(), message.trim())
+                    },
+                    enabled = repo.contains("/") && message.isNotBlank()
+                ) { Text("Commit & Push") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGitHubDialog = false }) { Text("Hủy") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ConflictResolutionCard(
+    conflict: ConflictRecord,
+    isBusy: Boolean,
+    onKeepAndroid: () -> Unit,
+    onKeepPc: () -> Unit,
+    onAiMerge: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cs.surface)
+            .border(1.5.dp, AgyColors.NeedsYouOrange, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.WarningAmber, null, tint = AgyColors.NeedsYouOrange, modifier = Modifier.size(20.dp))
+            Text(
+                text = "Xung đột 2 phía: ${conflict.relPath.substringAfterLast('/')}",
+                style = MaterialTheme.typography.titleSmall,
+                color = AgyColors.NeedsYouOrange,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Text(
+            text = "Cả Windows PC và Android đều sửa tệp ${conflict.relPath} khi ngoại tuyến. Bản PC đã được lưu an toàn tại ${conflict.conflictCopyPath}.",
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onKeepAndroid, enabled = !isBusy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Text("Giữ Android", fontSize = 11.sp, maxLines = 1)
+            }
+            OutlinedButton(onClick = onKeepPc, enabled = !isBusy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Text("Giữ bản PC", fontSize = 11.sp, maxLines = 1)
+            }
+            Button(onClick = onAiMerge, enabled = !isBusy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("AI Gộp", fontSize = 11.sp, maxLines = 1)
             }
         }
     }
