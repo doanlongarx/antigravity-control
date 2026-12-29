@@ -1,13 +1,14 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell, nativeImage, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { WindowsParallelUpdater } = require('./updater.js');
+const { buildQuotaRingPng } = require('./trayIcon.js');
+const { StandaloneQuotaRunner } = require('./quotaEngine.js');
 
 const pkg = require('../package.json');
 
-// Prevent multiple instances running conflicting sync/bridge ports
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
   app.quit();
@@ -15,12 +16,15 @@ if (!gotSingleLock) {
 }
 
 let mainWindow = null;
+let trayPopup = null;
 let tray = null;
 let engineModules = null;
 let config = null;
 let driveAuth = null;
 let driveClient = null;
 let watcher = null;
+let quotaStore = null;
+let quotaRunner = null;
 let syncEngine = null;
 let agyRunner = null;
 let bridgeServer = null;
@@ -47,8 +51,7 @@ function getEnginePath(rel) {
 }
 
 async function importEngineModule(rel) {
-  const abs = getEnginePath(rel);
-  return import(pathToFileURL(abs).href);
+  return import(pathToFileURL(getEnginePath(rel)).href);
 }
 
 function loadProtocolManifest() {
@@ -56,7 +59,7 @@ function loadProtocolManifest() {
   try {
     return JSON.parse(fs.readFileSync(p, 'utf8'));
   } catch {
-    return { appVersion: pkg.version, protocolVersion: 2, githubRepo: 'doanlongarx/antigravity-control' };
+    return { appVersion: pkg.version, protocolVersion: 3, githubRepo: 'doanlongarx/antigravity-control' };
   }
 }
 
@@ -73,6 +76,8 @@ async function initEngine() {
     gitServiceMod,
     qrMod,
     netMod,
+    quotaStoreMod,
+    quotaDomMod,
   ] = await Promise.all([
     importEngineModule('config.js'),
     importEngineModule('drive/driveAuth.js'),
@@ -85,6 +90,8 @@ async function initEngine() {
     importEngineModule('bridge/gitService.js'),
     importEngineModule('bridge/qrPairing.js'),
     importEngineModule('utils/network.js'),
+    importEngineModule('quota/quotaStore.js'),
+    importEngineModule('quota/quotaDomScript.js'),
   ]);
 
   engineModules = {
@@ -99,14 +106,29 @@ async function initEngine() {
     gitServiceMod,
     qrMod,
     netMod,
+    quotaStoreMod,
+    quotaDomMod,
   };
 
   config = configMod.loadConfig();
   driveAuth = new driveAuthMod.DriveAuth(config);
   driveClient = new driveClientMod.DriveClient(driveAuth);
   watcher = new watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher });
+  quotaStore = new quotaStoreMod.QuotaStore();
+  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore });
   agyRunner = new agyRunnerMod.AgyRunner(config);
+
+  quotaRunner = new StandaloneQuotaRunner({
+    quotaStore,
+    config,
+    domScript: quotaDomMod.QUOTA_DOM_EXTRACTOR_JS,
+    onUpdated: () => {
+      syncEngine?.publishQuotaSnapshot?.();
+      updateTrayIconAndMenu();
+      notifyRendererState();
+    },
+    log: pushLog,
+  });
 
   watcher.on('projectDiscovered', ({ name, localPath }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name} (${localPath})`);
@@ -127,11 +149,13 @@ async function initEngine() {
     } else if (summary.status === 'error') {
       pushLog('ERROR', 'DriveSync', summary.error || 'Lỗi đồng bộ Google Drive');
     }
-    updateTrayMenu();
+    updateTrayIconAndMenu();
     notifyRendererState();
   });
 
   watcher.start();
+  quotaRunner.startPeriodicRefresh();
+  quotaRunner.startLegacyCompatListeners();
   pushLog('INFO', 'Agent', `Đang theo dõi: ${(config.watchRoots || []).join(', ')}`);
 
   cachedAgyVersion = await agyRunner.getVersion().catch(() => null);
@@ -140,7 +164,7 @@ async function initEngine() {
     syncEngine.startPeriodicSync();
     pushLog('INFO', 'DriveSync', `Google Drive đã kết nối (${driveAuth.getAccountInfo()?.email || 'OK'})`);
   } else {
-    pushLog('WARN', 'DriveSync', 'Chưa đăng nhập Google Drive — vào tab Cài đặt để đăng nhập bằng Google.');
+    pushLog('WARN', 'DriveSync', 'Chưa đăng nhập Google Drive — vào tab Google Drive & Cài đặt để kết nối.');
   }
 
   if (config.bridge?.enabled !== false) {
@@ -157,6 +181,8 @@ async function startBridgeServer() {
       syncEngine,
       agyRunner,
       driveAuth,
+      quotaStore,
+      onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
     });
     await bridgeServer.start();
     bridgeRunning = true;
@@ -170,7 +196,7 @@ async function startBridgeServer() {
     bridgeRunning = false;
     pushLog('ERROR', 'Bridge', `Không thể bật Desktop Bridge: ${err.message}`);
   }
-  updateTrayMenu();
+  updateTrayIconAndMenu();
   notifyRendererState();
 }
 
@@ -180,8 +206,8 @@ function stopBridgeServer() {
     bridgeServer = null;
   }
   bridgeRunning = false;
-  pushLog('INFO', 'Bridge', 'Đã tắt Desktop Bridge (chế độ chỉ đồng bộ Google Drive)');
-  updateTrayMenu();
+  pushLog('INFO', 'Bridge', 'Đã tắt Desktop Bridge.');
+  updateTrayIconAndMenu();
   notifyRendererState();
 }
 
@@ -190,14 +216,14 @@ async function restartWatcherAndSync() {
   syncEngine?.stop();
 
   watcher = new engineModules.watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher });
+  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore });
 
   watcher.on('projectDiscovered', ({ name }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name}`);
     notifyRendererState();
   });
   syncEngine.on('syncStatus', () => {
-    updateTrayMenu();
+    updateTrayIconAndMenu();
     notifyRendererState();
   });
 
@@ -205,11 +231,18 @@ async function restartWatcherAndSync() {
   if (driveAuth.isSignedIn()) {
     syncEngine.startPeriodicSync();
   }
-
   if (bridgeRunning) {
     stopBridgeServer();
     await startBridgeServer();
   }
+}
+
+function pickPrimaryQuotaPercent() {
+  const accounts = quotaStore?.getVisibleAccounts() || [];
+  if (!accounts.length) return null;
+  const desktop = accounts.find((a) => a.source === 'Desktop (agy)');
+  const primary = desktop || accounts[0];
+  return primary?.gemini5h?.percentLeft ?? primary?.geminiWeekly?.percentLeft ?? null;
 }
 
 async function collectFullState() {
@@ -242,12 +275,10 @@ async function collectFullState() {
 
   const pairUri = engineModules.qrMod.buildPairingUri(config, { includeSecrets: true });
   const qrSvg = await engineModules.qrMod.renderSvgQr(pairUri);
-
   const apkUrl =
     updater.state.latestRelease?.androidAsset?.url ||
     `https://github.com/${protocol.githubRepo}/releases/latest`;
   const apkQrSvg = await engineModules.qrMod.renderSvgQr(apkUrl);
-
   const loginSettings = app.getLoginItemSettings();
 
   return {
@@ -269,12 +300,8 @@ async function collectFullState() {
       agyVersion: cachedAgyVersion,
       network: net,
     },
-    pairing: {
-      uri: pairUri,
-      qrSvg,
-      apkUrl,
-      apkQrSvg,
-    },
+    quota: quotaStore ? quotaStore.getSnapshot() : { accounts: [], allAccounts: [] },
+    pairing: { uri: pairUri, qrSvg, apkUrl, apkQrSvg },
     defaultIgnoredDirs: Array.from(engineModules.ignoreMod.DEFAULT_IGNORED_DIRS),
     projects,
     updater: updater.state,
@@ -284,7 +311,6 @@ async function collectFullState() {
 
 let notifyTimer = null;
 function notifyRendererState() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (notifyTimer) clearTimeout(notifyTimer);
   notifyTimer = setTimeout(async () => {
     notifyTimer = null;
@@ -293,17 +319,20 @@ function notifyRendererState() {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('app:stateChanged', state);
       }
+      if (trayPopup && !trayPopup.isDestroyed()) {
+        trayPopup.webContents.send('app:stateChanged', state);
+      }
     } catch {
-      // ignore transient shutdown state
+      // ignore during shutdown
     }
-  }, 250);
+  }, 220);
 }
 
 function createWindow(startHidden = false) {
   const iconPath = path.join(__dirname, '..', 'assets', 'icon.ico');
   mainWindow = new BrowserWindow({
-    width: 1140,
-    height: 760,
+    width: 1160,
+    height: 780,
     minWidth: 900,
     minHeight: 620,
     show: !startHidden,
@@ -324,33 +353,91 @@ function createWindow(startHidden = false) {
     if (!app.isQuitting) {
       event.preventDefault();
       mainWindow.hide();
-      if (tray) {
-        tray.displayBalloon?.({
-          title: 'Antigravity Control Support vẫn đang chạy ngầm',
-          content: 'Đồng bộ Google Drive 2 chiều & Desktop Bridge vẫn hoạt động tại khay hệ thống.',
-        });
-      }
     }
   });
 }
 
-function updateTrayMenu() {
-  if (!tray) return;
-  const loginSettings = app.getLoginItemSettings();
-  const driveStatus = driveAuth?.isSignedIn()
-    ? `Google Drive: ${syncEngine?.lastSummary?.status || 'sẵn sàng'}`
-    : 'Google Drive: Chưa đăng nhập';
-  const bridgeStatus = bridgeRunning ? `Desktop Bridge: Bật (:${config?.bridge?.port || 4810})` : 'Desktop Bridge: Tắt';
+function ensureTrayPopup() {
+  if (trayPopup && !trayPopup.isDestroyed()) return trayPopup;
+  trayPopup = new BrowserWindow({
+    width: 390,
+    height: 480,
+    frame: false,
+    resizable: false,
+    show: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: '#0B0C10',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  trayPopup.loadFile(path.join(__dirname, 'renderer', 'tray-popup.html'));
+  trayPopup.on('blur', () => {
+    if (trayPopup && !trayPopup.isDestroyed() && trayPopup.isVisible()) {
+      trayPopup.hide();
+    }
+  });
+  return trayPopup;
+}
 
-  tray.setToolTip(`Antigravity Control Support v${pkg.version}\n${driveStatus}\n${bridgeStatus}`);
+function showTrayPopup(toggleIfVisible = false) {
+  const popup = ensureTrayPopup();
+  if (toggleIfVisible && popup.isVisible()) {
+    popup.hide();
+    return;
+  }
+
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const wa = display.workArea;
+  const x = Math.min(wa.x + wa.width - 400, Math.max(wa.x + 8, cursor.x - 195));
+  const y = wa.y + wa.height - 488;
+  popup.setPosition(Math.round(x), Math.round(y), false);
+  popup.show();
+  popup.focus();
+  notifyRendererState();
+}
+
+function updateTrayIconAndMenu() {
+  if (!tray) return;
+
+  const primaryPct = pickPrimaryQuotaPercent();
+  const ringPng = buildQuotaRingPng(primaryPct, 32);
+  tray.setImage(nativeImage.createFromBuffer(ringPng));
+
+  const accounts = quotaStore?.getVisibleAccounts() || [];
+  const tipLines = [`Antigravity Control Support v${pkg.version}`];
+  accounts.slice(0, 4).forEach((a) => {
+    const w = a.geminiWeekly ? `W:${a.geminiWeekly.percentLeft}%` : '';
+    const h = a.gemini5h ? `5h:${a.gemini5h.percentLeft}%` : '';
+    tipLines.push(`${a.email.split('@')[0]} — ${[w, h].filter(Boolean).join(' · ')}`);
+  });
+  tray.setToolTip(tipLines.join('\n').slice(0, 127));
+
+  const loginSettings = app.getLoginItemSettings();
+  const hoverOn = Boolean(quotaStore?.data?.autoShowOnHover);
 
   const menu = Menu.buildFromTemplate([
     { label: `Antigravity Control Support v${pkg.version}`, enabled: false },
-    { label: driveStatus, enabled: false },
-    { label: bridgeStatus, enabled: false },
     { type: 'separator' },
     {
-      label: 'Mở cửa sổ chính',
+      label: '⚡ Mở bảng Antigravity Quota',
+      click: () => showTrayPopup(false),
+    },
+    {
+      label: '+ Thêm / Đăng nhập tài khoản Google',
+      click: () => quotaRunner?.openLoginWindow(''),
+    },
+    {
+      label: '↻ Làm mới hạn mức Quota ngay',
+      click: () => quotaRunner?.refreshAll(),
+    },
+    { type: 'separator' },
+    {
+      label: 'Mở cửa sổ đầy đủ (Sync & Bridge)',
       click: () => {
         mainWindow?.show();
         mainWindow?.focus();
@@ -371,19 +458,26 @@ function updateTrayMenu() {
     },
     { type: 'separator' },
     {
-      label: 'Khởi động cùng Windows',
+      label: 'Tự hiện popup khi rê chuột vào icon',
       type: 'checkbox',
-      checked: Boolean(loginSettings.openAtLogin),
+      checked: hoverOn,
       click: (item) => {
-        app.setLoginItemSettings({
-          openAtLogin: item.checked,
-          args: ['--hidden'],
-        });
+        quotaStore?.updatePreferences({ autoShowOnHover: item.checked });
+        updateTrayIconAndMenu();
         notifyRendererState();
       },
     },
     {
-      label: 'Kiểm tra cập nhật (Windows + Android)',
+      label: 'Khởi động cùng Windows',
+      type: 'checkbox',
+      checked: Boolean(loginSettings.openAtLogin),
+      click: (item) => {
+        app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--hidden'] });
+        notifyRendererState();
+      },
+    },
+    {
+      label: 'Kiểm tra cập nhật song song',
       click: async () => {
         mainWindow?.show();
         mainWindow?.focus();
@@ -406,21 +500,35 @@ function updateTrayMenu() {
 }
 
 function createTray() {
-  const trayIconPath = path.join(__dirname, '..', 'assets', 'tray.png');
-  const img = fs.existsSync(trayIconPath)
-    ? nativeImage.createFromPath(trayIconPath)
-    : nativeImage.createEmpty();
-
-  tray = new Tray(img);
+  const ringPng = buildQuotaRingPng(pickPrimaryQuotaPercent(), 32);
+  tray = new Tray(nativeImage.createFromBuffer(ringPng));
+  tray.on('click', () => showTrayPopup(true));
   tray.on('double-click', () => {
+    trayPopup?.hide();
     mainWindow?.show();
     mainWindow?.focus();
   });
-  updateTrayMenu();
+  let hoverCooldown = 0;
+  tray.on('mouse-enter', () => {
+    if (!quotaStore?.data?.autoShowOnHover) return;
+    if (Date.now() - hoverCooldown < 1200) return;
+    hoverCooldown = Date.now();
+    if (!trayPopup || !trayPopup.isVisible()) {
+      showTrayPopup(false);
+    }
+  });
+  updateTrayIconAndMenu();
 }
 
 function registerIpcHandlers() {
   ipcMain.handle('app:getState', async () => collectFullState());
+
+  ipcMain.handle('app:openMainWindow', async (_ev, tab) => {
+    trayPopup?.hide();
+    mainWindow?.show();
+    mainWindow?.focus();
+    if (tab) mainWindow?.webContents.send('app:navigateTab', tab);
+  });
 
   ipcMain.handle('config:save', async (_ev, patch) => {
     const rootsChanged =
@@ -457,20 +565,16 @@ function registerIpcHandlers() {
       config.geminiApiKeyForPairing = String(patch.geminiApiKeyForPairing || '').trim();
     }
     if (patch.autoStartEnabled !== undefined) {
-      app.setLoginItemSettings({
-        openAtLogin: Boolean(patch.autoStartEnabled),
-        args: ['--hidden'],
-      });
+      app.setLoginItemSettings({ openAtLogin: Boolean(patch.autoStartEnabled), args: ['--hidden'] });
     }
 
     engineModules.configMod.saveConfig(config);
     pushLog('INFO', 'Config', 'Đã lưu cấu hình Antigravity Control Support.');
 
-    if (rootsChanged || portChanged) {
-      await restartWatcherAndSync();
-    }
+    if (rootsChanged || portChanged) await restartWatcherAndSync();
     cachedAgyVersion = await agyRunner.getVersion().catch(() => null);
-    updateTrayMenu();
+    updateTrayIconAndMenu();
+    notifyRendererState();
     return collectFullState();
   });
 
@@ -479,18 +583,16 @@ function registerIpcHandlers() {
       title: 'Chọn thư mục chứa các dự án Antigravity',
       properties: ['openDirectory'],
     });
-    if (res.canceled || !res.filePaths?.length) return null;
-    return res.filePaths[0];
+    return res.canceled || !res.filePaths?.length ? null : res.filePaths[0];
   });
 
   ipcMain.handle('drive:signIn', async () => {
     try {
       pushLog('INFO', 'DriveAuth', 'Đang mở trình duyệt đăng nhập Google Drive…');
       await driveAuth.authenticateInteractive();
-      pushLog('INFO', 'DriveAuth', `Đăng nhập thành công: ${driveAuth.getAccountInfo()?.email || 'Google Account'}`);
       syncEngine.stop();
       syncEngine.startPeriodicSync();
-      updateTrayMenu();
+      updateTrayIconAndMenu();
       return { ok: true, state: await collectFullState() };
     } catch (err) {
       pushLog('ERROR', 'DriveAuth', err.message);
@@ -503,8 +605,7 @@ function registerIpcHandlers() {
     const tokensPath = engineModules.configMod.TOKENS_PATH;
     if (fs.existsSync(tokensPath)) fs.unlinkSync(tokensPath);
     driveAuth.tokens = null;
-    pushLog('INFO', 'DriveAuth', 'Đã đăng xuất Google Drive trên PC.');
-    updateTrayMenu();
+    updateTrayIconAndMenu();
     return collectFullState();
   });
 
@@ -516,50 +617,74 @@ function registerIpcHandlers() {
   ipcMain.handle('bridge:toggle', async (_ev, enabled) => {
     config.bridge.enabled = Boolean(enabled);
     engineModules.configMod.saveConfig(config);
-    if (enabled) {
-      await startBridgeServer();
-    } else {
-      stopBridgeServer();
-    }
+    if (enabled) await startBridgeServer();
+    else stopBridgeServer();
     return collectFullState();
   });
 
   ipcMain.handle('bridge:rotateToken', async () => {
     config.bridge.token = crypto.randomBytes(24).toString('hex');
     engineModules.configMod.saveConfig(config);
-    pushLog('INFO', 'Bridge', 'Đã tạo mới Bridge Token (hãy quét lại mã QR trên Android).');
     return collectFullState();
   });
 
   ipcMain.handle('bridge:runCommand', async (_ev, { projectName, command }) => {
-    const discovered = watcher.discoverProjects();
-    const proj = discovered.find((p) => p.name === projectName);
+    const proj = watcher.discoverProjects().find((p) => p.name === projectName);
     const cwd = proj?.localPath || config.watchRoots?.[0] || process.cwd();
     return new Promise((resolve) => {
       let output = '';
       agyRunner.startShellCommand({
         command,
         cwd,
-        onEvent: (ev) => {
-          if (ev.text) output += ev.text;
-        },
-        onClose: ({ exitCode }) => {
-          resolve({ exitCode, output });
-        },
+        onEvent: (ev) => { if (ev.text) output += ev.text; },
+        onClose: ({ exitCode }) => resolve({ exitCode, output }),
       });
     });
   });
 
-  ipcMain.handle('shell:openPath', async (_ev, targetPath) => {
-    if (targetPath && fs.existsSync(targetPath)) {
-      await shell.openPath(targetPath);
+  // --- Antigravity Quota IPC handlers ---
+  ipcMain.handle('quota:refreshAll', async () => {
+    await quotaRunner.refreshAll();
+    return collectFullState();
+  });
+
+  ipcMain.handle('quota:addAccount', async (_ev, email) => {
+    trayPopup?.hide();
+    return quotaRunner.openLoginWindow(email || '');
+  });
+
+  ipcMain.handle('quota:removeAccount', async (_ev, id) => {
+    quotaStore.removeAccount(id);
+    syncEngine?.publishQuotaSnapshot?.();
+    updateTrayIconAndMenu();
+    notifyRendererState();
+    return collectFullState();
+  });
+
+  ipcMain.handle('quota:toggleHide', async (_ev, { id, hidden }) => {
+    quotaStore.hideAccount(id, hidden);
+    syncEngine?.publishQuotaSnapshot?.();
+    updateTrayIconAndMenu();
+    notifyRendererState();
+    return collectFullState();
+  });
+
+  ipcMain.handle('quota:updatePrefs', async (_ev, patch) => {
+    quotaStore.updatePreferences(patch);
+    if (patch.refreshIntervalSeconds !== undefined) {
+      quotaRunner.startPeriodicRefresh();
     }
+    updateTrayIconAndMenu();
+    notifyRendererState();
+    return collectFullState();
+  });
+
+  ipcMain.handle('shell:openPath', async (_ev, targetPath) => {
+    if (targetPath && fs.existsSync(targetPath)) await shell.openPath(targetPath);
   });
 
   ipcMain.handle('shell:openExternal', async (_ev, url) => {
-    if (url && /^https?:\/\//i.test(url)) {
-      await shell.openExternal(url);
-    }
+    if (url && /^https?:\/\//i.test(url)) await shell.openExternal(url);
   });
 
   ipcMain.handle('updater:check', async () => {
@@ -599,7 +724,6 @@ app.whenReady().then(async () => {
   createWindow(startHidden);
   createTray();
 
-  // Check for parallel Windows + Android updates quietly on startup
   setTimeout(async () => {
     await updater.checkForUpdates();
     notifyRendererState();
@@ -608,12 +732,12 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  quotaRunner?.stop();
   syncEngine?.stop();
   watcher?.stop();
   bridgeServer?.stop();
 });
 
 app.on('window-all-closed', (e) => {
-  // Stay alive in Windows system tray until user chooses Quit
   if (!app.isQuitting) e.preventDefault?.();
 });

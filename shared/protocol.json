@@ -1,12 +1,14 @@
 {
-  "appVersion": "1.3.0",
-  "androidVersionCode": 4,
-  "protocolVersion": 2,
+  "appVersion": "1.4.0",
+  "androidVersionCode": 5,
+  "protocolVersion": 3,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
   "driveRootFolderName": "AntigravityControl",
   "defaultBridgePort": 4810,
+  "legacyQuotaExtensionPort": 47821,
+  "legacyQuotaLanPort": 47822,
   "capabilities": [
     "drive_2way_sync",
     "ignore_build_junk",
@@ -18,6 +20,11 @@
     "git_unified_diff",
     "localhost_preview_proxy",
     "parallel_github_self_update",
-    "oidc_android_signin"
+    "oidc_android_signin",
+    "quota_multi_account",
+    "quota_agy_cli_live",
+    "quota_drive_sync",
+    "quota_tray_ring_popup",
+    "quota_android_widget_pinned"
   ]
 }

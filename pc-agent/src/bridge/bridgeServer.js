@@ -62,12 +62,14 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, onQuotaRefreshRequested = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
     this.agyRunner = agyRunner;
     this.driveAuth = driveAuth;
+    this.quotaStore = quotaStore;
+    this.onQuotaRefreshRequested = onQuotaRefreshRequested;
     this.server = null;
     this.wss = null;
     this.clients = new Set();
@@ -262,7 +264,69 @@ export class DesktopBridgeServer {
       }
     }
 
-    // All /api/* and /proxy/* endpoints require Bearer token
+    // Public LAN discovery ping & Antigravity Quota read-only endpoints (for Auto-Find Laptop on Android!)
+    if (pathname === '/api/ping' && req.method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        app: 'antigravity-control-support',
+        appVersion: '1.4.0',
+        protocolVersion: 3,
+        deviceId: this.config.deviceId,
+        deviceName: this.config.deviceName,
+        port: this.config.bridge?.port || 4810,
+        refreshNonce: this.quotaStore?.refreshNonce || 1,
+      });
+      return;
+    }
+
+    if ((pathname === '/api/quota/accounts' || pathname === '/api/accounts') && req.method === 'GET') {
+      if (!this.quotaStore) {
+        sendJson(res, 200, { accounts: [], allAccounts: [], refreshNonce: 1 });
+        return;
+      }
+      sendJson(res, 200, {
+        ...this.quotaStore.getSnapshot(),
+        ...this.quotaStore.getLegacyPayload(),
+        deviceName: this.config.deviceName,
+        appVersion: '1.4.0',
+      });
+      return;
+    }
+
+    // Localhost extension / standalone quota report push
+    if ((pathname === '/api/usage' || pathname === '/api/quota/usage') && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const saved = this.quotaStore?.upsertAccount(body);
+        this.syncEngine?.publishQuotaSnapshot?.();
+        sendJson(res, 200, { ok: true, account: saved, refreshNonce: this.quotaStore?.refreshNonce || 1 });
+      } catch (err) {
+        sendJson(res, 400, { error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/quota/refresh' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      this.quotaStore?.bumpRefreshNonce();
+      if (this.onQuotaRefreshRequested) {
+        await this.onQuotaRefreshRequested();
+      } else if (this.quotaStore) {
+        await this.quotaStore.refreshFromAgyCli(this.config.bridge?.agyPath || 'agy');
+      }
+      await this.syncEngine?.publishQuotaSnapshot?.();
+      sendJson(res, 200, this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] });
+      return;
+    }
+
+    // All other /api/* and /proxy/* endpoints require Bearer token
     if (!this.isAuthorized(req, urlObj)) {
       sendJson(res, 401, { error: 'Unauthorized: sai hoặc thiếu Bridge token' });
       return;
@@ -277,8 +341,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.3.0',
-          protocolVersion: 2,
+          appVersion: '1.4.0',
+          protocolVersion: 3,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,

@@ -204,7 +204,11 @@ data class AppSettings(
     val pairedComputers: List<PairedComputer> = emptyList(),
     val githubRepo: String = "doanlongarx/antigravity-control",
     val githubToken: String = "",
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val pinQuotaNotification: Boolean = false,
+    val showClaudeQuota: Boolean = false,
+    val lastQuotaPcHost: String = "",
+    val lastQuotaPcPort: Int = 4810
 ) {
     fun isDriveSignedIn(): Boolean = driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
     fun isOidcSignedIn(): Boolean = oidcSub.isNotBlank() && isDriveSignedIn()
@@ -244,4 +248,33 @@ data class UpdateState(
     val totalBytes: Long = 0L,
     val downloadedApkPath: String? = null,
     val message: String? = null
+)
+
+@Serializable
+data class QuotaBucket(
+    val percentLeft: Int,
+    val resetText: String = "",
+    val resetIso: String = ""
+)
+
+@Serializable
+data class QuotaAccount(
+    val id: String,
+    val email: String,
+    val label: String = "",
+    val source: String = "Độc lập",
+    val plan: String? = null,
+    val needsRelogin: Boolean = false,
+    val geminiWeekly: QuotaBucket? = null,
+    val gemini5h: QuotaBucket? = null,
+    val claudeWeekly: QuotaBucket? = null,
+    val claude5h: QuotaBucket? = null,
+    val updatedAtIso: String = ""
+)
+
+data class DiscoveredQuotaHost(
+    val host: String,
+    val port: Int,
+    val deviceName: String,
+    val accountCount: Int
 )

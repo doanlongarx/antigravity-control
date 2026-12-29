@@ -13,10 +13,12 @@ import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.DiscoveredQuotaHost
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.ToolCallRecord
 import com.antigravity.control.data.model.UpdateState
@@ -24,6 +26,7 @@ import com.antigravity.control.data.model.UpdateStatus
 import com.antigravity.control.system.AppUpdateManager
 import com.antigravity.control.system.NotificationHelper
 import com.antigravity.control.system.NotificationReplyBus
+import com.antigravity.control.system.QuotaWidgetProvider
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +57,10 @@ data class UiState(
     val terminalOutput: String = "",
     val terminalRunning: Boolean = false,
     val unlockedPcIds: Set<String> = emptySet(),
-    val prefilledPrompt: String = ""
+    val prefilledPrompt: String = "",
+    val isRefreshingQuota: Boolean = false,
+    val isScanningLaptops: Boolean = false,
+    val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList()
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -62,6 +68,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as AntigravityApp
     val settings: StateFlow<AppSettings> = app.prefs.settings
     val threads: StateFlow<List<ConversationThread>> = app.conversationStore.threads
+    val quotaAccounts: StateFlow<List<QuotaAccount>> = app.quotaRepository.accounts
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -83,6 +90,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (settings.value.autoCheckUpdates) {
             checkForUpdates(silent = true)
         }
+        refreshQuotaAll(silent = true)
     }
 
     private fun observeNotificationDirectReplies() {
@@ -880,6 +888,136 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 status = if (it.latestRelease != null) UpdateStatus.UPDATE_AVAILABLE else UpdateStatus.IDLE,
                 downloadProgress = 0f
             )
+        }
+    }
+
+    // --- Antigravity Quota (Multi-Account PC Bridge + Auto-Discover LAN + Google Drive + WebView + Widget/Pin) ---
+
+    fun refreshQuotaAll(silent: Boolean = false, forcePcRefresh: Boolean = false) {
+        if (_ui.value.isRefreshingQuota) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isRefreshingQuota = true) }
+            val s = settings.value
+            var synced = false
+
+            // 1. Try online paired PCs (LAN or Tailscale)
+            val onlinePc = s.pairedComputers.firstOrNull { it.isOnline }
+            if (onlinePc != null) {
+                val host = if (onlinePc.isTailscaleActive && !onlinePc.tailscaleHost.isNullOrBlank()) {
+                    onlinePc.tailscaleHost
+                } else onlinePc.lanHost
+                val res = if (forcePcRefresh) {
+                    app.quotaRepository.triggerRemoteRefresh(host, onlinePc.port, onlinePc.token)
+                } else {
+                    app.quotaRepository.fetchFromHost(host, onlinePc.port, onlinePc.token)
+                }
+                if (res.isSuccess) synced = true
+            }
+
+            // 2. Try last discovered Laptop (port 4810 or legacy 47822)
+            if (!synced && s.lastQuotaPcHost.isNotBlank()) {
+                val res = app.quotaRepository.fetchFromHost(s.lastQuotaPcHost, s.lastQuotaPcPort)
+                if (res.isSuccess) synced = true
+            }
+
+            // 3. Fallback Cloud-First: Pull `AntigravityControl/quota/accounts.json` from Google Drive (PC OFF!)
+            if (!synced && s.isDriveSignedIn()) {
+                val res = app.quotaRepository.fetchFromGoogleDrive()
+                if (res.isSuccess) synced = true
+            }
+
+            syncQuotaSurfaces()
+            _ui.update { it.copy(isRefreshingQuota = false) }
+            if (!silent) {
+                val count = quotaAccounts.value.size
+                showMessage(
+                    if (synced) "Đã cập nhật Antigravity Quota ($count tài khoản)"
+                    else "Chưa kết nối được PC hoặc Drive. Hãy dùng \"Tự tìm Laptop\" hoặc tab Đăng nhập Web."
+                )
+            }
+        }
+    }
+
+    fun scanLaptopsForQuota() {
+        if (_ui.value.isScanningLaptops) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isScanningLaptops = true) }
+            val found = app.quotaRepository.discoverLaptopsOnLan()
+            _ui.update { it.copy(isScanningLaptops = false, discoveredQuotaHosts = found) }
+            if (found.isNotEmpty()) {
+                val first = found.first()
+                syncQuotaFromHost(first.host, first.port)
+            } else {
+                showMessage("Không tìm thấy Laptop trên Wi-Fi (cổng 4810 / 47822). Hãy bật Antigravity Control Support trên PC.")
+            }
+        }
+    }
+
+    fun syncQuotaFromHost(host: String, port: Int, token: String = "") {
+        viewModelScope.launch {
+            _ui.update { it.copy(isRefreshingQuota = true) }
+            val res = app.quotaRepository.fetchFromHost(host.trim(), port, token)
+            _ui.update { it.copy(isRefreshingQuota = false) }
+            res.onSuccess { list ->
+                syncQuotaSurfaces()
+                showMessage("Đã đồng bộ ${list.size} tài khoản Quota từ $host:$port")
+            }.onFailure { err ->
+                showMessage("Không kết nối được $host:$port: ${err.message}")
+            }
+        }
+    }
+
+    fun syncQuotaFromDrive() {
+        if (!settings.value.isDriveSignedIn()) {
+            showMessage("Hãy đăng nhập Google trước để lấy Quota từ Google Drive khi tắt PC.")
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isRefreshingQuota = true) }
+            val res = app.quotaRepository.fetchFromGoogleDrive()
+            _ui.update { it.copy(isRefreshingQuota = false) }
+            res.onSuccess { list ->
+                syncQuotaSurfaces()
+                showMessage("Đã đồng bộ ${list.size} tài khoản Quota từ Google Drive!")
+            }.onFailure { err ->
+                showMessage("Chưa có dữ liệu Quota trên Drive: ${err.message}")
+            }
+        }
+    }
+
+    fun ingestWebQuotaJson(rawJson: String) {
+        val acc = app.quotaRepository.ingestStandaloneWebPayload(rawJson)
+        if (acc != null) {
+            syncQuotaSurfaces()
+            showMessage("Đã đọc Quota từ Web: ${acc.email} (5h: ${acc.gemini5h?.percentLeft ?: "-"}%, Tuần: ${acc.geminiWeekly?.percentLeft ?: "-"}%)")
+        }
+    }
+
+    fun removeQuotaAccount(id: String) {
+        app.quotaRepository.removeAccount(id)
+        syncQuotaSurfaces()
+    }
+
+    fun togglePinQuotaNotification(enabled: Boolean) {
+        app.prefs.update { it.copy(pinQuotaNotification = enabled) }
+        if (enabled) {
+            NotificationHelper.updatePinnedQuota(app, quotaAccounts.value, settings.value.showClaudeQuota)
+            showMessage("Đã ghim Antigravity Quota lên thanh thông báo")
+        } else {
+            NotificationHelper.cancelPinnedQuota(app)
+            showMessage("Đã bỏ ghim thông báo Quota")
+        }
+    }
+
+    fun toggleShowClaudeQuota(enabled: Boolean) {
+        app.prefs.update { it.copy(showClaudeQuota = enabled) }
+        syncQuotaSurfaces()
+    }
+
+    private fun syncQuotaSurfaces() {
+        QuotaWidgetProvider.updateAllWidgets(app)
+        if (settings.value.pinQuotaNotification) {
+            NotificationHelper.updatePinnedQuota(app, quotaAccounts.value, settings.value.showClaudeQuota)
         }
     }
 }

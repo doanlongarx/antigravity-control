@@ -166,6 +166,90 @@ function renderState(s) {
     .join('');
 
   renderUpdater(s.updater);
+  renderQuota(s.quota);
+}
+
+function quotaColor(pct) {
+  if (pct >= 50) return '#22c55e';
+  if (pct >= 20) return '#f97316';
+  return '#ef4444';
+}
+
+function renderQuotaMetricHtml(label, bucket) {
+  if (!bucket) return '';
+  const pct = bucket.percentLeft ?? 0;
+  const col = quotaColor(pct);
+  return `
+    <div>
+      <div class="q-metric-row">
+        <span>${label}</span>
+        <span><strong style="color:${col}">${pct}%</strong> <span class="muted small">${escapeHtml(bucket.resetText || '')}</span></span>
+      </div>
+      <div class="q-bar"><div class="q-fill" style="width:${pct}%;background:${col}"></div></div>
+    </div>
+  `;
+}
+
+function renderQuota(q) {
+  if (!q) return;
+  const accounts = q.accounts || [];
+  const badge = $('quotaNavBadge');
+  if (accounts.length > 0) {
+    const first = accounts.find((a) => a.source === 'Desktop (agy)') || accounts[0];
+    const pct = first.gemini5h?.percentLeft ?? first.geminiWeekly?.percentLeft;
+    badge.textContent = pct !== undefined && pct !== null ? `${pct}%` : `${accounts.length}`;
+    badge.classList.remove('hidden');
+  } else {
+    badge.textContent = '0';
+  }
+
+  $('chkQuotaHover').checked = Boolean(q.autoShowOnHover);
+  $('chkQuotaClaude').checked = Boolean(q.showClaude);
+  $('selQuotaInterval').value = String(q.refreshIntervalSeconds || 120);
+
+  const grid = $('quotaAccountsGrid');
+  grid.innerHTML = '';
+  if (!accounts.length) {
+    grid.innerHTML = '<div class="card muted">Chưa có tài khoản Quota nào. Nhập Gmail ở trên và bấm <strong>Mở đăng nhập</strong> để theo dõi độc lập.</div>';
+    return;
+  }
+
+  for (const a of accounts) {
+    const card = document.createElement('div');
+    card.className = 'q-card';
+    card.innerHTML = `
+      <div class="q-head">
+        <div>
+          <div class="q-email">${escapeHtml(a.email)}</div>
+          <div class="proj-meta">
+            <span class="tag">${escapeHtml(a.source || 'Độc lập')}</span>
+            ${a.plan ? `<span class="tag green">${escapeHtml(a.plan)}</span>` : ''}
+            ${a.needsRelogin ? '<span class="tag orange">Cần đăng nhập lại</span>' : ''}
+          </div>
+        </div>
+      </div>
+      ${renderQuotaMetricHtml('Gemini Weekly Limit', a.geminiWeekly)}
+      ${renderQuotaMetricHtml('Gemini 5-Hour Limit', a.gemini5h)}
+      ${q.showClaude ? renderQuotaMetricHtml('Claude / GPT Weekly', a.claudeWeekly) : ''}
+      ${q.showClaude ? renderQuotaMetricHtml('Claude / GPT 5-Hour', a.claude5h) : ''}
+      <div class="btn-row" style="margin-top:4px;justify-content:space-between">
+        <span class="muted small">Cập nhật: ${a.updatedAtIso ? new Date(a.updatedAtIso).toLocaleTimeString('vi-VN') : '—'}</span>
+        <div style="display:flex;gap:6px">
+          <button class="btn secondary small" data-action="login">Đăng nhập</button>
+          <button class="btn danger-outline small" data-action="remove">Xóa</button>
+        </div>
+      </div>
+    `;
+    card.querySelector('[data-action="login"]').onclick = () => {
+      window.antigravityWin.quotaAddAccount(a.email);
+    };
+    card.querySelector('[data-action="remove"]').onclick = async () => {
+      const next = await window.antigravityWin.quotaRemoveAccount(a.id);
+      renderState(next);
+      showToast(`Đã xóa tài khoản ${a.email}`);
+    };
+    grid.appendChild(card);
+  }
 }
 
 function renderUpdater(u) {
@@ -324,6 +408,36 @@ $('btnInstallUpdate').onclick = async () => {
 
 $('btnOpenGitHubReleases').onclick = () => {
   window.antigravityWin.openExternal('https://github.com/doanlongarx/antigravity-control/releases');
+};
+
+// Antigravity Quota tab handlers
+$('btnQuotaRefreshAll').onclick = async () => {
+  showToast('Đang làm mới hạn mức Quota tất cả tài khoản…');
+  const next = await window.antigravityWin.quotaRefreshAll();
+  renderState(next);
+  showToast('Đã làm mới Antigravity Quota & đồng bộ Google Drive!');
+};
+
+$('btnQuotaAddAccount').onclick = () => {
+  const email = $('inQuotaNewEmail').value.trim();
+  window.antigravityWin.quotaAddAccount(email);
+  showToast(email ? `Đang mở phiên độc lập cho ${email}…` : 'Đang mở cửa sổ thêm tài khoản Google…');
+};
+
+$('chkQuotaHover').onchange = async (e) => {
+  const next = await window.antigravityWin.quotaUpdatePrefs({ autoShowOnHover: e.target.checked });
+  renderState(next);
+};
+
+$('chkQuotaClaude').onchange = async (e) => {
+  const next = await window.antigravityWin.quotaUpdatePrefs({ showClaude: e.target.checked });
+  renderState(next);
+};
+
+$('selQuotaInterval').onchange = async (e) => {
+  const next = await window.antigravityWin.quotaUpdatePrefs({ refreshIntervalSeconds: Number(e.target.value) });
+  renderState(next);
+  showToast('Đã cập nhật chu kỳ làm mới Quota.');
 };
 
 // Live events from Electron Main

@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDone
@@ -64,6 +65,7 @@ import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.LogoStyle
 import com.antigravity.control.data.model.PermissionPreset
+import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.ThreadStatus
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
@@ -104,7 +106,9 @@ fun HomeScreen(
     onSendNewRun: () -> Unit,
     updateState: UpdateState = UpdateState(),
     onOpenUpdateDialog: () -> Unit = {},
-    onOpenGoogleSignIn: () -> Unit = {}
+    onOpenGoogleSignIn: () -> Unit = {},
+    quotaAccounts: List<QuotaAccount> = emptyList(),
+    onOpenQuota: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var showSearchBar by remember { mutableStateOf(false) }
@@ -294,6 +298,24 @@ fun HomeScreen(
                 }
             }
 
+            val primaryQuota = quotaAccounts.firstOrNull()
+            val quotaLabel = if (primaryQuota != null) {
+                val p5 = primaryQuota.gemini5h?.percentLeft
+                val pw = primaryQuota.geminiWeekly?.percentLeft
+                when {
+                    p5 != null && pw != null -> "Quota ${p5}%·W${pw}%"
+                    p5 != null -> "Quota 5h ${p5}%"
+                    pw != null -> "Quota W ${pw}%"
+                    else -> "Quota (${quotaAccounts.size})"
+                }
+            } else "Quota"
+
+            QuickActionPill(
+                icon = Icons.Outlined.Bolt,
+                label = quotaLabel,
+                highlight = primaryQuota != null,
+                onClick = onOpenQuota
+            )
             QuickActionPill(
                 icon = Icons.Outlined.Code,
                 label = "Tệp dự án (${ui.projects.size})",

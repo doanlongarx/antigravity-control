@@ -110,6 +110,7 @@ class MainActivity : FragmentActivity() {
                 if (!prompt.isNullOrBlank()) viewModel.setPrefilledPrompt(prompt)
                 pendingRouteOverride.value = when (action) {
                     "scan_qr" -> ActiveRoute.QrScanner
+                    "quota" -> ActiveRoute.Quota
                     else -> ActiveRoute.Home
                 }
             }

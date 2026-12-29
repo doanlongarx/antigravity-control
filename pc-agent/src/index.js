@@ -6,6 +6,7 @@ import { WorkspaceFileWatcher } from './sync/fileWatcher.js';
 import { DriveSyncEngine } from './sync/syncEngine.js';
 import { AgyRunner } from './bridge/agyRunner.js';
 import { DesktopBridgeServer } from './bridge/bridgeServer.js';
+import { QuotaStore } from './quota/quotaStore.js';
 import { buildPairingUri, renderTerminalQr } from './bridge/qrPairing.js';
 import { detectNetworkAddresses } from './utils/network.js';
 import { createLogger } from './utils/logger.js';
@@ -36,8 +37,15 @@ async function main() {
   const driveAuth = new DriveAuth(config);
   const driveClient = new DriveClient(driveAuth);
   const watcher = new WorkspaceFileWatcher(config);
-  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher });
+  const quotaStore = new QuotaStore();
+  const syncEngine = new DriveSyncEngine({ config, driveClient, watcher, quotaStore });
   const agyRunner = new AgyRunner(config);
+
+  // Refresh Desktop (agy) quota immediately and periodically
+  quotaStore.refreshFromAgyCli(config.bridge?.agyPath || 'agy');
+  setInterval(() => {
+    quotaStore.refreshFromAgyCli(config.bridge?.agyPath || 'agy').then(() => syncEngine.publishQuotaSnapshot());
+  }, 120_000);
 
   if (args.includes('--auth')) {
     await driveAuth.authenticateInteractive();
@@ -94,6 +102,7 @@ async function main() {
       syncEngine,
       agyRunner,
       driveAuth,
+      quotaStore,
     });
     await bridgeServer.start();
 

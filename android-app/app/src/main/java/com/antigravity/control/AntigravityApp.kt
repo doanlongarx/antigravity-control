@@ -9,6 +9,7 @@ import com.antigravity.control.data.drive.GoogleDriveAuth
 import com.antigravity.control.data.local.ConversationStore
 import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
+import com.antigravity.control.data.quota.QuotaRepository
 import com.antigravity.control.system.AppUpdateManager
 import com.antigravity.control.system.DriveSyncWorker
 import com.antigravity.control.system.NotificationHelper
@@ -37,6 +38,8 @@ class AntigravityApp : Application() {
         private set
     lateinit var appUpdateManager: AppUpdateManager
         private set
+    lateinit var quotaRepository: QuotaRepository
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -57,6 +60,7 @@ class AntigravityApp : Application() {
         geminiAgentEngine = GeminiAgentEngine(prefs, workspaceStorage, driveSyncManager, httpClient)
         desktopBridgeClient = DesktopBridgeClient(httpClient)
         appUpdateManager = AppUpdateManager(this, httpClient)
+        quotaRepository = QuotaRepository(this, prefs, googleDriveApi, httpClient)
 
         DriveSyncWorker.schedule(this)
     }

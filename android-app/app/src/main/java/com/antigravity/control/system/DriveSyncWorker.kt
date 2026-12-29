@@ -22,6 +22,21 @@ class DriveSyncWorker(
 
         return runCatching {
             app.driveSyncManager.syncAll()
+            val s = app.prefs.settings.value
+            val pcSynced = if (s.lastQuotaPcHost.isNotBlank()) {
+                app.quotaRepository.fetchFromHost(s.lastQuotaPcHost, s.lastQuotaPcPort).isSuccess
+            } else false
+            if (!pcSynced) {
+                app.quotaRepository.fetchFromGoogleDrive()
+            }
+            QuotaWidgetProvider.updateAllWidgets(applicationContext)
+            if (s.pinQuotaNotification) {
+                NotificationHelper.updatePinnedQuota(
+                    applicationContext,
+                    app.quotaRepository.accounts.value,
+                    s.showClaudeQuota
+                )
+            }
             Result.success()
         }.getOrElse {
             Result.retry()

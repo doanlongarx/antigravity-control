@@ -40,7 +40,10 @@
 - **Đồng bộ 2 chiều Google Drive** sử dụng mã băm MD5 và sao lưu xung đột (`.antigravity-conflict-backup/`) để không bao giờ mất dữ liệu khi sửa ngoại tuyến ở cả 2 phía.
 - **Lọc sạch thư mục rác / build**: bỏ qua `build/`, `.gradle/`, `node_modules/`, `.git/`, `.dart_tool/`, `dist/`, `.next/`, `__pycache__/`, `.venv/`, `target/`, `*.apk`, `*.jar`, `*.class`, `*.exe`, `*.dll`, các quy tắc trong `.gitignore` / `.antigravityignore` và tệp quá 10 MB.
 - **Desktop Bridge tùy chọn (LAN & Tailscale)**: chạy lệnh `agy` CLI trực tiếp, xem `git diff`, chạy lệnh build (`gradlew`, `npm`, `flutter`), và tạo **mã QR ghép đôi nhanh** ngay trong ứng dụng Windows (và tại `http://localhost:4810/setup`).
-- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v2) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
+- **Tích hợp đầy đủ Antigravity Quota (Đa tài khoản):**
+  - **Windows (`Antigravity Control Support`):** Phiên độc lập riêng cho từng tài khoản Google (không cần Chrome/Cốc Cốc/Extension), tự đọc `agy usage --json` + tự làm mới ngầm định kỳ, **icon vòng tròn động ở khay hệ thống** theo `%` Gemini còn lại, **popup khay hệ thống** (bật/tắt `Tự hiện khi rê chuột`, `Khởi động cùng Windows`, `+ Thêm tài khoản`, `Làm mới`), tự đồng bộ `quota/accounts.json` lên Google Drive và giữ tương thích cổng `47821`/`47822`.
+  - **Android 8+ (`Antigravity Control`):** Màn hình **⚡ Antigravity Quota** đầy đủ 3 tab (**Hạn mức**, **Đồng bộ PC / Tự tìm Laptop** quét cổng `4810` & `47822` + kéo từ Google Drive khi tắt PC, **Đăng nhập Web độc lập**), kèm **Widget màn hình chính** và **Ghim thanh thông báo** có nút Làm mới trực tiếp.
+- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v3) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
 1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.3.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).

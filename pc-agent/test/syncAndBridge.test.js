@@ -11,6 +11,7 @@ import { SyncStateStore } from '../src/sync/syncState.js';
 import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner } from '../src/bridge/agyRunner.js';
+import { QuotaStore } from '../src/quota/quotaStore.js';
 import { hashBuffer } from '../src/utils/hash.js';
 
 function createTempDir(prefix) {
@@ -267,4 +268,28 @@ test('DesktopBridgeServer serves REST API, auth, file read/write, and WebSocket 
     bridge.stop();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('QuotaStore manages multi-account Gemini quotas and legacy PascalCase payload', () => {
+  const dir = createTempDir('agy-quota-');
+  const store = new QuotaStore(path.join(dir, 'quota.json'), { autoImportLegacy: false });
+  store.upsertAccount({
+    email: 'dev@gmail.com',
+    source: 'Độc lập',
+    plan: 'Google AI Pro',
+    hasStandaloneProfile: true,
+    geminiWeekly: { percentLeft: 70, resetText: 'Resets in 5d 12h' },
+    gemini5h: { percentLeft: 72, resetText: 'Resets in 48m' },
+  });
+
+  const snap = store.getSnapshot();
+  assert.equal(snap.accounts.length, 1);
+  assert.equal(snap.accounts[0].geminiWeekly.percentLeft, 70);
+  assert.equal(snap.accounts[0].gemini5h.percentLeft, 72);
+
+  const legacy = store.getLegacyPayload();
+  assert.equal(legacy.accounts[0].Email, 'dev@gmail.com');
+  assert.equal(legacy.accounts[0].Gemini5h.PercentLeft, 72);
+
+  fs.rmSync(dir, { recursive: true, force: true });
 });

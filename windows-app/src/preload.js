@@ -14,6 +14,13 @@ contextBridge.exposeInMainWorld('antigravityWin', {
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   checkUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadAndInstallUpdate: () => ipcRenderer.invoke('updater:downloadAndInstall'),
+  // Antigravity Quota controls
+  quotaRefreshAll: () => ipcRenderer.invoke('quota:refreshAll'),
+  quotaAddAccount: (email) => ipcRenderer.invoke('quota:addAccount', email),
+  quotaRemoveAccount: (id) => ipcRenderer.invoke('quota:removeAccount', id),
+  quotaToggleHideAccount: (id, hidden) => ipcRenderer.invoke('quota:toggleHide', { id, hidden }),
+  quotaUpdatePrefs: (patch) => ipcRenderer.invoke('quota:updatePrefs', patch),
+  openMainWindow: (tab) => ipcRenderer.invoke('app:openMainWindow', tab),
   onStateChanged: (cb) => {
     const handler = (_ev, data) => cb(data);
     ipcRenderer.on('app:stateChanged', handler);

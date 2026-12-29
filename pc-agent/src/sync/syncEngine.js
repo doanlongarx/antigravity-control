@@ -12,11 +12,12 @@ const log = createLogger('SyncEngine');
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 export class DriveSyncEngine extends EventEmitter {
-  constructor({ config, driveClient, watcher }) {
+  constructor({ config, driveClient, watcher, quotaStore = null }) {
     super();
     this.config = config;
     this.drive = driveClient;
     this.watcher = watcher;
+    this.quotaStore = quotaStore;
     this.stateStore = new SyncStateStore();
     this.rootIds = null;
     this.isSyncing = false;
@@ -41,9 +42,20 @@ export class DriveSyncEngine extends EventEmitter {
     const projectsRootId = await this.drive.ensureFolder(rootId, 'projects');
     const devicesRootId = await this.drive.ensureFolder(rootId, 'devices');
     const conversationsRootId = await this.drive.ensureFolder(rootId, 'conversations');
+    const quotaRootId = await this.drive.ensureFolder(rootId, 'quota');
 
-    this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId };
+    this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId, quotaRootId };
     return this.rootIds;
+  }
+
+  async publishQuotaSnapshot() {
+    if (!this.quotaStore || !this.drive.auth.isSignedIn()) return;
+    try {
+      const { quotaRootId } = await this.ensureDriveRoots();
+      await this.drive.upsertJsonFile(quotaRootId, 'accounts.json', this.quotaStore.getSnapshot());
+    } catch (err) {
+      log.warn('Không thể đẩy dữ liệu Antigravity Quota lên Google Drive:', err.message);
+    }
   }
 
   async publishDeviceHeartbeat() {
@@ -53,8 +65,8 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.3.0',
-        protocolVersion: 2,
+        appVersion: '1.4.0',
+        protocolVersion: 3,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -122,6 +134,7 @@ export class DriveSyncEngine extends EventEmitter {
       }
 
       await this.publishDeviceHeartbeat();
+      await this.publishQuotaSnapshot();
 
       this.lastSummary = {
         status: 'synced',

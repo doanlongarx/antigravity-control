@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline';" />
+  <title>Antigravity Quota Popup</title>
+  <style>
+    :root { --bg:#0b0c10; --card:#14171f; --border:#262b38; --text:#f3f4f6; --muted:#9ca3af; --blue:#3b82f6; --green:#22c55e; --orange:#f97316; --red:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:"Segoe UI",system-ui,sans-serif; font-size:13px; border:1px solid var(--border); height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+    header { display:flex; align-items:center; justify-content:space-between; padding:12px 14px 10px; border-bottom:1px solid var(--border); background:#0f1117; }
+    .title { font-weight:700; font-size:14px; display:flex; align-items:center; gap:8px; }
+    .badge { font-size:10.5px; padding:2px 7px; border-radius:999px; background:#1c212e; color:#93c5fd; }
+    .list { flex:1; overflow-y:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+    .acc { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:10px 12px; }
+    .acc-top { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:7px; }
+    .email { font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .plan { font-size:10.5px; padding:2px 7px; border-radius:999px; background:rgba(59,130,246,0.18); color:#93c5fd; flex-shrink:0; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:5px; font-size:11.5px; }
+    .bar { height:5px; background:#090a0d; border-radius:999px; overflow:hidden; margin-top:3px; }
+    .fill { height:100%; border-radius:999px; }
+    .muted { color:var(--muted); font-size:11px; }
+    .relogin { color:#fdba74; font-size:11px; cursor:pointer; text-decoration:underline; background:none; border:none; padding:0; }
+    footer { padding:10px 12px; border-top:1px solid var(--border); background:#0f1117; display:flex; flex-direction:column; gap:7px; }
+    .btn-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+    button.act { background:#1b1f29; border:1px solid var(--border); color:var(--text); border-radius:9px; padding:7px 9px; font-size:11.5px; font-weight:600; cursor:pointer; }
+    button.act:hover { border-color:#4b5563; }
+    button.act.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
+    button.act.on { border-color:rgba(34,197,94,0.6); color:#86efac; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">⚡ Antigravity Quota <span class="badge" id="pCount">0</span></div>
+    <button class="act" id="btnOpenMain" style="padding:4px 9px">Mở đầy đủ</button>
+  </header>
+
+  <div class="list" id="pList">Đang tải hạn mức…</div>
+
+  <footer>
+    <div class="btn-grid">
+      <button class="act primary" id="btnAdd">+ Thêm tài khoản Google</button>
+      <button class="act" id="btnRefresh">↻ Làm mới</button>
+      <button class="act" id="btnHover">Tự hiện: BẬT</button>
+      <button class="act" id="btnStartup">Khởi động: TẮT</button>
+    </div>
+  </footer>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const barColor = (p) => p >= 50 ? '#22c55e' : p >= 20 ? '#f97316' : '#ef4444';
+    const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+    function renderMetric(label, m) {
+      if (!m) return '';
+      const pct = m.percentLeft ?? 0;
+      return `
+        <div class="row">
+          <span>${label}</span>
+          <span><strong style="color:${barColor(pct)}">${pct}%</strong> <span class="muted">${esc(m.resetText)}</span></span>
+        </div>
+        <div class="bar"><div class="fill" style="width:${pct}%;background:${barColor(pct)}"></div></div>
+      `;
+    }
+
+    function render(state) {
+      const q = state.quota || {};
+      const accounts = q.accounts || [];
+      $('pCount').textContent = `${accounts.length} TK`;
+
+      const list = $('pList');
+      if (!accounts.length) {
+        list.innerHTML = '<div class="muted" style="text-align:center;padding:24px 8px">Chưa có tài khoản nào. Bấm "+ Thêm tài khoản Google" bên dưới.</div>';
+      } else {
+        list.innerHTML = accounts.map((a) => `
+          <div class="acc">
+            <div class="acc-top">
+              <div class="email" title="${esc(a.email)}">${esc(a.email)}</div>
+              <span class="plan">${esc(a.plan || a.source || 'Gemini')}</span>
+            </div>
+            ${renderMetric('Gemini Weekly', a.geminiWeekly)}
+            ${renderMetric('Gemini 5h', a.gemini5h)}
+            ${q.showClaude ? renderMetric('Claude / GPT Weekly', a.claudeWeekly) : ''}
+            ${a.needsRelogin ? `<div style="margin-top:6px"><button class="relogin" data-email="${esc(a.email)}">⚠ Cần đăng nhập lại</button></div>` : ''}
+          </div>
+        `).join('');
+        list.querySelectorAll('.relogin').forEach((b) => {
+          b.onclick = () => window.antigravityWin.quotaAddAccount(b.dataset.email);
+        });
+      }
+
+      const hoverOn = Boolean(q.autoShowOnHover);
+      $('btnHover').textContent = `Tự hiện: ${hoverOn ? 'BẬT' : 'TẮT'}`;
+      $('btnHover').classList.toggle('on', hoverOn);
+
+      const startOn = Boolean(state.autoStartEnabled);
+      $('btnStartup').textContent = `Khởi động: ${startOn ? 'BẬT' : 'TẮT'}`;
+      $('btnStartup').classList.toggle('on', startOn);
+    }
+
+    $('btnOpenMain').onclick = () => window.antigravityWin.openMainWindow('quota');
+    $('btnAdd').onclick = () => window.antigravityWin.quotaAddAccount('');
+    $('btnRefresh').onclick = async () => {
+      $('btnRefresh').textContent = 'Đang làm mới…';
+      await window.antigravityWin.quotaRefreshAll();
+      $('btnRefresh').textContent = '↻ Làm mới';
+      render(await window.antigravityWin.getState());
+    };
+    $('btnHover').onclick = async () => {
+      const s = await window.antigravityWin.getState();
+      const next = await window.antigravityWin.quotaUpdatePrefs({ autoShowOnHover: !s.quota.autoShowOnHover });
+      render(next);
+    };
+    $('btnStartup').onclick = async () => {
+      const s = await window.antigravityWin.getState();
+      const next = await window.antigravityWin.saveConfig({ autoStartEnabled: !s.autoStartEnabled });
+      render(next);
+    };
+
+    window.antigravityWin.onStateChanged(render);
+    window.antigravityWin.getState().then(render);
+  </script>
+</body>
+</html>

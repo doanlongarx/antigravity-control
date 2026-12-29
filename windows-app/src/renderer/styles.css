@@ -348,4 +348,23 @@ label { font-size: 12px; color: var(--muted); }
   box-shadow: 0 10px 30px rgba(0,0,0,0.45);
   z-index: 99;
 }
+.quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
+}
+.q-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.q-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.q-email { font-weight: 700; font-size: 14px; word-break: break-all; }
+.q-metric-row { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; }
+.q-bar { height: 7px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+.q-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
 .hidden { display: none !important; }

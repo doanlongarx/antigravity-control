@@ -1,0 +1,345 @@
+package com.antigravity.control.data.quota
+
+import android.content.Context
+import com.antigravity.control.data.drive.GoogleDriveApi
+import com.antigravity.control.data.local.PreferencesStore
+import com.antigravity.control.data.model.DiscoveredQuotaHost
+import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.QuotaBucket
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+class QuotaRepository(
+    context: Context,
+    private val prefs: PreferencesStore,
+    private val driveApi: GoogleDriveApi,
+    baseHttp: OkHttpClient
+) {
+    private val file = File(context.filesDir, "antigravity_quota_accounts.json")
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+
+    private val fastHttp = baseHttp.newBuilder()
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val scanHttp = baseHttp.newBuilder()
+        .connectTimeout(420, TimeUnit.MILLISECONDS)
+        .readTimeout(700, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val _accounts = MutableStateFlow(loadSaved())
+    val accounts: StateFlow<List<QuotaAccount>> = _accounts.asStateFlow()
+
+    private fun loadSaved(): List<QuotaAccount> {
+        if (!file.exists()) return emptyList()
+        return runCatching { json.decodeFromString<List<QuotaAccount>>(file.readText()) }.getOrDefault(emptyList())
+    }
+
+    private fun persist(list: List<QuotaAccount>) {
+        _accounts.value = list
+        runCatching { file.writeText(json.encodeToString(list)) }
+    }
+
+    fun mergeAccounts(incoming: List<QuotaAccount>): List<QuotaAccount> {
+        if (incoming.isEmpty()) return _accounts.value
+        val map = _accounts.value.associateBy { it.id.lowercase() }.toMutableMap()
+        for (acc in incoming) {
+            val key = acc.id.lowercase()
+            val prev = map[key]
+            map[key] = if (prev != null) {
+                prev.copy(
+                    email = acc.email.ifBlank { prev.email },
+                    label = acc.label.ifBlank { prev.label },
+                    source = acc.source.ifBlank { prev.source },
+                    plan = acc.plan ?: prev.plan,
+                    needsRelogin = acc.needsRelogin,
+                    geminiWeekly = acc.geminiWeekly ?: prev.geminiWeekly,
+                    gemini5h = acc.gemini5h ?: prev.gemini5h,
+                    claudeWeekly = acc.claudeWeekly ?: prev.claudeWeekly,
+                    claude5h = acc.claude5h ?: prev.claude5h,
+                    updatedAtIso = acc.updatedAtIso.ifBlank { prev.updatedAtIso }
+                )
+            } else acc
+        }
+        val sorted = map.values.sortedWith(
+            compareBy<QuotaAccount> { it.source != "Desktop (agy)" }.thenBy { it.email.lowercase() }
+        )
+        persist(sorted)
+        return sorted
+    }
+
+    fun removeAccount(id: String) {
+        persist(_accounts.value.filterNot { it.id.equals(id, ignoreCase = true) })
+    }
+
+    /**
+     * Fetches multi-account quota from Antigravity Control Support (port 4810) OR legacy AntigravityQuotaTray (port 47822).
+     */
+    suspend fun fetchFromHost(host: String, port: Int, token: String = ""): Result<List<QuotaAccount>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val path = if (port == 47822) "/api/accounts" else "/api/quota/accounts"
+                val builder = Request.Builder().url("http://$host:$port$path")
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                val raw = fastHttp.newCall(builder.build()).execute().use { res ->
+                    if (!res.isSuccessful) error("HTTP ${res.code}")
+                    res.body?.string().orEmpty()
+                }
+                val parsed = parseAccountsPayload(raw)
+                prefs.update { it.copy(lastQuotaPcHost = host, lastQuotaPcPort = port) }
+                mergeAccounts(parsed)
+            }
+        }
+
+    /**
+     * Triggers an active refresh on Antigravity Control Support (port 4810) and reads fresh quotas.
+     */
+    suspend fun triggerRemoteRefresh(host: String, port: Int, token: String = ""): Result<List<QuotaAccount>> =
+        withContext(Dispatchers.IO) {
+            if (port == 47822) return@withContext fetchFromHost(host, port, token)
+            runCatching {
+                val builder = Request.Builder()
+                    .url("http://$host:$port/api/quota/refresh")
+                    .post(okhttp3.RequestBody.create(null, ByteArray(0)))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                val raw = fastHttp.newBuilder().readTimeout(15, TimeUnit.SECONDS).build()
+                    .newCall(builder.build()).execute().use { res ->
+                        if (!res.isSuccessful) error("HTTP ${res.code}")
+                        res.body?.string().orEmpty()
+                    }
+                mergeAccounts(parseAccountsPayload(raw))
+            }
+        }
+
+    /**
+     * Cloud-First fallback: pulls `AntigravityControl/quota/accounts.json` from Google Drive
+     * so quota works even when the PC is powered OFF or when on mobile 4G/5G!
+     */
+    suspend fun fetchFromGoogleDrive(): Result<List<QuotaAccount>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rootName = prefs.settings.value.driveRootFolderName.ifBlank { "AntigravityControl" }
+            val root = driveApi.findChild("root", rootName, GoogleDriveApi.FOLDER_MIME)
+                ?: error("Chưa có thư mục $rootName trên Google Drive")
+            val quotaFolder = driveApi.findChild(root.id, "quota", GoogleDriveApi.FOLDER_MIME)
+                ?: error("Chưa có dữ liệu Quota đồng bộ từ PC trên Drive")
+            val fileNode = driveApi.findChild(quotaFolder.id, "accounts.json")
+                ?: error("Chưa có tệp quota/accounts.json trên Drive")
+
+            val raw = driveApi.downloadBytes(fileNode.id).toString(Charsets.UTF_8)
+            val parsed = parseAccountsPayload(raw)
+            mergeAccounts(parsed)
+        }
+    }
+
+    /**
+     * "Tự tìm Laptop": Scans local Wi-Fi subnet across both port 4810 (Antigravity Control Support)
+     * and port 47822 (legacy AntigravityQuotaTray) concurrently!
+     */
+    suspend fun discoverLaptopsOnLan(): List<DiscoveredQuotaHost> = withContext(Dispatchers.IO) {
+        val localIp = detectLocalIpv4() ?: return@withContext emptyList()
+        val prefix = localIp.substringBeforeLast('.')
+        val myOctet = localIp.substringAfterLast('.').toIntOrNull() ?: -1
+
+        val semaphore = Semaphore(36)
+        val ports = listOf(4810, 47822)
+
+        coroutineScope {
+            (1..254).filter { it != myOctet }.flatMap { hostNum ->
+                val ip = "$prefix.$hostNum"
+                ports.map { port ->
+                    async {
+                        semaphore.withPermit {
+                            probeHost(ip, port)
+                        }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
+    private fun probeHost(ip: String, port: Int): DiscoveredQuotaHost? {
+        return runCatching {
+            val path = if (port == 47822) "/api/accounts" else "/api/quota/accounts"
+            val req = Request.Builder().url("http://$ip:$port$path").build()
+            scanHttp.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val raw = res.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val list = parseAccountsPayload(raw)
+                val name = obj["deviceName"]?.jsonPrimitive?.content
+                    ?: if (port == 47822) "Antigravity Quota PC ($ip)" else "Antigravity Control PC ($ip)"
+                DiscoveredQuotaHost(ip, port, name, list.size)
+            }
+        }.getOrNull()
+    }
+
+    fun ingestStandaloneWebPayload(rawJson: String): QuotaAccount? {
+        return runCatching {
+            val obj = json.parseToJsonElement(rawJson).jsonObject
+            val gW = parseBucket(obj["geminiWeekly"] as? JsonObject)
+            val g5 = parseBucket(obj["gemini5h"] as? JsonObject)
+            if (gW == null && g5 == null) return null
+
+            val email = obj["email"]?.jsonPrimitive?.content?.trim().orEmpty()
+                .ifBlank { prefs.settings.value.driveAccountEmail.ifBlank { "WebView Android" } }
+            val acc = QuotaAccount(
+                id = email.lowercase(),
+                email = email,
+                label = email,
+                source = "Android Web",
+                plan = obj["plan"]?.jsonPrimitive?.content,
+                needsRelogin = false,
+                geminiWeekly = gW,
+                gemini5h = g5,
+                claudeWeekly = parseBucket(obj["claudeWeekly"] as? JsonObject),
+                claude5h = parseBucket(obj["claude5h"] as? JsonObject),
+                updatedAtIso = Instant.now().toString()
+            )
+            mergeAccounts(listOf(acc))
+            acc
+        }.getOrNull()
+    }
+
+    fun parseAccountsPayload(raw: String): List<QuotaAccount> {
+        val root = json.parseToJsonElement(raw).jsonObject
+        val arr = root["accounts"]?.jsonArray ?: root["Accounts"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val email = obj.str("email", "Email", "label", "Label", "id", "Id")
+            val id = obj.str("id", "Id").ifBlank { email }.lowercase()
+            if (id.isBlank()) return@mapNotNull null
+            QuotaAccount(
+                id = id,
+                email = email.ifBlank { id },
+                label = obj.str("label", "Label").ifBlank { email },
+                source = obj.str("source", "Source").ifBlank { "PC" },
+                plan = obj.strOrNull("plan", "Plan"),
+                needsRelogin = obj.bool("needsRelogin", "NeedsRelogin"),
+                geminiWeekly = parseBucket(obj.obj("geminiWeekly", "GeminiWeekly")),
+                gemini5h = parseBucket(obj.obj("gemini5h", "Gemini5h")),
+                claudeWeekly = parseBucket(obj.obj("claudeWeekly", "ClaudeWeekly")),
+                claude5h = parseBucket(obj.obj("claude5h", "Claude5h")),
+                updatedAtIso = obj.str("updatedAtIso", "UpdatedAtIso")
+            )
+        }
+    }
+
+    private fun parseBucket(obj: JsonObject?): QuotaBucket? {
+        if (obj == null) return null
+        val pct = (obj["percentLeft"] ?: obj["PercentLeft"])?.jsonPrimitive?.intOrNull ?: return null
+        val resetIso = obj.str("resetIso", "ResetIso")
+        val resetText = obj.str("resetText", "ResetText")
+        return QuotaBucket(
+            percentLeft = pct.coerceIn(0, 100),
+            resetText = formatLiveCountdown(resetIso, resetText),
+            resetIso = resetIso
+        )
+    }
+
+    private fun JsonObject.str(vararg keys: String): String {
+        for (k in keys) {
+            val v = this[k]?.jsonPrimitive?.content
+            if (!v.isNullOrBlank() && v != "null") return v
+        }
+        return ""
+    }
+
+    private fun JsonObject.strOrNull(vararg keys: String): String? = str(*keys).ifBlank { null }
+    private fun JsonObject.bool(vararg keys: String): Boolean =
+        keys.firstNotNullOfOrNull { this[it]?.jsonPrimitive?.booleanOrNull } ?: false
+    private fun JsonObject.obj(vararg keys: String): JsonObject? =
+        keys.firstNotNullOfOrNull { this[it] as? JsonObject }
+
+    private fun detectLocalIpv4(): String? {
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (ni in interfaces) {
+                if (!ni.isUp || ni.isLoopback) continue
+                for (addr in ni.inetAddresses.toList()) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                            return ip
+                        }
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    companion object {
+        fun formatLiveCountdown(resetIso: String, fallback: String = ""): String {
+            if (resetIso.isBlank()) return fallback
+            return runCatching {
+                val targetMs = Instant.parse(resetIso).toEpochMilli()
+                val diffMs = targetMs - System.currentTimeMillis()
+                if (diffMs <= 0L) return "Sắp làm mới"
+                val totalMins = ((diffMs + 59_999L) / 60_000L).toInt()
+                val days = totalMins / (60 * 24)
+                val hours = (totalMins % (60 * 24)) / 60
+                val mins = totalMins % 60
+                when {
+                    days > 0 -> if (hours > 0) "Còn ${days}ng ${hours}g" else "Còn ${days}ng"
+                    hours > 0 -> if (mins > 0) "Còn ${hours}g ${mins}p" else "Còn ${hours}g"
+                    else -> "Còn ${mins}p"
+                }
+            }.getOrDefault(fallback)
+        }
+
+        const val ANDROID_WEBVIEW_EXTRACTOR_JS = """
+            (function() {
+              try {
+                var raw = document.body ? document.body.innerText : '';
+                if (!raw || !/Weekly\s+limit|5h\s+limit|Five\s+Hour\s+Limit/i.test(raw)) return null;
+                var lines = raw.split(/\r?\n/).map(function(s){return s.trim();}).filter(Boolean);
+                function pick(re) {
+                  for (var i = 0; i < lines.length; i++) {
+                    if (!re.test(lines[i])) continue;
+                    var blk = lines.slice(i, i + 4).join(' | ');
+                    var pm = blk.match(/(\d{1,3})\s*%/i);
+                    var rm = blk.match(/(Resets?\s+in\s+[^|]+|Refresh(?:es)?\s+in\s+[^|]+)/i);
+                    if (pm) return { percentLeft: parseInt(pm[1], 10), resetText: rm ? rm[1].trim() : '', resetIso: '' };
+                  }
+                  return null;
+                }
+                var emailM = raw.match(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
+                var planM = raw.match(/Google AI (?:Ultra|Pro|Plus)|Team (?:Premium|Standard)/i);
+                var w = pick(/Weekly\s+limit/i);
+                var h = pick(/(?:5h|5-hour|Five\s+Hour)\s+limit/i);
+                if (!w && !h) return null;
+                return JSON.stringify({
+                  email: emailM ? emailM[0] : '',
+                  plan: planM ? planM[0] : null,
+                  geminiWeekly: w,
+                  gemini5h: h
+                });
+              } catch (e) { return null; }
+            })();
+        """
+    }
+}

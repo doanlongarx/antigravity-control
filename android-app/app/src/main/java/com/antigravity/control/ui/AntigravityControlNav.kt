@@ -47,6 +47,7 @@ import com.antigravity.control.ui.screens.GoogleSignInScreen
 import com.antigravity.control.ui.screens.HomeScreen
 import com.antigravity.control.ui.screens.PreviewScreen
 import com.antigravity.control.ui.screens.QrScannerScreen
+import com.antigravity.control.ui.screens.QuotaScreen
 import com.antigravity.control.ui.screens.ReviewChangesScreen
 import com.antigravity.control.ui.screens.SettingsScreen
 import com.antigravity.control.ui.screens.ThreadScreen
@@ -62,6 +63,7 @@ sealed class ActiveRoute {
     data object Terminal : ActiveRoute()
     data object Settings : ActiveRoute()
     data object GoogleSignIn : ActiveRoute()
+    data object Quota : ActiveRoute()
 }
 
 @Composable
@@ -75,6 +77,7 @@ fun AntigravityControlRoot(
     val settings by viewModel.settings.collectAsState()
     val threads by viewModel.threads.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val quotaAccounts by viewModel.quotaAccounts.collectAsState()
 
     val themeMode = runCatching { AppThemeMode.valueOf(settings.themeMode) }.getOrDefault(AppThemeMode.DARK)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -245,7 +248,9 @@ fun AntigravityControlRoot(
                                 },
                                 updateState = updateState,
                                 onOpenUpdateDialog = { showUpdateDialog = true },
-                                onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn }
+                                onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn },
+                                quotaAccounts = quotaAccounts,
+                                onOpenQuota = { route = ActiveRoute.Quota }
                             )
                         }
 
@@ -339,7 +344,9 @@ fun AntigravityControlRoot(
                             },
                             updateState = updateState,
                             onOpenUpdateDialog = { showUpdateDialog = true },
-                            onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn }
+                            onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn },
+                            quotaAccounts = quotaAccounts,
+                            onOpenQuota = { route = ActiveRoute.Quota }
                         )
 
                         is ActiveRoute.GoogleSignIn -> GoogleSignInScreen(
@@ -573,6 +580,27 @@ private fun SecondaryPaneContent(
             onStop = { viewModel.stopBridgeTerminal() },
             onBack = onBack
         )
+
+        is ActiveRoute.Quota -> {
+            val quotaAccounts by viewModel.quotaAccounts.collectAsState()
+            QuotaScreen(
+                accounts = quotaAccounts,
+                settings = settings,
+                isRefreshing = ui.isRefreshingQuota,
+                isScanningLaptops = ui.isScanningLaptops,
+                discoveredHosts = ui.discoveredQuotaHosts,
+                onRefreshAll = { viewModel.refreshQuotaAll(silent = false, forcePcRefresh = true) },
+                onScanLaptops = { viewModel.scanLaptopsForQuota() },
+                onSyncFromHost = { host, port -> viewModel.syncQuotaFromHost(host, port) },
+                onSyncFromDrive = { viewModel.syncQuotaFromDrive() },
+                onWebQuotaCaptured = { raw -> viewModel.ingestWebQuotaJson(raw) },
+                onRemoveAccount = { id -> viewModel.removeQuotaAccount(id) },
+                onTogglePinNotification = { v -> viewModel.togglePinQuotaNotification(v) },
+                onToggleShowClaude = { v -> viewModel.toggleShowClaudeQuota(v) },
+                onBack = onBack,
+                showBackButton = showBackButton
+            )
+        }
 
         else -> onBack()
     }

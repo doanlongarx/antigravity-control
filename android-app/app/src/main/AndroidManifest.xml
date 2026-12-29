@@ -103,6 +103,20 @@
             android:name=".system.DirectReplyReceiver"
             android:exported="false" />
 
+        <!-- Android 8+ Home Screen Widget for Antigravity Quota -->
+        <receiver
+            android:name=".system.QuotaWidgetProvider"
+            android:exported="true"
+            android:label="Antigravity Quota">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.antigravity.control.ACTION_REFRESH_QUOTA_WIDGET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/quota_widget_info" />
+        </receiver>
+
         <!-- Secure FileProvider for Android 8+ direct APK installation -->
         <provider
             android:name="androidx.core.content.FileProvider"

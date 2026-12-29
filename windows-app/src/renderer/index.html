@@ -32,6 +32,10 @@
         <button class="nav-btn active" data-tab="dashboard">
           <span>📊</span><span>Tổng quan &amp; Dự án</span>
         </button>
+        <button class="nav-btn" data-tab="quota">
+          <span>⚡</span><span>Antigravity Quota</span>
+          <span class="nav-badge" id="quotaNavBadge">—</span>
+        </button>
         <button class="nav-btn" data-tab="pairing">
           <span>📱</span><span>Ghép đôi Android (QR)</span>
         </button>
@@ -109,6 +113,47 @@
           </div>
           <pre id="liveLogs" class="console"></pre>
         </div>
+      </section>
+
+      <!-- TAB QUOTA: ANTIGRAVITY QUOTA MONITOR (MULTI-ACCOUNT) -->
+      <section class="tab-panel" id="tab-quota">
+        <header class="page-header">
+          <div>
+            <h1>Antigravity Quota Monitor (Đa tài khoản)</h1>
+            <p class="muted">Theo dõi độc lập Gemini Weekly &amp; 5h Limit từng tài khoản Google (phiên cô lập riêng biệt, không cần Chrome/Extension), tự đồng bộ lên Google Drive &amp; Android 8+.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn primary" id="btnQuotaRefreshAll">↻ Làm mới tất cả</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <h2>Thêm / Đăng nhập tài khoản Google (Phiên độc lập)</h2>
+          <div class="form-row">
+            <input id="inQuotaNewEmail" class="input grow" placeholder="Nhập Gmail (để trống để tự chọn trên Google)…" />
+            <button class="btn google-btn" id="btnQuotaAddAccount"><span class="g-dot">G</span> Mở đăng nhập</button>
+          </div>
+          <div class="btn-row" style="margin-top:12px">
+            <label class="switch-label" style="margin-top:0">
+              <input type="checkbox" id="chkQuotaHover" />
+              <span>Tự hiện popup khi rê chuột vào icon khay hệ thống</span>
+            </label>
+            <label class="switch-label" style="margin-top:0;margin-left:14px">
+              <input type="checkbox" id="chkQuotaClaude" />
+              <span>Hiển thị thêm Claude / GPT</span>
+            </label>
+            <label class="switch-label" style="margin-top:0;margin-left:14px">
+              <span>Chu kỳ làm mới:</span>
+              <select id="selQuotaInterval" class="input" style="width:auto;margin-top:0;padding:5px 10px">
+                <option value="120">2 phút</option>
+                <option value="300">5 phút</option>
+                <option value="600">10 phút</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div id="quotaAccountsGrid" class="quota-grid"></div>
       </section>
 
       <!-- TAB 2: PAIRING QR -->
