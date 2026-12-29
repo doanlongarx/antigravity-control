@@ -5,6 +5,7 @@ import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
 import com.antigravity.control.data.models.ModelCatalogManager
 import com.antigravity.control.data.model.ChatMessage
+import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.StepItem
@@ -62,6 +63,7 @@ class GeminiAgentEngine(
         model: String,
         effort: String,
         permissionPreset: PermissionPreset,
+        attachments: List<ComposerAttachment> = emptyList(),
         onStepUpdate: (List<StepItem>) -> Unit,
         onToolEvent: (ToolCallRecord) -> Unit,
         onRequestApproval: suspend (PendingApproval) -> ApprovalDecision
@@ -96,7 +98,28 @@ class GeminiAgentEngine(
         contents.add(buildJsonObject {
             put("role", "user")
             put("parts", buildJsonArray {
-                add(buildJsonObject { put("text", userPrompt) })
+                val promptWithTextAttachments = buildString {
+                    append(userPrompt)
+                    attachments.filter { !it.isImage && !it.textContent.isNullOrBlank() }.forEach { att ->
+                        append("\n\n--- Tệp đính kèm: ${att.name} ---\n")
+                        append(att.textContent!!.take(8000))
+                    }
+                }
+                add(buildJsonObject { put("text", promptWithTextAttachments) })
+                attachments.filter { it.isImage }.take(4).forEach { img ->
+                    runCatching {
+                        val file = java.io.File(img.localPath)
+                        if (file.exists() && file.length() in 1..(4 * 1024 * 1024)) {
+                            val b64 = java.util.Base64.getEncoder().encodeToString(file.readBytes())
+                            add(buildJsonObject {
+                                put("inlineData", buildJsonObject {
+                                    put("mimeType", img.mimeType.ifBlank { "image/jpeg" })
+                                    put("data", b64)
+                                })
+                            })
+                        }
+                    }
+                }
             })
         })
 

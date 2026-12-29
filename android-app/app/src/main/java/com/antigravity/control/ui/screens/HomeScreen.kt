@@ -91,8 +91,11 @@ fun HomeScreen(
     onRefreshModels: () -> Unit,
     onSelectModelAndEffort: (modelId: String, effort: String) -> Unit,
     permissionPreset: PermissionPreset,
-    onTogglePermission: () -> Unit,
+    onSelectPermission: (PermissionPreset) -> Unit,
     mentionableFiles: List<String>,
+    onPickAttachment: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
     onOpenDevicesSheet: () -> Unit,
     onOpenViewOptions: () -> Unit,
     onSyncDrive: () -> Unit,
@@ -255,7 +258,11 @@ fun HomeScreen(
                     }
                 }
 
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = { showSearchBar = !showSearchBar }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.Search, contentDescription = "Tìm kiếm", modifier = Modifier.size(18.dp))
+                }
+
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Cài đặt", modifier = Modifier.size(19.dp))
                 }
 
@@ -648,45 +655,35 @@ fun HomeScreen(
             }
         }
 
-        // Bottom Composer Row with Search toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            ComposerBar(
-                text = composerText,
-                onTextChange = onComposerTextChange,
-                placeholder = "Hỏi bất cứ điều gì, hoặc bắt đầu tác vụ…",
-                isRunning = false,
-                projects = ui.projects,
-                selectedProject = ui.selectedProjectName,
-                onSelectProject = onSelectProject,
-                modelCatalog = modelCatalog,
-                selectedModel = selectedModel,
-                selectedEffort = selectedEffort,
-                isRefreshingModels = ui.isRefreshingModels,
-                onRefreshModels = onRefreshModels,
-                onSelectModelAndEffort = onSelectModelAndEffort,
-                permissionPreset = permissionPreset,
-                onTogglePermission = onTogglePermission,
-                mentionableFiles = mentionableFiles,
-                onVoiceInput = onVoiceInput,
-                onSend = onSendNewRun,
-                onStop = {},
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(
-                onClick = { showSearchBar = !showSearchBar },
-                modifier = Modifier
-                    .padding(end = 10.dp, bottom = 14.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(cs.surfaceVariant)
-                    .border(1.dp, cs.outline, CircleShape)
-            ) {
-                Icon(Icons.Outlined.Search, contentDescription = "Tìm kiếm", tint = cs.onSurface)
-            }
-        }
+        // Full-width Official Antigravity Desktop Composer Box
+        ComposerBar(
+            text = composerText,
+            onTextChange = onComposerTextChange,
+            placeholder = "Hỏi bất cứ điều gì, @tệp, /lệnh…",
+            isRunning = false,
+            projects = ui.projects,
+            selectedProject = ui.selectedProjectName,
+            onSelectProject = onSelectProject,
+            modelCatalog = modelCatalog,
+            selectedModel = selectedModel,
+            selectedEffort = selectedEffort,
+            isRefreshingModels = ui.isRefreshingModels,
+            onRefreshModels = onRefreshModels,
+            onSelectModelAndEffort = onSelectModelAndEffort,
+            permissionPreset = permissionPreset,
+            onSelectPermission = onSelectPermission,
+            mentionableFiles = mentionableFiles,
+            attachments = ui.pendingAttachments,
+            onPickAttachment = onPickAttachment,
+            onRemoveAttachment = onRemoveAttachment,
+            onOpenBrowser = onOpenBrowser,
+            onOpenDrive = onSyncDrive,
+            onViewUsage = onOpenQuota,
+            quotaAccounts = quotaAccounts,
+            onVoiceInput = onVoiceInput,
+            onSend = onSendNewRun,
+            onStop = {}
+        )
     }
 }
 

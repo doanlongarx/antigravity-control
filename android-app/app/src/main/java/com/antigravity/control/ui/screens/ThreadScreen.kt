@@ -16,19 +16,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -37,6 +42,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +64,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,11 +73,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.ai.ApprovalDecision
 import com.antigravity.control.data.model.ChatMessage
+import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.ThreadStatus
 import com.antigravity.control.data.model.ToolCallRecord
@@ -85,6 +95,12 @@ fun ThreadScreen(
     isRefreshingModels: Boolean,
     onRefreshModels: () -> Unit,
     mentionableFiles: List<String>,
+    attachments: List<ComposerAttachment> = emptyList(),
+    onPickAttachment: () -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
+    onViewUsage: () -> Unit = {},
+    quotaAccounts: List<QuotaAccount> = emptyList(),
     composerText: String,
     onComposerTextChange: (String) -> Unit,
     onBack: () -> Unit,
@@ -96,6 +112,9 @@ fun ThreadScreen(
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
     onResolveApproval: (ApprovalDecision) -> Unit,
+    onUndoToMessage: (messageId: String) -> Unit = {},
+    onRegenerateMessage: (assistantMessageId: String) -> Unit = {},
+    onCopiedMessage: (String) -> Unit = {},
     onVoiceInput: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -103,14 +122,14 @@ fun ThreadScreen(
     showBackButton: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     var showMenu by remember { mutableStateOf(false) }
-    var stepsExpanded by remember { mutableStateOf(false) }
 
     val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
         .getOrDefault(PermissionPreset.REQUEST_REVIEW)
 
-    LaunchedEffect(thread.messages.size, thread.pendingApproval?.id) {
+    LaunchedEffect(thread.messages.size, thread.pendingApproval?.id, thread.steps.size) {
         if (thread.messages.isNotEmpty()) {
             listState.animateScrollToItem(thread.messages.lastIndex)
         }
@@ -198,19 +217,35 @@ fun ThreadScreen(
             state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             items(thread.messages, key = { it.id }) { msg ->
                 MessageItemView(
                     message = msg,
                     projectName = thread.projectName,
-                    onOpenArtifact = { path, title ->
+                    onCopyFull = {
+                        clipboard.setText(AnnotatedString(msg.text))
+                        onCopiedMessage(if (msg.role == "user") "Đã sao chép toàn bộ lệnh" else "Đã sao chép toàn bộ phản hồi")
+                    },
+                    onUndoToHere = { onUndoToMessage(msg.id) },
+                    onRegenerate = { onRegenerateMessage(msg.id) },
+                    onOpenArtifact = { path, _ ->
                         if (!thread.projectName.isNullOrBlank()) onOpenArtifactPreview(thread.projectName, path)
                     },
                     onOpenDiff = {
                         if (!thread.projectName.isNullOrBlank()) onOpenDiff(thread.projectName)
                     }
                 )
+            }
+
+            // Live Step Checklist Card inline inside the conversation (matches Antigravity Desktop screenshot!)
+            if (thread.steps.isNotEmpty()) {
+                item(key = "live_steps_card") {
+                    DesktopStepsCard(
+                        steps = thread.steps,
+                        isRunning = thread.statusEnum() == ThreadStatus.RUNNING
+                    )
+                }
             }
 
             if (thread.pendingApproval != null) {
@@ -223,19 +258,10 @@ fun ThreadScreen(
             }
         }
 
-        // Expandable Live Step Checklist above Composer (signature Antigravity Mobile UX!)
-        if (thread.steps.isNotEmpty()) {
-            StepChecklistPill(
-                steps = thread.steps,
-                expanded = stepsExpanded,
-                onToggle = { stepsExpanded = !stepsExpanded }
-            )
-        }
-
         ComposerBar(
             text = composerText,
             onTextChange = onComposerTextChange,
-            placeholder = "Điều hướng hoặc yêu cầu tiếp… (@tệp, /lệnh)",
+            placeholder = "Hỏi bất cứ điều gì, @tệp, /lệnh…",
             isRunning = thread.statusEnum() == ThreadStatus.RUNNING,
             projects = projects,
             selectedProject = thread.projectName,
@@ -249,11 +275,19 @@ fun ThreadScreen(
                 onUpdateThreadScope(thread.projectName, model, eff, preset)
             },
             permissionPreset = preset,
-            onTogglePermission = {
-                val next = if (preset == PermissionPreset.TURBO) PermissionPreset.REQUEST_REVIEW else PermissionPreset.TURBO
+            onSelectPermission = { next ->
                 onUpdateThreadScope(thread.projectName, thread.model, thread.effort, next)
             },
             mentionableFiles = mentionableFiles,
+            attachments = attachments,
+            onPickAttachment = onPickAttachment,
+            onRemoveAttachment = onRemoveAttachment,
+            onOpenBrowser = onOpenBrowser,
+            onOpenDrive = {
+                if (!thread.projectName.isNullOrBlank()) onSyncProject(thread.projectName)
+            },
+            onViewUsage = onViewUsage,
+            quotaAccounts = quotaAccounts,
             onVoiceInput = onVoiceInput,
             onSend = onSend,
             onStop = onStop
@@ -265,6 +299,9 @@ fun ThreadScreen(
 private fun MessageItemView(
     message: ChatMessage,
     projectName: String?,
+    onCopyFull: () -> Unit,
+    onUndoToHere: () -> Unit,
+    onRegenerate: () -> Unit,
     onOpenArtifact: (String, String) -> Unit,
     onOpenDiff: () -> Unit
 ) {
@@ -274,17 +311,97 @@ private fun MessageItemView(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (isUser) {
-            Box(
+            // Official Antigravity Desktop user prompt card — supports finger long-press word selection!
+            Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
-                    .background(cs.primary.copy(alpha = 0.22f))
-                    .border(1.dp, cs.primary.copy(alpha = 0.45f), RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .widthIn(max = 340.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surfaceVariant)
+                    .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(message.text, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                if (message.attachmentLabels.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        message.attachmentLabels.forEach { label ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(cs.surface)
+                                    .border(1.dp, cs.outline, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Outlined.AttachFile, null, tint = cs.primary, modifier = Modifier.size(12.dp))
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                // SelectionContainer allows finger long-press to select & copy individual words!
+                SelectionContainer {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 21.sp,
+                        color = cs.onSurface
+                    )
+                }
+            }
+
+            // Action row right below user bubble matching official Antigravity Desktop:
+            // "2m ago   [Copy]   [Undo to this point]"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(end = 2.dp)
+            ) {
+                Text(
+                    text = formatMessageAge(message.timestampMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant
+                )
+                Spacer(Modifier.width(4.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onCopyFull)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.ContentCopy,
+                        contentDescription = "Sao chép toàn bộ lệnh",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("Copy", fontSize = 11.sp, color = cs.onSurfaceVariant)
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onUndoToHere)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.Undo,
+                        contentDescription = "Quay lại sửa đổi",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text("Sửa lại", fontSize = 11.sp, color = cs.onSurfaceVariant)
+                }
             }
         } else {
             // Tool Execution Summary Cards
@@ -296,9 +413,10 @@ private fun MessageItemView(
                 }
             }
 
+            // Selectable Markdown reply (supports finger long-press word-by-word copy!)
             MarkdownText(markdown = message.text, modifier = Modifier.fillMaxWidth())
 
-            // Inline Artifact Preview Card (like "Canary · Page >" in official screenshot!)
+            // Inline Artifact Preview Card
             if (!message.artifactPath.isNullOrBlank() && !projectName.isNullOrBlank()) {
                 InlineActionCard(
                     icon = Icons.Outlined.Public,
@@ -308,15 +426,136 @@ private fun MessageItemView(
                 )
             }
 
-            // Inline Diff Summary Card (like "2 files changed +140 -13 >" in official screenshot!)
+            // Official Antigravity Desktop Review bar: "N files changed +add -del >   [Review]"
             if (!message.diffSummary.isNullOrBlank() && !projectName.isNullOrBlank()) {
-                InlineActionCard(
-                    icon = Icons.Outlined.Difference,
-                    title = "Review Changes",
-                    subtitle = message.diffSummary,
-                    onClick = onOpenDiff
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.surface)
+                        .border(1.dp, cs.outline, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenDiff)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = message.diffSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(cs.surfaceVariant)
+                            .border(1.dp, cs.outline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Outlined.Difference, null, tint = cs.onSurface, modifier = Modifier.size(14.dp))
+                        Text("Review", style = MaterialTheme.typography.labelSmall, color = cs.onSurface, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            // Official Antigravity Desktop assistant action bar: "[Copy]  [Regenerate]  5m ago"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onCopyFull)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.ContentCopy,
+                        contentDescription = "Sao chép phản hồi",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("Copy", fontSize = 11.sp, color = cs.onSurfaceVariant)
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRegenerate)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = "Chạy lại",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("Chạy lại", fontSize = 11.sp, color = cs.onSurfaceVariant)
+                }
+                Text(
+                    text = formatMessageAge(message.timestampMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DesktopStepsCard(
+    steps: List<StepItem>,
+    isRunning: Boolean
+) {
+    val cs = MaterialTheme.colorScheme
+    val activeStep = steps.firstOrNull { it.active }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(cs.surface)
+                .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            steps.forEach { st ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when {
+                        st.done -> Icon(Icons.Outlined.CheckCircle, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        st.active -> CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = cs.onSurface)
+                        else -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = cs.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
+                    }
+                    Text(
+                        text = st.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (st.active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (st.active) cs.onSurface else cs.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (isRunning && activeStep != null) {
+            Text(
+                text = "${activeStep.title}…",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
     }
 }
@@ -364,13 +603,15 @@ private fun ToolCallRow(tc: ToolCallRecord) {
         }
         if (expanded && tc.output.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = tc.output.take(800),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                color = cs.onSurfaceVariant
-            )
+            SelectionContainer {
+                Text(
+                    text = tc.output.take(800),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = cs.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -490,55 +731,12 @@ private fun ApprovalCard(
     }
 }
 
-@Composable
-private fun StepChecklistPill(
-    steps: List<StepItem>,
-    expanded: Boolean,
-    onToggle: () -> Unit
-) {
-    val cs = MaterialTheme.colorScheme
-    val doneCount = steps.count { it.done }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(cs.surface)
-            .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Tiến độ: $doneCount/${steps.size} bước",
-                style = MaterialTheme.typography.labelMedium,
-                color = cs.primary,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = cs.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        if (expanded) {
-            Spacer(Modifier.height(6.dp))
-            steps.forEach { st ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 3.dp)
-                ) {
-                    when {
-                        st.done -> Icon(Icons.Outlined.CheckCircle, null, tint = AgyColors.ConnectedGreen, modifier = Modifier.size(15.dp))
-                        st.active -> CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        else -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                    }
-                    Text(st.title, style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
-                }
-            }
-        }
+private fun formatMessageAge(tsMs: Long): String {
+    val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0)
+    return when {
+        diffSec < 60 -> "vừa xong"
+        diffSec < 3600 -> "${diffSec / 60}p trước"
+        diffSec < 86400 -> "${diffSec / 3600}g trước"
+        else -> "${diffSec / 86400}ng trước"
     }
 }

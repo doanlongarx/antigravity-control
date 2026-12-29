@@ -142,7 +142,17 @@ data class ChatMessage(
     val toolCalls: List<ToolCallRecord> = emptyList(),
     val artifactPath: String? = null,
     val artifactTitle: String? = null,
-    val diffSummary: String? = null
+    val diffSummary: String? = null,
+    val attachmentLabels: List<String> = emptyList()
+)
+
+data class ComposerAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val isImage: Boolean,
+    val localPath: String,
+    val textContent: String? = null
 )
 
 @Serializable

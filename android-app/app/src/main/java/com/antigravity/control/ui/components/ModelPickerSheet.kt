@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.model.AiModelOption
 import com.antigravity.control.data.model.ModelCatalogSnapshot
+import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.models.ModelCatalogManager
 import kotlin.math.PI
 import kotlin.math.cos
@@ -69,8 +71,10 @@ fun ModelPickerSheet(
     selectedModelId: String,
     selectedEffort: String,
     isRefreshing: Boolean,
+    quotaAccounts: List<QuotaAccount> = emptyList(),
     onRefresh: () -> Unit,
     onSelect: (modelId: String, effort: String) -> Unit,
+    onViewUsage: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -402,6 +406,91 @@ fun ModelPickerSheet(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Official Antigravity Desktop footer: "View Usage >" + Plan & live Quota strip
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = cs.outline.copy(alpha = 0.5f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        onDismiss()
+                        onViewUsage()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Outlined.Speed,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "View Usage",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            val primaryQuota = quotaAccounts.firstOrNull()
+            if (primaryQuota != null) {
+                HorizontalDivider(color = cs.outline.copy(alpha = 0.35f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = primaryQuota.plan?.takeIf { it.isNotBlank() } ?: "Google AI Account",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
+                        val q5 = primaryQuota.gemini5h?.percentLeft
+                        val qw = primaryQuota.geminiWeekly?.percentLeft
+                        Text(
+                            text = buildString {
+                                if (q5 != null) append("5h: $q5%")
+                                if (q5 != null && qw != null) append(" · ")
+                                if (qw != null) append("Weekly: $qw%")
+                                if (isEmpty()) append(primaryQuota.email)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(cs.surfaceVariant)
+                            .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
+                            .clickable {
+                                onDismiss()
+                                onViewUsage()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Antigravity Quota",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
                     }
                 }
             }

@@ -157,6 +157,27 @@ fun AntigravityControlRoot(
         Unit
     }
 
+    // Native Android File / Image attachment picker for "+ -> Files" in Composer
+    val attachmentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.addAttachmentFromUri(context, uri)
+        }
+    }
+    val openAttachmentPicker: () -> Unit = {
+        runCatching { attachmentPicker.launch(arrayOf("image/*", "text/*", "application/json", "*/*")) }
+            .onFailure { viewModel.showMessage("Không mở được trình chọn tệp") }
+        Unit
+    }
+    val openOfficialBrowser: () -> Unit = {
+        runCatching {
+            CustomTabsIntent.Builder().setShowTitle(true).build()
+                .launchUrl(context, Uri.parse("https://antigravity.google.com"))
+        }
+        Unit
+    }
+
     val activeProjectName = ui.selectedProjectName ?: ui.projects.firstOrNull()?.name ?: "Demo-Cloud-Workspace"
     val mentionableFiles = remember(activeProjectName, ui.projects) {
         viewModel.listAllRelativeFiles(activeProjectName)
@@ -221,12 +242,14 @@ fun AntigravityControlRoot(
                                     viewModel.updateSettings { it.copy(defaultModel = model, defaultEffort = eff) }
                                 },
                                 permissionPreset = permissionPreset,
-                                onTogglePermission = {
-                                    permissionPreset = if (permissionPreset == PermissionPreset.TURBO) {
-                                        PermissionPreset.REQUEST_REVIEW
-                                    } else PermissionPreset.TURBO
+                                onSelectPermission = { next ->
+                                    permissionPreset = next
+                                    viewModel.updateSettings { it.copy(defaultPermission = next.name) }
                                 },
                                 mentionableFiles = mentionableFiles,
+                                onPickAttachment = openAttachmentPicker,
+                                onRemoveAttachment = { viewModel.removeAttachment(it) },
+                                onOpenBrowser = openOfficialBrowser,
                                 onOpenDevicesSheet = { showDevicesSheet = true },
                                 onOpenViewOptions = { showViewOptionsSheet = true },
                                 onSyncDrive = { viewModel.syncWithGoogleDrive() },
@@ -308,6 +331,8 @@ fun AntigravityControlRoot(
                                 onComposerTextChange = { composerText = it },
                                 onNavigate = { route = it },
                                 onVoiceInput = startVoiceDictation,
+                                onPickAttachment = openAttachmentPicker,
+                                onOpenBrowser = openOfficialBrowser,
                                 onBack = {
                                     val tid = ui.activeThreadId
                                     route = if (tid != null) ActiveRoute.Thread(tid) else ActiveRoute.Home
@@ -334,12 +359,14 @@ fun AntigravityControlRoot(
                                 viewModel.updateSettings { it.copy(defaultModel = model, defaultEffort = eff) }
                             },
                             permissionPreset = permissionPreset,
-                            onTogglePermission = {
-                                permissionPreset = if (permissionPreset == PermissionPreset.TURBO) {
-                                    PermissionPreset.REQUEST_REVIEW
-                                } else PermissionPreset.TURBO
+                            onSelectPermission = { next ->
+                                permissionPreset = next
+                                viewModel.updateSettings { it.copy(defaultPermission = next.name) }
                             },
                             mentionableFiles = mentionableFiles,
+                            onPickAttachment = openAttachmentPicker,
+                            onRemoveAttachment = { viewModel.removeAttachment(it) },
+                            onOpenBrowser = openOfficialBrowser,
                             onOpenDevicesSheet = { showDevicesSheet = true },
                             onOpenViewOptions = { showViewOptionsSheet = true },
                             onSyncDrive = { viewModel.syncWithGoogleDrive() },
@@ -467,6 +494,8 @@ fun AntigravityControlRoot(
                             onComposerTextChange = { composerText = it },
                             onNavigate = { route = it },
                             onVoiceInput = startVoiceDictation,
+                            onPickAttachment = openAttachmentPicker,
+                            onOpenBrowser = openOfficialBrowser,
                             onBack = { route = ActiveRoute.Home }
                         )
                     }
@@ -526,6 +555,8 @@ private fun SecondaryPaneContent(
     onComposerTextChange: (String) -> Unit,
     onNavigate: (ActiveRoute) -> Unit,
     onVoiceInput: () -> Unit,
+    onPickAttachment: () -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
     onBack: () -> Unit
 ) {
     when (route) {
@@ -535,6 +566,7 @@ private fun SecondaryPaneContent(
                 onBack()
             } else {
                 val modelCatalog by viewModel.modelCatalog.collectAsState()
+                val quotaAccounts by viewModel.quotaAccounts.collectAsState()
                 ThreadScreen(
                     thread = thread,
                     projects = ui.projects,
@@ -544,6 +576,12 @@ private fun SecondaryPaneContent(
                     mentionableFiles = if (!thread.projectName.isNullOrBlank()) {
                         viewModel.listAllRelativeFiles(thread.projectName)
                     } else mentionableFiles,
+                    attachments = ui.pendingAttachments,
+                    onPickAttachment = onPickAttachment,
+                    onRemoveAttachment = { viewModel.removeAttachment(it) },
+                    onOpenBrowser = onOpenBrowser,
+                    onViewUsage = { onNavigate(ActiveRoute.Quota) },
+                    quotaAccounts = quotaAccounts,
                     composerText = composerText,
                     onComposerTextChange = onComposerTextChange,
                     onBack = onBack,
@@ -560,6 +598,14 @@ private fun SecondaryPaneContent(
                         onBack()
                     },
                     onResolveApproval = { dec -> viewModel.resolveApproval(thread.id, dec) },
+                    onUndoToMessage = { msgId ->
+                        val restored = viewModel.undoThreadToMessage(thread.id, msgId)
+                        if (restored != null) onComposerTextChange(restored)
+                    },
+                    onRegenerateMessage = { msgId ->
+                        viewModel.regenerateAssistantMessage(thread.id, msgId)
+                    },
+                    onCopiedMessage = { msg -> viewModel.showMessage(msg) },
                     onVoiceInput = onVoiceInput,
                     onSend = {
                         val txt = composerText

@@ -1,6 +1,6 @@
 {
-  "appVersion": "1.9.1",
-  "androidVersionCode": 11,
+  "appVersion": "1.10.0",
+  "androidVersionCode": 12,
   "protocolVersion": 7,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
@@ -44,6 +44,9 @@
     "cloud_command_queue_4g",
     "cloud_first_minimal_storage_lru",
     "copy_on_write_snapshots",
-    "drive_fulltext_cloud_search"
+    "drive_fulltext_cloud_search",
+    "desktop_composer_add_context",
+    "multimodal_attachments",
+    "message_copy_select_undo"
   ]
 }

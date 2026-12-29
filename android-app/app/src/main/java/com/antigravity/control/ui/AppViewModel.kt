@@ -12,6 +12,7 @@ import com.antigravity.control.data.ai.ApprovalDecision
 import com.antigravity.control.data.github.GitHubFileChange
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ChatMessage
+import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ConflictRecord
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
@@ -75,7 +76,8 @@ data class UiState(
     val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList(),
     val isRefreshingModels: Boolean = false,
     val storageStats: StorageStats = StorageStats(),
-    val isCleaningCache: Boolean = false
+    val isCleaningCache: Boolean = false,
+    val pendingAttachments: List<ComposerAttachment> = emptyList()
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -787,7 +789,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMessageInThread(threadId: String, prompt: String) {
         val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) return
+        val attachments = _ui.value.pendingAttachments
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
 
         // Quick slash shortcut: /sync
         if (trimmed.equals("/sync", ignoreCase = true)) {
@@ -796,7 +799,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val current = app.conversationStore.getById(threadId) ?: return
-        val userMsg = ChatMessage(id = UUID.randomUUID().toString(), role = "user", text = trimmed)
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = "user",
+            text = trimmed.ifBlank { "(Đính kèm ${attachments.size} tệp)" },
+            attachmentLabels = attachments.map { it.name }
+        )
         val updated = current.copy(
             messages = current.messages + userMsg,
             status = "RUNNING",
@@ -804,16 +812,114 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pendingApproval = null
         )
         app.conversationStore.upsert(updated)
+        clearAttachments()
 
         val pc = settings.value.pairedComputers.find { it.id == updated.deviceId && it.isOnline }
         if (pc != null) {
+            attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
             runViaDesktopBridge(updated, pc, trimmed)
         } else {
-            runViaCloudGeminiAgent(updated, trimmed)
+            runViaCloudGeminiAgent(updated, trimmed, attachments)
         }
     }
 
-    private fun runViaCloudGeminiAgent(thread: ConversationThread, prompt: String) {
+    fun addAttachmentFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val cr = context.contentResolver
+                val mime = cr.getType(uri) ?: "application/octet-stream"
+                var fileName = "file_${System.currentTimeMillis() % 10000}"
+                cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) fileName = c.getString(idx) ?: fileName
+                    }
+                }
+                val isImage = mime.startsWith("image/", ignoreCase = true) ||
+                    fileName.endsWith(".png", true) || fileName.endsWith(".jpg", true) ||
+                    fileName.endsWith(".jpeg", true) || fileName.endsWith(".webp", true)
+
+                val cacheDir = File(context.cacheDir, "composer_attachments").apply { mkdirs() }
+                val dest = File(cacheDir, "${UUID.randomUUID().toString().take(8)}_${fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+                cr.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                } ?: error("Không thể đọc tệp đã chọn")
+
+                val textContent = if (!isImage && dest.length() <= 200_000L) {
+                    runCatching { dest.readText(Charsets.UTF_8) }.getOrNull()
+                } else null
+
+                val item = ComposerAttachment(
+                    id = UUID.randomUUID().toString(),
+                    name = fileName,
+                    mimeType = mime,
+                    isImage = isImage,
+                    localPath = dest.absolutePath,
+                    textContent = textContent
+                )
+                _ui.update { it.copy(pendingAttachments = (it.pendingAttachments + item).takeLast(5)) }
+            }.onFailure { err ->
+                showMessage("Không thể đính kèm tệp: ${err.message}")
+            }
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        val target = _ui.value.pendingAttachments.find { it.id == id }
+        _ui.update { it.copy(pendingAttachments = it.pendingAttachments.filterNot { a -> a.id == id }) }
+        if (target != null) runCatching { File(target.localPath).delete() }
+    }
+
+    fun clearAttachments() {
+        _ui.update { it.copy(pendingAttachments = emptyList()) }
+    }
+
+    /**
+     * "Undo to this point" — stops running task, rolls thread back to right before [messageId],
+     * and returns the original user prompt text so the user can edit & re-send cleanly.
+     */
+    fun undoThreadToMessage(threadId: String, messageId: String): String? {
+        stopThread(threadId)
+        val thread = app.conversationStore.getById(threadId) ?: return null
+        val idx = thread.messages.indexOfFirst { it.id == messageId }
+        if (idx < 0) return null
+        val originalText = thread.messages[idx].text
+        app.conversationStore.updateById(threadId) { cur ->
+            cur.copy(
+                messages = cur.messages.take(idx),
+                steps = emptyList(),
+                status = "IDLE",
+                pendingApproval = null,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+        showMessage("Đã quay lại lệnh này — chỉnh sửa và gửi lại")
+        return originalText
+    }
+
+    fun regenerateAssistantMessage(threadId: String, assistantMessageId: String) {
+        stopThread(threadId)
+        val thread = app.conversationStore.getById(threadId) ?: return
+        val idx = thread.messages.indexOfFirst { it.id == assistantMessageId }
+        if (idx <= 0) return
+        val prevUserIdx = (idx - 1 downTo 0).firstOrNull { thread.messages[it].role == "user" } ?: return
+        val prompt = thread.messages[prevUserIdx].text
+        app.conversationStore.updateById(threadId) { cur ->
+            cur.copy(
+                messages = cur.messages.take(prevUserIdx),
+                steps = emptyList(),
+                status = "IDLE",
+                pendingApproval = null
+            )
+        }
+        sendMessageInThread(threadId, prompt)
+    }
+
+    private fun runViaCloudGeminiAgent(
+        thread: ConversationThread,
+        prompt: String,
+        attachments: List<ComposerAttachment> = emptyList()
+    ) {
         activeJobs[thread.id]?.cancel()
         val job = viewModelScope.launch {
             val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
@@ -828,6 +934,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     model = thread.model,
                     effort = thread.effort,
                     permissionPreset = preset,
+                    attachments = attachments,
                     onStepUpdate = { steps ->
                         app.conversationStore.updateById(thread.id) { it.copy(steps = steps) }
                     },
@@ -910,6 +1017,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+            // Free temporary attachment cache files immediately to keep Android storage minimal
+            attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
         }
         activeJobs[thread.id] = job
     }
