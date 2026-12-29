@@ -149,6 +149,8 @@ test('IgnoreFilter skips build/, .gradle/, node_modules/, .git/, .gitignore, and
 
   const filter = new IgnoreFilter({ projectRoot: dir, maxFileSizeMB: 1 });
   assert.equal(filter.shouldIgnore('src/big.bin', false, 2 * 1024 * 1024), true);
+  assert.equal(filter.shouldIgnore('profiles/user/EBWebView/Default/Cache/data_0', false, 200), true);
+  assert.equal(filter.shouldIgnore('profiles/user/EBWebView/BrowserMetrics/m.pma', false, 200), true);
   assert.equal(filter.shouldIgnore('src/small.kt', false, 1024), false);
 
   fs.rmSync(dir, { recursive: true, force: true });

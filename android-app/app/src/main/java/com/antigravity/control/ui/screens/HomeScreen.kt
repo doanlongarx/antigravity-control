@@ -97,6 +97,7 @@ fun HomeScreen(
     onSyncDrive: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenProjectFiles: (String) -> Unit = { onOpenFiles() },
     onOpenReviewChanges: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenQrScanner: () -> Unit,
@@ -431,6 +432,31 @@ fun HomeScreen(
             }
         }
 
+        // Live Google Drive Sync Progress Banner
+        if (ui.isSyncingDrive && !ui.syncStatusBanner.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.primary.copy(alpha = 0.14f))
+                    .border(1.dp, cs.primary.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = cs.primary)
+                Text(
+                    text = ui.syncStatusBanner,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
         // Optional Search Input
         if (showSearchBar) {
             OutlinedTextField(
@@ -458,11 +484,89 @@ fun HomeScreen(
         }
 
         // Mission Control Dashboard List
+        var expandAllProjects by remember { mutableStateOf(false) }
+        val displayedProjects = ui.projects.filter { p ->
+            ui.searchQuery.isBlank() || p.name.contains(ui.searchQuery, ignoreCase = true)
+        }
+
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            // Active Synced Projects Strip — lets users immediately see & launch any PC/Drive project!
+            if (displayedProjects.isNotEmpty()) {
+                item(key = "hdr_workspaces") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Dự án của bạn (${displayedProjects.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (displayedProjects.size > 3) {
+                            Text(
+                                text = if (expandAllProjects) "Thu gọn" else "Xem tất cả",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { expandAllProjects = !expandAllProjects }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (!expandAllProjects) {
+                    item(key = "workspaces_carousel") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            displayedProjects.forEach { proj ->
+                                val isPicked = ui.selectedProjectName == proj.name
+                                ProjectWorkspaceCard(
+                                    project = proj,
+                                    selected = isPicked,
+                                    compact = true,
+                                    onSelect = { onSelectProject(proj.name) },
+                                    onOpenFiles = {
+                                        onSelectProject(proj.name)
+                                        onOpenProjectFiles(proj.name)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(displayedProjects, key = { "proj_card_${it.name}" }) { proj ->
+                        val isPicked = ui.selectedProjectName == proj.name
+                        Box(modifier = Modifier.padding(bottom = 6.dp)) {
+                            ProjectWorkspaceCard(
+                                project = proj,
+                                selected = isPicked,
+                                compact = false,
+                                onSelect = { onSelectProject(proj.name) },
+                                onOpenFiles = {
+                                    onSelectProject(proj.name)
+                                    onOpenProjectFiles(proj.name)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (filteredThreads.isEmpty()) {
                 item {
                     Column(
@@ -577,6 +681,80 @@ fun HomeScreen(
             ) {
                 Icon(Icons.Outlined.Search, contentDescription = "Tìm kiếm", tint = cs.onSurface)
             }
+        }
+    }
+}
+
+@Composable
+private fun ProjectWorkspaceCard(
+    project: com.antigravity.control.data.model.ProjectInfo,
+    selected: Boolean,
+    compact: Boolean,
+    onSelect: () -> Unit,
+    onOpenFiles: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .then(if (compact) Modifier.width(200.dp) else Modifier.fillMaxWidth())
+            .clip(RoundedCornerShape(15.dp))
+            .background(if (selected) cs.primary.copy(alpha = 0.14f) else cs.surface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) cs.primary else cs.outline,
+                shape = RoundedCornerShape(15.dp)
+            )
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                Icons.Outlined.Folder,
+                contentDescription = null,
+                tint = if (selected) cs.primary else AgyColors.ConnectedGreen,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = project.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = when {
+                    project.fileCount > 0 && project.dirtyCount > 0 -> "${project.fileCount} tệp · +${project.dirtyCount} sửa"
+                    project.fileCount > 0 -> "${project.fileCount} tệp · ${project.source}"
+                    else -> "Chạm để tải từ Drive"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (project.fileCount > 0) cs.onSurfaceVariant else cs.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Mở tệp",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(cs.primary.copy(alpha = 0.14f))
+                    .clickable(onClick = onOpenFiles)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            )
         }
     }
 }

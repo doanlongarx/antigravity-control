@@ -46,15 +46,21 @@ export class DriveClient {
   constructor(auth) {
     this.auth = auth;
     this.folderCache = new Map();
+    this.pendingFolders = new Map();
   }
 
-  async apiFetch(url, options = {}) {
+  async apiFetch(url, options = {}, attempt = 0) {
     const token = await this.auth.getValidAccessToken();
     const headers = {
       Authorization: `Bearer ${token}`,
       ...(options.headers || {}),
     };
     const res = await fetch(url, { ...options, headers });
+    if ((res.status === 429 || (res.status >= 500 && res.status <= 504)) && attempt < 3) {
+      const waitMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+      await new Promise((r) => setTimeout(r, waitMs));
+      return this.apiFetch(url, options, attempt + 1);
+    }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Google Drive API ${res.status}: ${txt.slice(0, 300)}`);
@@ -82,25 +88,37 @@ export class DriveClient {
     if (this.folderCache.has(cacheKey)) {
       return this.folderCache.get(cacheKey);
     }
-
-    const existing = await this.findChild(parentId, name, FOLDER_MIME);
-    if (existing) {
-      this.folderCache.set(cacheKey, existing.id);
-      return existing.id;
+    if (this.pendingFolders.has(cacheKey)) {
+      return this.pendingFolders.get(cacheKey);
     }
 
-    const res = await this.apiFetch(`${DRIVE_API}/files?fields=id,name`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        mimeType: FOLDER_MIME,
-        parents: [parentId],
-      }),
-    });
-    const created = await res.json();
-    this.folderCache.set(cacheKey, created.id);
-    return created.id;
+    const promise = (async () => {
+      const existing = await this.findChild(parentId, name, FOLDER_MIME);
+      if (existing) {
+        this.folderCache.set(cacheKey, existing.id);
+        return existing.id;
+      }
+
+      const res = await this.apiFetch(`${DRIVE_API}/files?fields=id,name`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          mimeType: FOLDER_MIME,
+          parents: [parentId],
+        }),
+      });
+      const created = await res.json();
+      this.folderCache.set(cacheKey, created.id);
+      return created.id;
+    })();
+
+    this.pendingFolders.set(cacheKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.pendingFolders.delete(cacheKey);
+    }
   }
 
   async ensureFolderPath(rootId, segments) {

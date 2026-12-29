@@ -230,10 +230,17 @@ fun AntigravityControlRoot(
                                 onSyncDrive = { viewModel.syncWithGoogleDrive() },
                                 onOpenSettings = { route = ActiveRoute.Settings },
                                 onOpenFiles = { route = ActiveRoute.Files(activeProjectName) },
+                                onOpenProjectFiles = { proj ->
+                                    viewModel.selectAndEnsureProjectSynced(proj)
+                                    route = ActiveRoute.Files(proj)
+                                },
                                 onOpenReviewChanges = { route = ActiveRoute.Diff(activeProjectName) },
                                 onOpenTerminal = { route = ActiveRoute.Terminal },
                                 onOpenQrScanner = { route = ActiveRoute.QrScanner },
-                                onSelectProject = { viewModel.setSelectedProject(it) },
+                                onSelectProject = { proj ->
+                                    if (proj != null) viewModel.selectAndEnsureProjectSynced(proj)
+                                    else viewModel.setSelectedProject(null)
+                                },
                                 onSearchChange = { viewModel.setSearchQuery(it) },
                                 onClearNeedsYou = { viewModel.setOnlyNeedsYou(false) },
                                 onOpenThread = { id ->
@@ -331,10 +338,17 @@ fun AntigravityControlRoot(
                             onSyncDrive = { viewModel.syncWithGoogleDrive() },
                             onOpenSettings = { route = ActiveRoute.Settings },
                             onOpenFiles = { route = ActiveRoute.Files(activeProjectName) },
+                            onOpenProjectFiles = { proj ->
+                                viewModel.selectAndEnsureProjectSynced(proj)
+                                route = ActiveRoute.Files(proj)
+                            },
                             onOpenReviewChanges = { route = ActiveRoute.Diff(activeProjectName) },
                             onOpenTerminal = { route = ActiveRoute.Terminal },
                             onOpenQrScanner = { route = ActiveRoute.QrScanner },
-                            onSelectProject = { viewModel.setSelectedProject(it) },
+                            onSelectProject = { proj ->
+                                if (proj != null) viewModel.selectAndEnsureProjectSynced(proj)
+                                else viewModel.setSelectedProject(null)
+                            },
                             onSearchChange = { viewModel.setSearchQuery(it) },
                             onClearNeedsYou = { viewModel.setOnlyNeedsYou(false) },
                             onOpenThread = { id ->

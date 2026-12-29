@@ -19,6 +19,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class RemoteDriveFile(
     val id: String,
@@ -35,7 +36,7 @@ class GoogleDriveApi(
     private val http: OkHttpClient
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val folderCache = mutableMapOf<String, String>()
+    private val folderCache = ConcurrentHashMap<String, String>()
 
     companion object {
         private const val DRIVE_API = "https://www.googleapis.com/drive/v3"
@@ -47,15 +48,22 @@ class GoogleDriveApi(
     private fun encode(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private suspend fun executeString(requestBuilder: Request.Builder): String = withContext(Dispatchers.IO) {
-        val token = auth.getValidAccessToken()
-        val req = requestBuilder.header("Authorization", "Bearer $token").build()
-        http.newCall(req).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) {
-                error("Google Drive API ${res.code}: ${body.take(260)}")
+        var lastError: Throwable? = null
+        for (attempt in 0..2) {
+            val token = auth.getValidAccessToken()
+            val req = requestBuilder.header("Authorization", "Bearer $token").build()
+            val res = http.newCall(req).execute()
+            val code = res.code
+            val body = res.use { it.body?.string().orEmpty() }
+            if (code in 200..299) return@withContext body
+            if (code == 429 || code in 500..504) {
+                lastError = IllegalStateException("Google Drive API $code: ${body.take(260)}")
+                kotlinx.coroutines.delay(500L * (1 shl attempt))
+                continue
             }
-            body
+            error("Google Drive API $code: ${body.take(260)}")
         }
+        throw lastError ?: IllegalStateException("Google Drive API failed")
     }
 
     suspend fun findChild(parentId: String, name: String, mimeType: String? = null): RemoteDriveFile? {

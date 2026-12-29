@@ -82,6 +82,21 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         BridgeHealth(online = false, viaTailscale = false, deviceName = pc.name)
     }
 
+    suspend fun listProjects(pc: PairedComputer): List<String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${pc.activeBaseUrl()}/api/projects")
+            .header("Authorization", "Bearer ${pc.token}")
+            .build()
+        runCatching {
+            fastHttp.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyList()
+                val arr = json.parseToJsonElement(res.body?.string().orEmpty())
+                    .jsonObject["projects"]?.jsonArray ?: return@use emptyList()
+                arr.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content?.takeIf { n -> n.isNotBlank() } }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun getGitDiff(pc: PairedComputer, projectName: String): List<DiffFile> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(projectName, "UTF-8")
         val req = Request.Builder()

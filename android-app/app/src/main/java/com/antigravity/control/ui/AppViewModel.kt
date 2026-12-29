@@ -145,11 +145,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLocalProjects() {
         viewModelScope.launch(Dispatchers.IO) {
-            val list = app.workspaceStorage.listProjects()
+            val rawList = app.workspaceStorage.listProjects()
+            val hasRealProjects = rawList.any { it.name != "Demo-Cloud-Workspace" }
+            val list = if (hasRealProjects) {
+                rawList.filterNot { it.name == "Demo-Cloud-Workspace" }
+            } else {
+                rawList
+            }
             _ui.update { state ->
+                val curSel = state.selectedProjectName
+                val nextSel = when {
+                    curSel != null && list.any { it.name == curSel } -> curSel
+                    else -> list.firstOrNull()?.name
+                }
                 state.copy(
                     projects = list,
-                    selectedProjectName = state.selectedProjectName ?: list.firstOrNull()?.name
+                    selectedProjectName = nextSel
                 )
             }
         }
@@ -278,7 +289,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _ui.update { it.copy(isSyncingDrive = true, syncStatusBanner = "Đang đồng bộ 2 chiều Google Drive…") }
-            runCatching { app.driveSyncManager.syncAll() }
+            runCatching {
+                app.driveSyncManager.syncAll(
+                    onProgress = { banner ->
+                        _ui.update { it.copy(syncStatusBanner = banner) }
+                    },
+                    onProjectsUpdated = {
+                        refreshLocalProjects()
+                    }
+                )
+            }
                 .onSuccess { summary ->
                     // Merge discovered PC devices from Drive into settings!
                     if (summary.discoveredDevices.isNotEmpty()) {
@@ -303,7 +323,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     refreshPcHealth()
                     refreshModelCatalog(silent = true)
                     val msg = "Đồng bộ Drive xong: ${summary.projectsSynced} dự án (↓${summary.downloaded} ↑${summary.uploaded})"
-                    _ui.update { it.copy(isSyncingDrive = false, syncStatusBanner = msg) }
+                    _ui.update { it.copy(isSyncingDrive = false, syncStatusBanner = null) }
                     showMessage(msg)
                 }
                 .onFailure { err ->
@@ -349,9 +369,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             app.prefs.update { it.copy(pairedComputers = updated) }
-            if (updated.any { it.isOnline }) {
+            val onlinePc = updated.firstOrNull { it.isOnline }
+            if (onlinePc != null) {
                 refreshModelCatalog(silent = true)
+                // Also discover PC projects immediately when Bridge is online
+                val pcProjects = app.desktopBridgeClient.listProjects(onlinePc)
+                if (pcProjects.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        pcProjects.forEach { name -> app.workspaceStorage.projectDir(name) }
+                    }
+                    refreshLocalProjects()
+                }
             }
+        }
+    }
+
+    fun selectAndEnsureProjectSynced(projectName: String) {
+        setSelectedProject(projectName)
+        val proj = _ui.value.projects.find { it.name == projectName }
+        if (proj != null && proj.fileCount == 0 && settings.value.isDriveSignedIn()) {
+            pushProjectToDrive(projectName)
         }
     }
 

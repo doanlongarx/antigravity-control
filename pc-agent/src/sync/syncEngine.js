@@ -10,6 +10,24 @@ import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('SyncEngine');
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const FILE_CONCURRENCY = 6;
+
+function isTransientFsError(err) {
+  const code = err?.code || '';
+  return code === 'EBUSY' || code === 'ENOENT' || code === 'EPERM' || code === 'EACCES' || code === 'EMFILE';
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  if (!items.length) return;
+  let index = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (index < items.length) {
+      const i = index++;
+      await worker(items[i], i);
+    }
+  });
+  await Promise.all(runners);
+}
 
 export class DriveSyncEngine extends EventEmitter {
   constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null }) {
@@ -21,6 +39,7 @@ export class DriveSyncEngine extends EventEmitter {
     this.modelCatalog = modelCatalog;
     this.stateStore = new SyncStateStore();
     this.rootIds = null;
+    this.rootIdsPromise = null;
     this.isSyncing = false;
     this.syncQueue = new Set();
     this.timer = null;
@@ -31,6 +50,7 @@ export class DriveSyncEngine extends EventEmitter {
       downloaded: 0,
       deleted: 0,
       conflicts: 0,
+      skipped: 0,
       error: null,
       projects: [],
     };
@@ -38,16 +58,26 @@ export class DriveSyncEngine extends EventEmitter {
 
   async ensureDriveRoots() {
     if (this.rootIds) return this.rootIds;
-    const rootName = this.config.driveRootFolderName || 'AntigravityControl';
-    const rootId = await this.drive.ensureFolder('root', rootName);
-    const projectsRootId = await this.drive.ensureFolder(rootId, 'projects');
-    const devicesRootId = await this.drive.ensureFolder(rootId, 'devices');
-    const conversationsRootId = await this.drive.ensureFolder(rootId, 'conversations');
-    const quotaRootId = await this.drive.ensureFolder(rootId, 'quota');
-    const modelsRootId = await this.drive.ensureFolder(rootId, 'models');
+    if (this.rootIdsPromise) return this.rootIdsPromise;
 
-    this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId, quotaRootId, modelsRootId };
-    return this.rootIds;
+    this.rootIdsPromise = (async () => {
+      const rootName = this.config.driveRootFolderName || 'AntigravityControl';
+      const rootId = await this.drive.ensureFolder('root', rootName);
+      const projectsRootId = await this.drive.ensureFolder(rootId, 'projects');
+      const devicesRootId = await this.drive.ensureFolder(rootId, 'devices');
+      const conversationsRootId = await this.drive.ensureFolder(rootId, 'conversations');
+      const quotaRootId = await this.drive.ensureFolder(rootId, 'quota');
+      const modelsRootId = await this.drive.ensureFolder(rootId, 'models');
+
+      this.rootIds = { rootId, projectsRootId, devicesRootId, conversationsRootId, quotaRootId, modelsRootId };
+      return this.rootIds;
+    })();
+
+    try {
+      return await this.rootIdsPromise;
+    } finally {
+      this.rootIdsPromise = null;
+    }
   }
 
   async publishModelCatalog() {
@@ -77,7 +107,7 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.6.0',
+        appVersion: '1.6.1',
         protocolVersion: 5,
         platform: process.platform,
         hostname: os.hostname(),
@@ -110,12 +140,20 @@ export class DriveSyncEngine extends EventEmitter {
     this.isSyncing = true;
     this.emit('syncStatus', { status: 'syncing' });
 
-    const totals = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0 };
+    const totals = { uploaded: 0, downloaded: 0, deleted: 0, conflicts: 0, skipped: 0 };
+    const projectErrors = [];
 
     try {
       const { projectsRootId } = await this.ensureDriveRoots();
       const localProjects = this.watcher.discoverProjects();
       const localByName = new Map(localProjects.map((p) => [p.name, p]));
+
+      // Publish PC heartbeat, quota & model catalog upfront so Android immediately discovers this PC
+      await Promise.allSettled([
+        this.publishDeviceHeartbeat(),
+        this.publishQuotaSnapshot(),
+        this.publishModelCatalog(),
+      ]);
 
       // Also check remote projects created on Android while PC was off!
       const remoteProjectFolders = (await this.drive.listChildren(projectsRootId))
@@ -135,25 +173,46 @@ export class DriveSyncEngine extends EventEmitter {
         }
       }
 
+      // Phase 1: Register ALL project folders on Google Drive immediately (< 2s)
+      // so Android sees every project right away without waiting for large uploads!
+      const orderedProjects = Array.from(localByName.values()).sort((a, b) => a.name.localeCompare(b.name));
+      await runWithConcurrency(orderedProjects, 5, async (project) => {
+        try {
+          await this.drive.ensureFolder(projectsRootId, project.name);
+        } catch (err) {
+          log.warn(`Không thể tạo thư mục Drive cho [${project.name}]:`, err.message);
+        }
+      });
+
+      // Phase 2: Sync files per project with full fault isolation (never let 1 project block others)
       const projectSummaries = [];
-      for (const project of localByName.values()) {
-        const res = await this.syncSingleProject(project.name, project.localPath, projectsRootId);
-        totals.uploaded += res.uploaded;
-        totals.downloaded += res.downloaded;
-        totals.deleted += res.deleted;
-        totals.conflicts += res.conflicts;
-        projectSummaries.push(res);
+      for (const project of orderedProjects) {
+        try {
+          const res = await this.syncSingleProject(project.name, project.localPath, projectsRootId);
+          totals.uploaded += res.uploaded;
+          totals.downloaded += res.downloaded;
+          totals.deleted += res.deleted;
+          totals.conflicts += res.conflicts;
+          totals.skipped += res.skipped || 0;
+          projectSummaries.push(res);
+          if (res.uploaded + res.downloaded + res.deleted > 0) {
+            log.info(
+              `Dự án [${project.name}]: ↑${res.uploaded} ↓${res.downloaded} ×${res.deleted} !${res.conflicts}${res.skipped ? ` (bỏ qua ${res.skipped} tệp đang khóa)` : ''}`
+            );
+          }
+        } catch (projErr) {
+          log.error(`Lỗi đồng bộ dự án [${project.name}] (tiếp tục các dự án khác):`, projErr.message);
+          projectErrors.push(`${project.name}: ${projErr.message}`);
+        }
       }
 
       await this.publishDeviceHeartbeat();
-      await this.publishQuotaSnapshot();
-      await this.publishModelCatalog();
 
       this.lastSummary = {
-        status: 'synced',
+        status: projectErrors.length > 0 && projectSummaries.length === 0 ? 'error' : 'synced',
         lastSyncAt: new Date().toISOString(),
         ...totals,
-        error: null,
+        error: projectErrors.length > 0 ? projectErrors.join(' | ') : null,
         projects: projectSummaries,
       };
       this.emit('syncStatus', this.lastSummary);
@@ -197,9 +256,13 @@ export class DriveSyncEngine extends EventEmitter {
       for (const name of projectNames) {
         const proj = discovered.get(name);
         if (!proj) continue;
-        const res = await this.syncSingleProject(proj.name, proj.localPath, projectsRootId);
-        if (res.uploaded + res.downloaded + res.deleted > 0) {
-          log.info(`Dự án [${name}]: ↑${res.uploaded} ↓${res.downloaded} ×${res.deleted} !${res.conflicts}`);
+        try {
+          const res = await this.syncSingleProject(proj.name, proj.localPath, projectsRootId);
+          if (res.uploaded + res.downloaded + res.deleted > 0) {
+            log.info(`Dự án [${name}]: ↑${res.uploaded} ↓${res.downloaded} ×${res.deleted} !${res.conflicts}`);
+          }
+        } catch (projErr) {
+          log.error(`Lỗi đồng bộ dự án [${name}]:`, projErr.message);
         }
       }
       this.lastSummary.status = 'synced';
@@ -234,9 +297,18 @@ export class DriveSyncEngine extends EventEmitter {
     });
 
     const localMap = new Map();
+    let skipped = 0;
     for (const f of localList) {
-      const md5 = await hashFile(f.fullPath, 'md5');
-      localMap.set(f.relPath, { ...f, md5 });
+      try {
+        const md5 = await hashFile(f.fullPath, 'md5');
+        localMap.set(f.relPath, { ...f, md5 });
+      } catch (err) {
+        if (isTransientFsError(err)) {
+          skipped++;
+          continue;
+        }
+        throw err;
+      }
     }
 
     const remoteList = await this.drive.listTreeFiles(driveFolderId);
@@ -247,120 +319,81 @@ export class DriveSyncEngine extends EventEmitter {
       remoteMap.set(rf.relPath, rf);
     }
 
-    const allPaths = new Set([
-      ...localMap.keys(),
-      ...remoteMap.keys(),
-      ...Object.keys(prevState.files || {}),
-    ]);
+    const allPaths = Array.from(
+      new Set([
+        ...localMap.keys(),
+        ...remoteMap.keys(),
+        ...Object.keys(prevState.files || {}),
+      ])
+    );
 
     let uploaded = 0;
     let downloaded = 0;
     let deleted = 0;
     let conflicts = 0;
+    let dirtySaves = 0;
 
-    for (const relPath of allPaths) {
+    await runWithConcurrency(allPaths, FILE_CONCURRENCY, async (relPath) => {
       const local = localMap.get(relPath) || null;
       const remote = remoteMap.get(relPath) || null;
       const base = prevState.files?.[relPath] || null;
       const fullLocalPath = path.join(localPath, ...relPath.split('/'));
 
-      if (local && !remote) {
-        if (base && base.md5 === local.md5) {
-          // Was previously synced and unchanged locally, but deleted remotely -> delete locally
-          try {
-            fs.unlinkSync(fullLocalPath);
-            deleted++;
-          } catch {
-            // ignore
+      try {
+        if (local && !remote) {
+          if (base && base.md5 === local.md5) {
+            try {
+              fs.unlinkSync(fullLocalPath);
+              deleted++;
+            } catch {
+              // ignore
+            }
+            this.stateStore.removeFileRecord(projectName, relPath);
+          } else {
+            const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, null);
+            this.stateStore.setFileRecord(projectName, relPath, {
+              driveFileId: up.id,
+              md5: up.md5Checksum || local.md5,
+              mtimeMs: local.mtimeMs,
+              remoteModifiedTime: up.modifiedTime,
+            });
+            uploaded++;
+            dirtySaves++;
           }
-          this.stateStore.removeFileRecord(projectName, relPath);
-        } else {
-          // New local file (or edited locally after remote delete) -> upload
-          const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, null);
-          this.stateStore.setFileRecord(projectName, relPath, {
-            driveFileId: up.id,
-            md5: up.md5Checksum || local.md5,
-            mtimeMs: local.mtimeMs,
-            remoteModifiedTime: up.modifiedTime,
-          });
-          uploaded++;
-        }
-      } else if (!local && remote) {
-        if (base && base.md5 === remote.md5Checksum) {
-          // Was previously synced and unchanged remotely, deleted locally -> trash on Drive
-          await this.drive.trashFile(remote.id);
-          this.stateStore.removeFileRecord(projectName, relPath);
-          deleted++;
-        } else {
-          // New remote file (created on Android!) -> download to PC
-          await this.drive.downloadFileToPath(remote.id, fullLocalPath);
-          const stat = fs.statSync(fullLocalPath);
-          const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
-          this.stateStore.setFileRecord(projectName, relPath, {
-            driveFileId: remote.id,
-            md5,
-            mtimeMs: stat.mtimeMs,
-            remoteModifiedTime: remote.modifiedTime,
-          });
-          downloaded++;
-        }
-      } else if (local && remote) {
-        if (local.md5 === remote.md5Checksum) {
-          // Already identical — keep state fresh
-          this.stateStore.setFileRecord(projectName, relPath, {
-            driveFileId: remote.id,
-            md5: local.md5,
-            mtimeMs: local.mtimeMs,
-            remoteModifiedTime: remote.modifiedTime,
-          });
-          continue;
-        }
-
-        const localChanged = !base || base.md5 !== local.md5;
-        const remoteChanged = !base || base.md5 !== remote.md5Checksum;
-
-        if (localChanged && !remoteChanged) {
-          // Only local changed -> upload
-          const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, remote.id);
-          this.stateStore.setFileRecord(projectName, relPath, {
-            driveFileId: up.id,
-            md5: up.md5Checksum || local.md5,
-            mtimeMs: local.mtimeMs,
-            remoteModifiedTime: up.modifiedTime,
-          });
-          uploaded++;
-        } else if (!localChanged && remoteChanged) {
-          // Only remote changed (edited on Android!) -> download
-          await this.drive.downloadFileToPath(remote.id, fullLocalPath);
-          const stat = fs.statSync(fullLocalPath);
-          this.stateStore.setFileRecord(projectName, relPath, {
-            driveFileId: remote.id,
-            md5: remote.md5Checksum || (await hashFile(fullLocalPath, 'md5')),
-            mtimeMs: stat.mtimeMs,
-            remoteModifiedTime: remote.modifiedTime,
-          });
-          downloaded++;
-        } else {
-          // Both sides changed offline! Keep a conflict backup and pick newer timestamp
-          const remoteMs = new Date(remote.modifiedTime).getTime();
-          const backupDir = path.join(localPath, '.antigravity-conflict-backup');
-          fs.mkdirSync(backupDir, { recursive: true });
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const safeName = relPath.replace(/\//g, '__');
-          fs.copyFileSync(fullLocalPath, path.join(backupDir, `${stamp}_${safeName}`));
-          conflicts++;
-
-          if (remoteMs >= local.mtimeMs) {
+        } else if (!local && remote) {
+          if (base && base.md5 === remote.md5Checksum) {
+            await this.drive.trashFile(remote.id);
+            this.stateStore.removeFileRecord(projectName, relPath);
+            deleted++;
+            dirtySaves++;
+          } else {
             await this.drive.downloadFileToPath(remote.id, fullLocalPath);
             const stat = fs.statSync(fullLocalPath);
+            const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
             this.stateStore.setFileRecord(projectName, relPath, {
               driveFileId: remote.id,
-              md5: remote.md5Checksum || (await hashFile(fullLocalPath, 'md5')),
+              md5,
               mtimeMs: stat.mtimeMs,
               remoteModifiedTime: remote.modifiedTime,
             });
             downloaded++;
-          } else {
+            dirtySaves++;
+          }
+        } else if (local && remote) {
+          if (local.md5 === remote.md5Checksum) {
+            this.stateStore.setFileRecord(projectName, relPath, {
+              driveFileId: remote.id,
+              md5: local.md5,
+              mtimeMs: local.mtimeMs,
+              remoteModifiedTime: remote.modifiedTime,
+            });
+            return;
+          }
+
+          const localChanged = !base || base.md5 !== local.md5;
+          const remoteChanged = !base || base.md5 !== remote.md5Checksum;
+
+          if (localChanged && !remoteChanged) {
             const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, remote.id);
             this.stateStore.setFileRecord(projectName, relPath, {
               driveFileId: up.id,
@@ -369,13 +402,69 @@ export class DriveSyncEngine extends EventEmitter {
               remoteModifiedTime: up.modifiedTime,
             });
             uploaded++;
+            dirtySaves++;
+          } else if (!localChanged && remoteChanged) {
+            await this.drive.downloadFileToPath(remote.id, fullLocalPath);
+            const stat = fs.statSync(fullLocalPath);
+            const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
+            this.stateStore.setFileRecord(projectName, relPath, {
+              driveFileId: remote.id,
+              md5,
+              mtimeMs: stat.mtimeMs,
+              remoteModifiedTime: remote.modifiedTime,
+            });
+            downloaded++;
+            dirtySaves++;
+          } else {
+            const remoteMs = new Date(remote.modifiedTime).getTime();
+            const backupDir = path.join(localPath, '.antigravity-conflict-backup');
+            fs.mkdirSync(backupDir, { recursive: true });
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const safeName = relPath.replace(/\//g, '__');
+            fs.copyFileSync(fullLocalPath, path.join(backupDir, `${stamp}_${safeName}`));
+            conflicts++;
+
+            if (remoteMs >= local.mtimeMs) {
+              await this.drive.downloadFileToPath(remote.id, fullLocalPath);
+              const stat = fs.statSync(fullLocalPath);
+              const md5 = remote.md5Checksum || (await hashFile(fullLocalPath, 'md5'));
+              this.stateStore.setFileRecord(projectName, relPath, {
+                driveFileId: remote.id,
+                md5,
+                mtimeMs: stat.mtimeMs,
+                remoteModifiedTime: remote.modifiedTime,
+              });
+              downloaded++;
+            } else {
+              const up = await this.drive.uploadLocalFile(driveFolderId, relPath, fullLocalPath, remote.id);
+              this.stateStore.setFileRecord(projectName, relPath, {
+                driveFileId: up.id,
+                md5: up.md5Checksum || local.md5,
+                mtimeMs: local.mtimeMs,
+                remoteModifiedTime: up.modifiedTime,
+              });
+              uploaded++;
+            }
+            dirtySaves++;
           }
+        } else {
+          this.stateStore.removeFileRecord(projectName, relPath);
         }
-      } else {
-        // Neither exists anymore
-        this.stateStore.removeFileRecord(projectName, relPath);
+
+        if (dirtySaves >= 25) {
+          dirtySaves = 0;
+          this.stateStore.save();
+        }
+      } catch (fileErr) {
+        if (isTransientFsError(fileErr)) {
+          skipped++;
+          log.warn(`Bỏ qua tệp đang khóa/thay đổi [${projectName}/${relPath}]: ${fileErr.code || fileErr.message}`);
+          return;
+        }
+        skipped++;
+        log.warn(`Lỗi đồng bộ tệp [${projectName}/${relPath}]: ${fileErr.message}`);
       }
-    }
+    });
 
     this.stateStore.markSynced(projectName, localPath, driveFolderId);
     return {
@@ -387,6 +476,7 @@ export class DriveSyncEngine extends EventEmitter {
       downloaded,
       deleted,
       conflicts,
+      skipped,
       lastSyncAt: new Date().toISOString(),
     };
   }
