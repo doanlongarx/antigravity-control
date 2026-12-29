@@ -108,7 +108,6 @@ export class DesktopBridgeServer {
       updatedBy: String(patch.updatedBy || 'unknown'),
     };
     this.config.livePrefs = next;
-    try { saveConfig(this.config); } catch { /* ignore */ }
     const payload = JSON.stringify({ type: 'live_prefs_update', prefs: next });
     for (const ws of this.clients) {
       if (ws !== sourceWs && ws.readyState === 1) {
@@ -316,7 +315,7 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.14.0',
+        appVersion: '1.14.1',
         protocolVersion: 11,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
@@ -337,7 +336,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.14.0',
+        appVersion: '1.14.1',
       });
       return;
     }

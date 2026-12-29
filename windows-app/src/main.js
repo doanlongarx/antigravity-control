@@ -265,6 +265,7 @@ async function startBridgeServer() {
         notifyRendererState();
       },
       onLivePrefsUpdated: (prefs) => {
+        try { engineModules?.configMod?.saveConfig(config); } catch { /* ignore */ }
         pushLog('INFO', 'LiveSync', `Đồng bộ chế độ (${prefs.updatedBy}): ${prefs.defaultModel} · ${prefs.defaultEffort} · ${prefs.permissionPreset}`);
         notifyRendererState();
       },

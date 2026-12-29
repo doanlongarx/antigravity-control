@@ -11,7 +11,7 @@ import { SyncStateStore } from '../src/sync/syncState.js';
 import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner, resolveAgyBinaryPath, isBenignAgyStderrWarning } from '../src/bridge/agyRunner.js';
-import { InternetTunnelManager, findExistingCloudflared } from '../src/bridge/internetTunnel.js';
+import { InternetTunnelManager, findExistingCloudflared, isCloudflareRateLimited } from '../src/bridge/internetTunnel.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
 import { NativeTranscriptWatcher, parseTranscriptText } from '../src/sync/nativeTranscriptWatcher.js';
 import { parseGithubRepoFromRemote } from '../src/bridge/gitService.js';
@@ -740,6 +740,18 @@ test('2-way real-time live prefs sync (REST + WS) and AgyRunner Windows sandbox 
     const getData = await getRes.json();
     assert.equal(getData.prefs.defaultModel, 'gemini-4-helium');
     assert.equal(getData.prefs.permissionPreset, 'REVIEW_DRIVEN');
+
+    // Regression check: isCloudflareRateLimited catches HTTP 429 provisioning errors
+    assert.equal(isCloudflareRateLimited('quick tunnel provisioning failed with status 429'), true);
+    assert.equal(isCloudflareRateLimited('connection established'), false);
+
+    // Regression check: real ~/.antigravity-control/config.json MUST NOT be overwritten by test!
+    const realCfgPath = path.join(os.homedir(), '.antigravity-control', 'config.json');
+    if (fs.existsSync(realCfgPath)) {
+      const realCfg = JSON.parse(fs.readFileSync(realCfgPath, 'utf8'));
+      assert.notEqual(realCfg.deviceId, 'pc-prefs-1', 'Test must never overwrite real user config.json!');
+      assert.notEqual(realCfg.deviceName, 'Prefs-PC', 'Test must never overwrite real user config.json!');
+    }
   } finally {
     watcher.stop();
     bridge.stop();

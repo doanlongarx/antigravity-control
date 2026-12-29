@@ -84,6 +84,11 @@ export function findExistingCloudflared(dataDir) {
   return null;
 }
 
+export function isCloudflareRateLimited(text) {
+  const t = String(text || '').toLowerCase();
+  return t.includes('status 429') || t.includes('too many requests') || t.includes('rate limit');
+}
+
 /**
  * Zero-Config Worldwide Internet Tunnel Manager (adopted from DUO's proven `internetRemote.ts`):
  * - Opens a free encrypted HTTPS + WSS Cloudflare Quick Tunnel (`--protocol http2`) straight to local Bridge (:4810).
@@ -308,10 +313,15 @@ export class InternetTunnelManager extends EventEmitter {
       );
       this.proc = proc;
 
+      let sawRateLimit = false;
       const onData = (chunk) => {
         const text = chunk.toString('utf8');
+        if (isCloudflareRateLimited(text)) {
+          sawRateLimit = true;
+        }
         const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
         if (m && m[0] !== this.tunnelUrl) {
+          sawRateLimit = false;
           this.tunnelUrl = m[0];
           this.exitStreak = 0;
           this.healthFailCount = 0;
@@ -346,10 +356,21 @@ export class InternetTunnelManager extends EventEmitter {
         }
         if (!this.disposed && this.enabled) {
           this.exitStreak += 1;
-          const delayMs = Math.min(60_000, 3500 * Math.pow(2, Math.min(4, this.exitStreak - 1)));
-          this.state = 'connecting';
-          this.statusMessage = `Đang tự nối lại đường hầm Internet (${Math.round(delayMs / 1000)}s)…`;
-          log.warn(`Đường hầm Cloudflare ngắt (code=${code}), tự kết nối lại sau ${Math.round(delayMs / 1000)}s`);
+          const delayMs = sawRateLimit
+            ? 10 * 60_000 // Back off 10 min on HTTP 429 so Cloudflare clears rate limit
+            : Math.min(60_000, 3500 * Math.pow(2, Math.min(4, this.exitStreak - 1)));
+          this.state = sawRateLimit ? 'rate_limited' : 'connecting';
+          this.lastError = sawRateLimit
+            ? 'Cloudflare tạm giới hạn tạo tunnel (HTTP 429). Dùng LAN hoặc Google Drive 4G Queue trong khi chờ.'
+            : null;
+          this.statusMessage = sawRateLimit
+            ? 'Cloudflare tạm giới hạn (429) — tự thử lại sau 10 phút (vẫn nhận lệnh qua LAN & Drive 4G)'
+            : `Đang tự nối lại đường hầm Internet (${Math.round(delayMs / 1000)}s)…`;
+          log.warn(
+            sawRateLimit
+              ? 'Cloudflare Quick Tunnel tạm giới hạn HTTP 429 — nghỉ 10 phút trước khi thử lại (tránh bị khóa thêm).'
+              : `Đường hầm Cloudflare ngắt (code=${code}), tự kết nối lại sau ${Math.round(delayMs / 1000)}s`
+          );
           this.emitStatus();
           this.restartTimer = setTimeout(() => {
             if (!this.disposed && this.enabled) {

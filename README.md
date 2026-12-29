@@ -33,7 +33,7 @@
 
 ## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
 
-Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.14.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, **Đồng bộ 2 chiều thời gian thực Mô hình & Chế độ (PC ↔ Android · Protocol v11)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.14.1.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, **Đồng bộ 2 chiều thời gian thực Mô hình & Chế độ (PC ↔ Android · Protocol v11)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
 - **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
@@ -50,7 +50,7 @@
 - **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v11) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
-1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.14.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.14.1.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
 2. Mở **Antigravity Control Support** → tab **Tài khoản Google (OIDC)** → nhập Desktop OAuth Client ID (hoặc bấm **Nhập file JSON từ Google Cloud**) → nhấn **Đăng nhập bằng Google** để xác thực OIDC & bật đồng bộ Google Drive 2 chiều.
 3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
 

@@ -33,8 +33,8 @@ object AgyColors {
     val AccentBlue = Color(0xFF3B82F6)
     val LinkBlue = Color(0xFF78B0FF)
     val InlineCodeAmber = Color(0xFFE8A87C)
-    val InlineCodeBgDark = Color(0xFF1C2029)
-    val FileBadgeBgDark = Color(0xFF162236)
+    val InlineCodeBgDark = Color.Transparent
+    val FileBadgeBgDark = Color.Transparent
     val ConnectedGreen = Color(0xFF22C55E)
     val NeedsYouOrange = Color(0xFFF97316)
     val DangerRed = Color(0xFFEF4444)

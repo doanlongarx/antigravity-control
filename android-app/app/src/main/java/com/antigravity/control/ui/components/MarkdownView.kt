@@ -212,9 +212,9 @@ fun MarkdownText(
     val brightColor = if (isDark) AgyColors.DarkTextBright else cs.onSurface
     val proseColor = if (isDark) AgyColors.DarkTextPrimary else cs.onSurface
     val codeColor = if (isDark) AgyColors.InlineCodeAmber else Color(0xFFB45309)
-    val codeBg = if (isDark) AgyColors.InlineCodeBgDark else Color(0xFFEAECEF)
+    val codeBg = Color.Transparent
     val linkColor = if (isDark) AgyColors.LinkBlue else Color(0xFF1D4ED8)
-    val fileBadgeBg = if (isDark) AgyColors.FileBadgeBgDark else Color(0xFFE0ECFF)
+    val fileBadgeBg = Color.Transparent
     val bulletColor = cs.onSurfaceVariant.copy(alpha = 0.85f)
 
     SelectionContainer {
@@ -566,13 +566,12 @@ private fun AnnotatedString.Builder.appendStyledInline(
                             withStyle(
                                 SpanStyle(
                                     color = linkColor,
-                                    background = fileBadgeBg,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.8.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             ) {
-                                append(" $cleanLabel ")
+                                append(cleanLabel)
                             }
                         } else if (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) {
                             val linkStyle = TextLinkStyles(
@@ -633,7 +632,7 @@ private fun AnnotatedString.Builder.appendStyledInline(
                 }
             }
 
-            // Inline Code: `code` -> Official Antigravity Desktop warm amber monospace pill!
+            // Inline Code: `code` -> Clean warm amber monospace text without gray box
             input[i] == '`' -> {
                 val end = input.indexOf('`', i + 1)
                 if (end != -1) {
@@ -641,12 +640,11 @@ private fun AnnotatedString.Builder.appendStyledInline(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.8.sp,
-                            background = codeBg,
                             color = codeColor,
                             fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal
                         )
                     ) {
-                        append(" ${input.substring(i + 1, end)} ")
+                        append(input.substring(i + 1, end))
                     }
                     i = end + 1
                 } else {

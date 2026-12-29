@@ -145,8 +145,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun mergeDiscoveredComputers(discovered: List<PairedComputer>) {
         if (discovered.isEmpty()) return
         app.prefs.update { cur ->
-            val byId = cur.pairedComputers.associateBy { it.id }.toMutableMap()
+            val byId = cur.pairedComputers
+                .filterNot { it.id == "pc-prefs-1" && it.name == "Prefs-PC" }
+                .associateBy { it.id }
+                .toMutableMap()
             for (d in discovered) {
+                if (d.id == "pc-prefs-1" && d.name == "Prefs-PC") continue
                 val old = byId[d.id]
                 byId[d.id] = d.copy(
                     token = d.token.ifBlank { old?.token.orEmpty() },
@@ -957,24 +961,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         permissionPreset: PermissionPreset
     ): String {
         val selected = _ui.value.selectedDeviceId
-        // LAN-FIRST AUTO-ROUTING: Whenever PC & Android are on the same LAN (or Tailscale)
-        // and user hasn't explicitly forced Cloud-only, route directly to PC's Antigravity (`agy.exe`)!
-        val pc = when (selected) {
+        val selectedPc = when (selected) {
             "cloud-drive" -> null
             "all" -> settings.value.pairedComputers.firstOrNull { it.isOnline }
             else -> settings.value.pairedComputers.find { it.id == selected }
         }
-        val usePcBridge = pc != null && pc.isOnline
+        val usePcTarget = selectedPc != null && (selectedPc.isOnline || selected == selectedPc.id)
 
-        val resolvedDeviceId = if (usePcBridge) pc!!.id else "cloud-drive"
-        val resolvedLabel = if (usePcBridge) {
-            when {
-                pc!!.isInternetTunnelActive -> "${pc.name} · 🌐 Internet trực tiếp"
-                pc.isTailscaleActive -> "${pc.name} · Tailscale"
-                else -> "${pc.name} · LAN trực tiếp"
-            }
-        } else {
-            "Cloud · Google Drive"
+        val resolvedDeviceId = if (usePcTarget) selectedPc!!.id else "cloud-drive"
+        val resolvedLabel = when {
+            selectedPc != null && selectedPc.isOnline && selectedPc.isInternetTunnelActive -> "${selectedPc.name} · 🌐 Internet trực tiếp"
+            selectedPc != null && selectedPc.isOnline && selectedPc.isTailscaleActive -> "${selectedPc.name} · Tailscale"
+            selectedPc != null && selectedPc.isOnline -> "${selectedPc.name} · LAN trực tiếp"
+            selectedPc != null -> "${selectedPc.name} · Drive 4G"
+            else -> "Cloud · Google Drive"
         }
 
         val thread = ConversationThread(
@@ -1030,15 +1030,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { app.driveSyncManager.pushAndroidConversation(updated) }
         }
 
-        val pc = when {
-            _ui.value.selectedDeviceId == "cloud-drive" && !updated.isLiveNative -> null
-            else -> settings.value.pairedComputers.find { it.id == updated.deviceId && it.isOnline }
+        val explicitPcTarget = if (_ui.value.selectedDeviceId == "cloud-drive" && !updated.isLiveNative) {
+            null
+        } else {
+            settings.value.pairedComputers.find { it.id == updated.deviceId }
                 ?: settings.value.pairedComputers.firstOrNull { it.isOnline }
         }
 
-        if (pc != null) {
+        if (explicitPcTarget != null) {
             attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
-            runViaDesktopBridge(updated, pc, trimmed)
+            if (explicitPcTarget.isOnline) {
+                runViaDesktopBridge(updated, explicitPcTarget, trimmed)
+            } else {
+                // Selected PC appears offline right now: probe LAN/Tailscale/Tunnel quickly first!
+                viewModelScope.launch {
+                    val health = app.desktopBridgeClient.checkHealth(explicitPcTarget)
+                    if (health.online) {
+                        val livePc = explicitPcTarget.copy(
+                            isOnline = true,
+                            isTailscaleActive = health.viaTailscale,
+                            isInternetTunnelActive = health.viaInternetTunnel,
+                            tunnelUrl = health.tunnelUrl ?: explicitPcTarget.tunnelUrl
+                        )
+                        app.prefs.update { cur ->
+                            cur.copy(pairedComputers = cur.pairedComputers.map { if (it.id == livePc.id) livePc else it })
+                        }
+                        runViaDesktopBridge(updated, livePc, trimmed)
+                    } else if (settings.value.isDriveSignedIn()) {
+                        // NEVER silently fall back to broken Free AI Studio API Key when user picked a PC!
+                        runAgyViaDriveQueue(updated, explicitPcTarget, trimmed)
+                    } else {
+                        app.conversationStore.updateById(updated.id) { cur ->
+                            cur.copy(
+                                status = "IDLE",
+                                liveFocus = null,
+                                runStartedAtMs = 0L,
+                                messages = cur.messages + ChatMessage(
+                                    id = UUID.randomUUID().toString(),
+                                    role = "assistant",
+                                    text = "⚠️ Không thể kết nối trực tiếp tới **${explicitPcTarget.name}** (LAN / Tunnel đang ngoại tuyến) và chưa đăng nhập Google Drive.\n\nHãy mở **Antigravity Control Support** trên máy tính, hoặc chuyển sang **Cloud · Google Drive** ở góc trên trái."
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         } else {
             runViaCloudGeminiAgent(updated, trimmed, attachments)
         }
@@ -1134,6 +1170,93 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         sendMessageInThread(threadId, prompt)
+    }
+
+    private fun runAgyViaDriveQueue(
+        thread: ConversationThread,
+        pc: PairedComputer,
+        prompt: String
+    ) {
+        val streamMsgId = UUID.randomUUID().toString()
+        app.conversationStore.updateById(thread.id) { cur ->
+            cur.copy(
+                deviceLabel = "${pc.name} · Drive 4G",
+                liveFocus = "Đang gửi lệnh thẳng về agy.exe trên ${pc.name} qua Google Drive 4G…",
+                steps = listOf(StepItem("Gửi lệnh về ${pc.name} (Google Drive 4G Queue)", done = false, active = true, status = "in_progress")),
+                messages = cur.messages + ChatMessage(
+                    id = streamMsgId,
+                    role = "assistant",
+                    text = "Đang chuyển lệnh tới **${pc.name}** qua Google Drive 4G (LAN/Tunnel đang bận hoặc khác mạng)…"
+                )
+            )
+        }
+        activeJobs[thread.id]?.cancel()
+        activeJobs[thread.id] = viewModelScope.launch {
+            runCatching {
+                val modelId = app.modelCatalogManager.resolveCliModelId(thread.model, thread.effort)
+                val cmdId = app.driveSyncManager.submitCloudCommand(
+                    projectName = thread.projectName,
+                    command = prompt,
+                    type = "agy_run",
+                    model = modelId,
+                    effort = thread.effort
+                )
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(liveFocus = "Chờ ${pc.name} nhận lệnh #$cmdId (~7–15 giây)…")
+                }
+                var finished = false
+                for (tick in 1..40) {
+                    kotlinx.coroutines.delay(4500L)
+                    val res = app.driveSyncManager.pollCloudCommandResult(cmdId)
+                    if (res != null) {
+                        finished = true
+                        val ok = res.exitCode == 0
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(
+                                status = "IDLE",
+                                liveFocus = null,
+                                runStartedAtMs = 0L,
+                                steps = listOf(StepItem("Hoàn tất trên ${res.deviceName} (Drive 4G)", done = ok, active = false, status = if (ok) "done" else "error")),
+                                messages = cur.messages.map { m ->
+                                    if (m.id == streamMsgId) {
+                                        m.copy(text = res.output.ifBlank { if (ok) "Đã hoàn tất trên ${res.deviceName}." else "⚠️ Lỗi thực thi (exit ${res.exitCode})." })
+                                    } else m
+                                },
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        }
+                        break
+                    }
+                }
+                if (!finished) {
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(
+                            status = "IDLE",
+                            liveFocus = null,
+                            runStartedAtMs = 0L,
+                            steps = emptyList(),
+                            messages = cur.messages.map { m ->
+                                if (m.id == streamMsgId) {
+                                    m.copy(text = "⏱ Lệnh đã xếp hàng trên Google Drive cho **${pc.name}** nhưng quá 3 phút chưa có phản hồi. Hãy kiểm tra **Antigravity Control Support** đang chạy trên máy tính.")
+                                } else m
+                            }
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(
+                        status = "IDLE",
+                        liveFocus = null,
+                        runStartedAtMs = 0L,
+                        steps = emptyList(),
+                        messages = cur.messages.map { m ->
+                            if (m.id == streamMsgId) m.copy(text = "⚠️ Không gửi được lệnh qua Google Drive 4G: ${err.message}") else m
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private fun runViaCloudGeminiAgent(

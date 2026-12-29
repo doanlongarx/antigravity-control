@@ -348,7 +348,7 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.14.0',
+        appVersion: '1.14.1',
         protocolVersion: 11,
         platform: process.platform,
         hostname: os.hostname(),
@@ -418,9 +418,22 @@ export class DriveSyncEngine extends EventEmitter {
 
           const execResult = await new Promise((resolve) => {
             let output = '';
+            let finalResponse = '';
             const append = (ev) => {
-              if (ev?.text) output += ev.text;
-              else if (ev?.data?.text) output += ev.data.text;
+              if (ev?.kind === 'agy_json' && ev?.data) {
+                const d = ev.data;
+                if (d.event === 'result' && d.result?.response) {
+                  finalResponse = String(d.result.response).trim();
+                } else if (d.event === 'step_update' && d.step_update?.text_delta) {
+                  output += String(d.step_update.text_delta);
+                } else if (d.event === 'result' && d.result?.error && !finalResponse) {
+                  output += `\n⚠️ ${d.result.error}`;
+                }
+              } else if (ev?.text) {
+                output += ev.text;
+              } else if (ev?.data?.text) {
+                output += ev.data.text;
+              }
             };
             if (cmd.type === 'agy_run') {
               this.agyRunner.startAgyRun({
@@ -428,9 +441,9 @@ export class DriveSyncEngine extends EventEmitter {
                 cwd,
                 model: cmd.model || null,
                 effort: cmd.effort || null,
-                mode: cmd.mode || 'plan',
+                mode: cmd.mode || 'auto',
                 onEvent: append,
-                onClose: ({ exitCode }) => resolve({ exitCode: exitCode ?? 0, output }),
+                onClose: ({ exitCode }) => resolve({ exitCode: exitCode ?? 0, output: finalResponse || output.trim() }),
               });
             } else {
               this.agyRunner.startShellCommand({

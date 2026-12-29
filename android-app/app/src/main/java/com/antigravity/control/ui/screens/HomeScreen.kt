@@ -272,7 +272,7 @@ fun HomeScreen(
                         tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
                         modifier = Modifier.size(15.dp)
                     )
-                    if (activeLanPc != null || settings.isDriveSignedIn()) {
+                    if (activeLanPc != null || (ui.selectedDeviceId == "cloud-drive" && settings.isDriveSignedIn())) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
