@@ -70,18 +70,6 @@ class AntigravityApp : Application() {
         quotaRepository = QuotaRepository(this, prefs, googleDriveApi, httpClient)
         gitHubApiClient = GitHubApiClient(httpClient)
 
-        // Automatic background storage hygiene: reclaim stale APKs, legacy duplicate snapshots & enforce LRU cache cap
-        Thread {
-            runCatching {
-                appUpdateManager.cleanupObsoleteApkCache(BuildConfig.VERSION_NAME)
-                workspaceStorage.pruneRedundantSnapshots()
-                val s = prefs.settings.value
-                if (s.cloudFirstMinimalStorage) {
-                    workspaceStorage.enforceCacheBudget(s.maxLocalCacheMb)
-                }
-            }
-        }.start()
-
         DriveSyncWorker.schedule(this)
     }
 }

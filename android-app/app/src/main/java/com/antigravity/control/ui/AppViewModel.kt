@@ -101,7 +101,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var updateDownloadJob: Job? = null
 
     init {
-        refreshLocalProjects()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.appUpdateManager.cleanupObsoleteApkCache(BuildConfig.VERSION_NAME)
+                app.workspaceStorage.pruneRedundantSnapshots()
+                val s = settings.value
+                if (s.cloudFirstMinimalStorage) {
+                    app.workspaceStorage.enforceCacheBudget(s.maxLocalCacheMb)
+                }
+            }
+            refreshLocalProjects()
+        }
         refreshPcHealth()
         observeNotificationDirectReplies()
         if (settings.value.autoCheckUpdates) {

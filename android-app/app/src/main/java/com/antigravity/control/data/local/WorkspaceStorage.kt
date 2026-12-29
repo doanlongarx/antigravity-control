@@ -28,6 +28,7 @@ class WorkspaceStorage(private val context: Context) {
     private val workspacesDir = File(rootDir, "workspaces").apply { mkdirs() }
     private val snapshotsDir = File(rootDir, "snapshots").apply { mkdirs() }
     private val manifestsDir = File(rootDir, "manifests").apply { mkdirs() }
+    private val storageLock = Any()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -380,7 +381,7 @@ class WorkspaceStorage(private val context: Context) {
     /**
      * Ultra-fast dirty file detection (only inspects Copy-on-Write snapshots & locally present files!).
      */
-    fun getDirtyPaths(projectName: String, manifestOverride: DriveProjectManifest? = null): Set<String> {
+    fun getDirtyPaths(projectName: String, manifestOverride: DriveProjectManifest? = null): Set<String> = synchronized(storageLock) {
         val manifest = manifestOverride ?: loadManifest(projectName)
         val tracked = manifest?.files ?: emptyMap()
         val dirty = linkedSetOf<String>()
@@ -389,13 +390,17 @@ class WorkspaceStorage(private val context: Context) {
         for (rel in listSnapshotRelativeFiles(projectName)) {
             val wFile = safeFile(projectDir(projectName), rel)
             val sFile = safeFile(snapshotDir(projectName), rel)
+            if (!sFile.exists()) continue
             if (!wFile.exists()) {
                 dirty.add(rel) // DELETED
-            } else if (md5(wFile) != md5(sFile)) {
-                dirty.add(rel) // MODIFIED
             } else {
-                // Identical to snapshot -> clean up redundant snapshot immediately!
-                runCatching { sFile.delete() }
+                val wMd5 = safeMd5(wFile)
+                val sMd5 = safeMd5(sFile)
+                if (wMd5 != null && sMd5 != null && wMd5 != sMd5) {
+                    dirty.add(rel) // MODIFIED
+                } else if (wMd5 != null && sMd5 != null) {
+                    runCatching { sFile.delete() }
+                }
             }
         }
 
@@ -403,16 +408,18 @@ class WorkspaceStorage(private val context: Context) {
         for (rel in listLocalWorkingRelativeFiles(projectName)) {
             if (rel in dirty) continue
             val rec = tracked[rel]
+            val wFile = safeFile(projectDir(projectName), rel)
+            if (!wFile.exists()) continue
             if (rec == null) {
                 if (manifest != null) dirty.add(rel) // Locally ADDED file
             } else if (rec.md5.isNotBlank()) {
-                val wFile = safeFile(projectDir(projectName), rel)
-                if (md5(wFile) != rec.md5) {
+                val wMd5 = safeMd5(wFile)
+                if (wMd5 != null && wMd5 != rec.md5) {
                     dirty.add(rel)
                 }
             }
         }
-        return dirty
+        dirty
     }
 
     private fun countDirtyFilesFast(projectName: String, manifest: DriveProjectManifest?): Int {
@@ -493,21 +500,26 @@ class WorkspaceStorage(private val context: Context) {
      * Migrates legacy full-duplicate `snapshots/` (from v1.0–v1.8) to Copy-on-Write
      * by deleting every snapshot whose content equals the working file! Instantly frees ~40+ MB!
      */
-    fun pruneRedundantSnapshots(): Int {
+    fun pruneRedundantSnapshots(): Int = synchronized(storageLock) {
         var removed = 0
         val snapProjects = snapshotsDir.listFiles()?.filter { it.isDirectory } ?: return 0
         for (projDir in snapProjects) {
             val projName = projDir.name
-            projDir.walkTopDown().filter { it.isFile }.forEach { snapFile ->
+            projDir.walkTopDown().filter { it.isFile }.toList().forEach { snapFile ->
+                if (!snapFile.exists()) return@forEach
                 val rel = snapFile.relativeTo(projDir).path.replace('\\', '/')
                 val workFile = runCatching { safeFile(projectDir(projName), rel) }.getOrNull()
-                if (workFile != null && workFile.exists() && md5(workFile) == md5(snapFile)) {
-                    if (snapFile.delete()) removed++
+                if (workFile != null && workFile.exists() && workFile.length() == snapFile.length()) {
+                    val wMd5 = safeMd5(workFile)
+                    val sMd5 = safeMd5(snapFile)
+                    if (wMd5 != null && wMd5 == sMd5) {
+                        if (runCatching { snapFile.delete() }.getOrDefault(false)) removed++
+                    }
                 }
             }
             pruneEmptyDirs(projDir)
         }
-        return removed
+        removed
     }
 
     /**
@@ -515,7 +527,7 @@ class WorkspaceStorage(private val context: Context) {
      * NEVER deletes dirty/unpushed files, conflict copies, or manifest metadata.
      * Evicts oldest-accessed clean cached files first!
      */
-    fun enforceCacheBudget(maxCacheMb: Int, protectedProject: String? = null): Pair<Int, Long> {
+    fun enforceCacheBudget(maxCacheMb: Int, protectedProject: String? = null): Pair<Int, Long> = synchronized(storageLock) {
         pruneRedundantSnapshots()
         val limitBytes = maxCacheMb.coerceAtLeast(2).toLong() * 1024L * 1024L
 
@@ -532,10 +544,10 @@ class WorkspaceStorage(private val context: Context) {
             if (manifest == null || manifest.files.isEmpty()) continue
             val dirty = getDirtyPaths(projName, manifest)
 
-            pDir.walkTopDown().filter { it.isFile }.forEach { f ->
+            pDir.walkTopDown().filter { it.isFile }.toList().forEach { f ->
+                if (!f.exists()) return@forEach
                 val rel = f.relativeTo(pDir).path.replace('\\', '/')
                 if (rel.contains(".conflict_") || rel in dirty) return@forEach
-                // Only evict if backed safely on Google Drive!
                 if (!manifest.files.containsKey(rel)) return@forEach
                 val sz = f.length()
                 totalCleanBytes += sz
@@ -555,21 +567,21 @@ class WorkspaceStorage(private val context: Context) {
         var freedBytes = 0L
         for (cand in candidates) {
             if (totalCleanBytes - freedBytes <= (limitBytes * 80L / 100L)) break
-            if (cand.file.delete()) {
+            if (runCatching { cand.file.delete() }.getOrDefault(false)) {
                 evictedCount++
                 freedBytes += cand.size
             }
         }
 
         projDirs.forEach { pruneEmptyDirs(it) }
-        return evictedCount to freedBytes
+        evictedCount to freedBytes
     }
 
     /**
      * One-tap deep clean: evicts ALL clean Drive-backed cached files (0 bytes left for clean code!)
      * while strictly preserving every dirty/unpushed file & conflict copy!
      */
-    fun clearCleanCacheNow(): Pair<Int, Long> {
+    fun clearCleanCacheNow(): Pair<Int, Long> = synchronized(storageLock) {
         pruneRedundantSnapshots()
         var evictedCount = 0
         var freedBytes = 0L
@@ -598,19 +610,20 @@ class WorkspaceStorage(private val context: Context) {
             if (manifest.files.isEmpty()) continue
             val dirty = getDirtyPaths(projName, manifest)
 
-            pDir.walkTopDown().filter { it.isFile }.forEach { f ->
+            pDir.walkTopDown().filter { it.isFile }.toList().forEach { f ->
+                if (!f.exists()) return@forEach
                 val rel = f.relativeTo(pDir).path.replace('\\', '/')
                 if (rel.contains(".conflict_") || rel in dirty) return@forEach
                 if (!manifest.files.containsKey(rel)) return@forEach
                 val sz = f.length()
-                if (f.delete()) {
+                if (runCatching { f.delete() }.getOrDefault(false)) {
                     evictedCount++
                     freedBytes += sz
                 }
             }
             pruneEmptyDirs(pDir)
         }
-        return evictedCount to freedBytes
+        evictedCount to freedBytes
     }
 
     fun computeStorageStats(): StorageStats {
@@ -648,6 +661,10 @@ class WorkspaceStorage(private val context: Context) {
     }
 
     companion object {
+        fun safeMd5(file: File): String? = runCatching {
+            if (!file.exists() || !file.isFile) null else md5(file)
+        }.getOrNull()
+
         fun md5(file: File): String {
             val digest = MessageDigest.getInstance("MD5")
             file.inputStream().use { input ->
