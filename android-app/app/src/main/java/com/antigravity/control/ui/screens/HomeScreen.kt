@@ -166,26 +166,38 @@ fun HomeScreen(
         else -> "Cloud · Backup"
     }
 
-    val activeProjectObj = ui.projects.find { it.name == ui.selectedProjectName }
-
-    val filteredThreads = threads.filter { t ->
-        val archiveOk = if (ui.showArchived) true else !t.archived
-        val needsOk = if (ui.onlyNeedsYou) t.statusEnum() == ThreadStatus.NEEDS_YOU else true
-        val deviceOk = when (ui.selectedDeviceId) {
-            "all" -> true
-            "cloud-drive" -> t.deviceId == "cloud-drive"
-            else -> t.deviceId == ui.selectedDeviceId || t.isLiveNative
-        }
-        val projectOk = !focusProjectFilter || ui.selectedProjectName.isNullOrBlank() ||
-            t.projectName.equals(ui.selectedProjectName, ignoreCase = true)
-        val queryOk = ui.searchQuery.isBlank() ||
-            t.title.contains(ui.searchQuery, ignoreCase = true) ||
-            (t.projectName?.contains(ui.searchQuery, ignoreCase = true) == true)
-        archiveOk && needsOk && deviceOk && projectOk && queryOk
+    val activeProjectObj = remember(ui.projects, ui.selectedProjectName) {
+        ui.projects.find { it.name == ui.selectedProjectName }
     }
 
-    val needsYouCount = threads.count { !it.archived && it.statusEnum() == ThreadStatus.NEEDS_YOU }
-    val totalDirtyFiles = ui.projects.sumOf { it.dirtyCount }
+    val filteredThreads = remember(
+        threads,
+        ui.showArchived,
+        ui.onlyNeedsYou,
+        ui.selectedDeviceId,
+        focusProjectFilter,
+        ui.selectedProjectName,
+        ui.searchQuery
+    ) {
+        threads.filter { t ->
+            val archiveOk = if (ui.showArchived) true else !t.archived
+            val needsOk = if (ui.onlyNeedsYou) t.statusEnum() == ThreadStatus.NEEDS_YOU else true
+            val deviceOk = when (ui.selectedDeviceId) {
+                "all" -> true
+                "cloud-drive" -> t.deviceId == "cloud-drive"
+                else -> t.deviceId == ui.selectedDeviceId || t.isLiveNative
+            }
+            val projectOk = !focusProjectFilter || ui.selectedProjectName.isNullOrBlank() ||
+                t.projectName.equals(ui.selectedProjectName, ignoreCase = true)
+            val queryOk = ui.searchQuery.isBlank() ||
+                t.title.contains(ui.searchQuery, ignoreCase = true) ||
+                (t.projectName?.contains(ui.searchQuery, ignoreCase = true) == true)
+            archiveOk && needsOk && deviceOk && projectOk && queryOk
+        }
+    }
+
+    val needsYouCount = remember(threads) { threads.count { !it.archived && it.statusEnum() == ThreadStatus.NEEDS_YOU } }
+    val totalDirtyFiles = remember(ui.projects) { ui.projects.sumOf { it.dirtyCount } }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -692,23 +704,24 @@ fun HomeScreen(
             }
         } else null
 
-        val liveNativeMatches = filteredThreads.filter { it.isLiveNative }
-        val showOfficialZinBoard = ui.selectedDeviceId != "cloud-drive" && liveNativeMatches.isNotEmpty()
-        val displayThreads = if (showOfficialZinBoard) {
-            liveNativeMatches
-        } else {
-            filteredThreads.filterNot {
-                it.projectName == "Demo-Cloud-Workspace" &&
-                    it.title == "Khởi động Cloud-First Workspace" &&
-                    filteredThreads.size > 1
+        val sortedBoardThreads = remember(filteredThreads, ui.selectedDeviceId) {
+            val liveNativeMatches = filteredThreads.filter { it.isLiveNative }
+            val showOfficialZinBoard = ui.selectedDeviceId != "cloud-drive" && liveNativeMatches.isNotEmpty()
+            val displayThreads = if (showOfficialZinBoard) {
+                liveNativeMatches
+            } else {
+                filteredThreads.filterNot {
+                    it.projectName == "Demo-Cloud-Workspace" &&
+                        it.title == "Khởi động Cloud-First Workspace" &&
+                        filteredThreads.size > 1
+                }
             }
+            displayThreads.sortedWith(
+                compareBy<ConversationThread>({ !it.pinned }, { it.sidebarOrder }, { -it.updatedAtMs })
+            )
         }
-
-        val sortedBoardThreads = displayThreads.sortedWith(
-            compareBy<ConversationThread>({ !it.pinned }, { it.sidebarOrder }, { -it.updatedAtMs })
-        )
-        val pinnedBoard = sortedBoardThreads.filter { it.pinned }
-        val conversationsBoard = sortedBoardThreads.filterNot { it.pinned }
+        val pinnedBoard = remember(sortedBoardThreads) { sortedBoardThreads.filter { it.pinned } }
+        val conversationsBoard = remember(sortedBoardThreads) { sortedBoardThreads.filterNot { it.pinned } }
 
         LazyColumn(
             modifier = Modifier.weight(1f),

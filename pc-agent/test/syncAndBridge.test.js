@@ -684,9 +684,27 @@ test('NativeTranscriptWatcher parses Antigravity steps/focus/activities and publ
   assert.equal(ordered[2].pinned, false);
   assert.equal(ordered[2].ageLabel, '21h');
 
-  // Verify pure parser handles completed state cleanly
-  const doneSession = parseTranscriptText('done-1', sampleLines.split('\n').slice(0, 1).join('\n'), config);
+  // Verify pure parser handles completed state + structured media attachments cleanly
+  const mediaLine = JSON.stringify({
+    step_index: 9,
+    source: 'USER_EXPLICIT',
+    type: 'USER_INPUT',
+    status: 'DONE',
+    created_at: nowIso,
+    content: '<USER_REQUEST>\n\n</USER_REQUEST>',
+    media: [
+      { mime_type: 'image/jpeg', uri: path.join(brainDir, 'done-1', '.user_uploaded', 'photo.jpg') },
+      { mime_type: 'video/mp4', uri: path.join(brainDir, 'done-1', '.user_uploaded', 'clip.mp4') },
+    ],
+  });
+  const doneSession = parseTranscriptText('done-1', mediaLine, { ...config, brainDir });
   assert.equal(doneSession.messages.length, 1);
+  assert.equal(doneSession.messages[0].text, '');
+  assert.equal(doneSession.messages[0].attachments.length, 2);
+  assert.equal(doneSession.messages[0].attachments[0].isImage, true);
+  assert.equal(doneSession.messages[0].attachments[0].pcMediaPath, 'done-1/.user_uploaded/photo.jpg');
+  assert.equal(doneSession.messages[0].attachments[1].isImage, false);
+  assert.equal(doneSession.messages[0].attachments[1].mimeType, 'video/mp4');
 
   nativeWatcher.stop();
   fs.rmSync(root, { recursive: true, force: true });
@@ -724,7 +742,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 16);
+  assert.equal(hb.protocolVersion, 17);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 

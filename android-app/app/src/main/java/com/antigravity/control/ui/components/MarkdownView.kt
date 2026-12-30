@@ -317,7 +317,6 @@ fun MarkdownText(
 ) {
     val cs = MaterialTheme.colorScheme
     val isDark = cs.background.luminance() < 0.5f
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
 
     val brightColor = if (isDark) AgyColors.DarkTextBright else cs.onSurface
     val proseColor = if (isDark) AgyColors.DarkTextPrimary else cs.onSurface
@@ -326,6 +325,21 @@ fun MarkdownText(
     val linkColor = if (isDark) AgyColors.LinkBlue else Color(0xFF1D4ED8)
     val fileBadgeBg = Color.Transparent
     val bulletColor = cs.onSurfaceVariant.copy(alpha = 0.85f)
+
+    // Pre-parse blocks AND pre-build all styled AnnotatedStrings ONCE per (markdown, isDark) -> ZERO re-parsing on scroll/typing!
+    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val styledMap = remember(blocks, isDark) {
+        blocks.map { parsed ->
+            when (val b = parsed.block) {
+                is MdBlock.Heading -> buildStyledInline(b.text, brightColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg)
+                is MdBlock.Bullet -> buildStyledInline(b.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg)
+                is MdBlock.OrderedItem -> buildStyledInline(b.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg)
+                is MdBlock.Blockquote -> buildStyledInline(b.text, proseColor.copy(alpha = 0.92f), brightColor, codeColor, codeBg, linkColor, fileBadgeBg)
+                is MdBlock.Paragraph -> buildStyledInline(b.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg)
+                else -> null
+            }
+        }
+    }
 
     val proseStyle = remember(proseColor) { desktopTextStyle(14f, 21f, color = proseColor) }
     val bulletMarkerStyle = remember(bulletColor) { desktopTextStyle(14f, 21f, color = bulletColor) }
@@ -351,7 +365,7 @@ fun MarkdownText(
                             else -> 14f to 20f
                         }
                         Text(
-                            text = buildStyledInline(block.text, brightColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                            text = styledMap[idx] ?: AnnotatedString(block.text),
                             style = desktopTextStyle(size, lh, fontWeight = FontWeight.SemiBold, color = brightColor)
                         )
                     }
@@ -368,7 +382,7 @@ fun MarkdownText(
                                 style = bulletMarkerStyle
                             )
                             Text(
-                                text = buildStyledInline(block.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                                text = styledMap[idx] ?: AnnotatedString(block.text),
                                 style = proseStyle,
                                 modifier = Modifier.weight(1f)
                             )
@@ -387,7 +401,7 @@ fun MarkdownText(
                                 style = orderedMarkerStyle
                             )
                             Text(
-                                text = buildStyledInline(block.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                                text = styledMap[idx] ?: AnnotatedString(block.text),
                                 style = proseStyle,
                                 modifier = Modifier.weight(1f)
                             )
@@ -412,7 +426,7 @@ fun MarkdownText(
                                     .background(cs.primary.copy(alpha = 0.75f))
                             )
                             Text(
-                                text = buildStyledInline(block.text, proseColor.copy(alpha = 0.92f), brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                                text = styledMap[idx] ?: AnnotatedString(block.text),
                                 style = blockquoteStyle,
                                 modifier = Modifier.weight(1f)
                             )
@@ -424,6 +438,12 @@ fun MarkdownText(
                     }
 
                     is MdBlock.Table -> {
+                        val styledHeaders = remember(block, isDark) {
+                            block.headers.map { buildStyledInline(it, brightColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg) }
+                        }
+                        val styledRows = remember(block, isDark) {
+                            block.rows.map { row -> row.map { buildStyledInline(it, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg) } }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -437,15 +457,15 @@ fun MarkdownText(
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                block.headers.forEach { h ->
+                                styledHeaders.forEach { h ->
                                     Text(
-                                        text = buildStyledInline(h, brightColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                                        text = h,
                                         style = tableHeaderStyle,
                                         modifier = Modifier.width(120.dp)
                                     )
                                 }
                             }
-                            block.rows.forEach { r ->
+                            styledRows.forEach { r ->
                                 HorizontalDivider(color = cs.outline.copy(alpha = 0.45f))
                                 Row(
                                     modifier = Modifier
@@ -455,7 +475,7 @@ fun MarkdownText(
                                 ) {
                                     r.forEach { cell ->
                                         Text(
-                                            text = buildStyledInline(cell, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                                            text = cell,
                                             style = tableCellStyle,
                                             modifier = Modifier.width(120.dp)
                                         )
@@ -467,7 +487,7 @@ fun MarkdownText(
 
                     is MdBlock.Paragraph -> {
                         Text(
-                            text = buildStyledInline(block.text, proseColor, brightColor, codeColor, codeBg, linkColor, fileBadgeBg),
+                            text = styledMap[idx] ?: AnnotatedString(block.text),
                             style = proseStyle
                         )
                     }

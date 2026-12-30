@@ -9,6 +9,7 @@ import com.antigravity.control.data.drive.GoogleDriveApi
 import com.antigravity.control.data.drive.GoogleDriveAuth
 import com.antigravity.control.data.github.GitHubApiClient
 import com.antigravity.control.data.local.ConversationStore
+import com.antigravity.control.data.local.MediaCacheManager
 import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
 import com.antigravity.control.data.models.ModelCatalogManager
@@ -50,6 +51,8 @@ class AntigravityApp : Application() {
         private set
     lateinit var gitHubApiClient: GitHubApiClient
         private set
+    lateinit var mediaCacheManager: MediaCacheManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -75,6 +78,7 @@ class AntigravityApp : Application() {
         appUpdateManager = AppUpdateManager(this, httpClient)
         quotaRepository = QuotaRepository(this, prefs, googleDriveApi, httpClient)
         gitHubApiClient = GitHubApiClient(httpClient)
+        mediaCacheManager = MediaCacheManager(this, httpClient)
 
         DriveSyncWorker.schedule(this)
     }

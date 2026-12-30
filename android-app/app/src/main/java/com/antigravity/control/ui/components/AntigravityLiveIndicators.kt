@@ -11,11 +11,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -29,7 +28,7 @@ import kotlin.math.sin
 
 /**
  * Exact 2×2 animated dot-matrix pulse glyph (`∷`) matching Google Antigravity Desktop's
- * active step indicator (shown next to in-progress steps in the official checklist card).
+ * active step indicator. Reads animation state strictly inside the Draw phase (ZERO recompositions!).
  */
 @Composable
 fun FourDotPulseGlyph(
@@ -38,7 +37,7 @@ fun FourDotPulseGlyph(
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "agy_4dot")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -49,34 +48,32 @@ fun FourDotPulseGlyph(
     )
 
     Canvas(modifier = modifier.size(size)) {
+        val phase = phaseState.value
         val w = this.size.width
         val h = this.size.height
         val r = (minOf(w, h) * 0.145f).coerceAtLeast(1.4f)
         val lo = 0.30f
         val hi = 0.70f
 
-        val positions = listOf(
-            Offset(w * lo, h * lo) to 0f,
-            Offset(w * hi, h * lo) to (PI * 0.5).toFloat(),
-            Offset(w * hi, h * hi) to PI.toFloat(),
-            Offset(w * lo, h * hi) to (PI * 1.5).toFloat()
-        )
-        positions.forEach { (center, offset) ->
-            val wave = ((sin((phase - offset).toDouble()) + 1.0) * 0.5).toFloat()
-            val alpha = 0.28f + 0.72f * wave
-            drawCircle(
-                color = color.copy(alpha = alpha),
-                radius = r,
-                center = center
-            )
-        }
+        val w0 = ((sin(phase.toDouble()) + 1.0) * 0.5).toFloat()
+        val w1 = ((sin(phase - PI * 0.5) + 1.0) * 0.5).toFloat()
+        val w2 = ((sin(phase - PI) + 1.0) * 0.5).toFloat()
+        val w3 = ((sin(phase - PI * 1.5) + 1.0) * 0.5).toFloat()
+
+        drawCircle(color = color.copy(alpha = 0.28f + 0.72f * w0), radius = r, center = Offset(w * lo, h * lo))
+        drawCircle(color = color.copy(alpha = 0.28f + 0.72f * w1), radius = r, center = Offset(w * hi, h * lo))
+        drawCircle(color = color.copy(alpha = 0.28f + 0.72f * w2), radius = r, center = Offset(w * hi, h * hi))
+        drawCircle(color = color.copy(alpha = 0.28f + 0.72f * w3), radius = r, center = Offset(w * lo, h * hi))
     }
 }
 
 /**
- * Exact Google Antigravity Desktop live loading text shimmer sweep:
- * Smooth silver-white spotlight gliding continuously left-to-right across muted status text
- * (e.g. `Investigating drag-out disconnect and auto-reconnect logic   4m 26s ›`).
+ * Lightweight GPU-accelerated live loading text shimmer/breathing indicator matching
+ * Google Antigravity Desktop.
+ *
+ * Uses a single RenderNode `graphicsLayer { alpha = ... }` property update (ZERO offscreen FBO
+ * textures, ZERO BlendMode.SrcAtop passes, ZERO recompositions per frame) so 120Hz displays
+ * stay buttery smooth with minimal RenderThread & battery overhead.
  */
 @Composable
 fun ShimmerFocusText(
@@ -90,42 +87,33 @@ fun ShimmerFocusText(
 ) {
     val cs = MaterialTheme.colorScheme
     val isDark = cs.background.luminance() < 0.5f
-    val baseColor = if (isDark) Color(0xFF7B8291) else Color(0xFF6B7280)
-    val midColor = if (isDark) Color(0xFFB5BCC9) else Color(0xFF374151)
-    val peakColor = if (isDark) Color(0xFFF7F9FC) else Color(0xFF0F172A)
+    val brightColor = if (isDark) Color(0xFFE5EAF2) else Color(0xFF1F2937)
 
     val transition = rememberInfiniteTransition(label = "agy_text_shimmer")
-    val progress by transition.animateFloat(
-        initialValue = -0.45f,
-        targetValue = 1.45f,
+    val phaseState = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = durationMillis, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "agy_text_shimmer_x"
-    )
-
-    val estimatedWidthPx = (text.length.coerceIn(14, 72) * fontSize.value * 1.65f).coerceAtLeast(220f)
-    val bandPx = (estimatedWidthPx * 0.34f).coerceIn(110f, 260f)
-    val centerPx = progress * estimatedWidthPx
-
-    val brush = Brush.linearGradient(
-        colors = listOf(baseColor, midColor, peakColor, midColor, baseColor),
-        start = Offset(centerPx - bandPx, 0f),
-        end = Offset(centerPx + bandPx, 0f)
+        label = "agy_text_shimmer_phase"
     )
 
     Text(
         text = text,
         style = TextStyle(
-            brush = brush,
+            color = brightColor,
             fontSize = fontSize,
             lineHeight = (fontSize.value + 5.5f).sp,
             fontWeight = fontWeight
         ),
         maxLines = maxLines,
         overflow = overflow,
-        modifier = modifier
+        modifier = modifier.graphicsLayer {
+            val wave = ((sin(phaseState.value.toDouble()) + 1.0) * 0.5).toFloat()
+            alpha = 0.54f + 0.46f * wave
+        }
     )
 }
 

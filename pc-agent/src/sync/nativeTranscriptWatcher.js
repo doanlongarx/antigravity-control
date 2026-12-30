@@ -42,6 +42,67 @@ function parseModelAndEffort(rawModel) {
   return { model, effort };
 }
 
+function guessMimeFromExt(name) {
+  const low = String(name || '').toLowerCase();
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.gif')) return 'image/gif';
+  if (low.endsWith('.bmp')) return 'image/bmp';
+  if (low.endsWith('.mp4') || low.endsWith('.m4v')) return 'video/mp4';
+  if (low.endsWith('.webm')) return 'video/webm';
+  if (low.endsWith('.mkv')) return 'video/x-matroska';
+  if (low.endsWith('.mov')) return 'video/quicktime';
+  if (low.endsWith('.mp3')) return 'audio/mpeg';
+  if (low.endsWith('.wav')) return 'audio/wav';
+  if (low.endsWith('.m4a') || low.endsWith('.aac')) return 'audio/mp4';
+  if (low.endsWith('.ogg') || low.endsWith('.opus')) return 'audio/ogg';
+  if (low.endsWith('.flac')) return 'audio/flac';
+  if (low.endsWith('.pdf')) return 'application/pdf';
+  if (low.endsWith('.apk')) return 'application/vnd.android.package-archive';
+  if (low.endsWith('.zip')) return 'application/zip';
+  if (low.endsWith('.txt') || low.endsWith('.log') || low.endsWith('.md')) return 'text/plain';
+  if (low.endsWith('.json')) return 'application/json';
+  return 'application/octet-stream';
+}
+
+function buildStructuredAttachments(mediaList, conversationId, brainDir) {
+  if (!Array.isArray(mediaList) || !mediaList.length) return [];
+  const normBrain = brainDir ? path.resolve(brainDir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : '';
+  const out = [];
+  for (const m of mediaList) {
+    const rawUri = String(m?.uri || '').trim();
+    if (!rawUri) continue;
+    let fsPath = rawUri.replace(/^file:\/\/\//i, '');
+    try { fsPath = decodeURIComponent(fsPath); } catch { /* keep raw */ }
+    const normFs = fsPath.replace(/\\/g, '/');
+    const name = basenameSafe(normFs);
+    if (!name) continue;
+    const rawMime = String(m?.mime_type || m?.mimeType || '').trim();
+    const mimeType = (!rawMime || rawMime === 'application/octet-stream') ? guessMimeFromExt(name) : rawMime;
+    const isImage = /^image\//i.test(mimeType) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+
+    let pcMediaPath = null;
+    if (normBrain && normFs.toLowerCase().startsWith(normBrain + '/')) {
+      pcMediaPath = normFs.slice(normBrain.length + 1);
+    } else {
+      const idx = normFs.toLowerCase().indexOf(`/${String(conversationId || '').toLowerCase()}/`);
+      if (idx >= 0) {
+        pcMediaPath = normFs.slice(idx + 1);
+      }
+    }
+
+    out.push({
+      name,
+      mimeType,
+      pcMediaPath,
+      conversationId,
+      isImage,
+    });
+  }
+  return out;
+}
+
 function extractUserPrompt(rawContent) {
   if (!rawContent || typeof rawContent !== 'string') return '';
   const m = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
@@ -175,6 +236,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
     deviceId = 'pc-local',
     deviceName = os.hostname(),
     watchRoots = [],
+    brainDir = getDefaultBrainDir(),
     mtimeMs = Date.now(),
   } = options;
 
@@ -212,24 +274,24 @@ export function parseTranscriptText(conversationId, text, options = {}) {
 
     if (entry.source === 'USER_EXPLICIT' && entry.type === 'USER_INPUT') {
       const prompt = extractUserPrompt(entry.content || '');
-      const mediaLabels = Array.isArray(entry.media)
-        ? entry.media.map((m) => basenameSafe(m?.uri || '')).filter(Boolean)
-        : [];
+      const attachments = buildStructuredAttachments(entry.media, conversationId, brainDir);
+      const mediaLabels = attachments.map((a) => a.name);
       const detectedProj = detectProjectFromText(entry.content || '', watchRoots);
       if (detectedProj) projectName = detectedProj;
 
-      const displayPrompt = prompt || (mediaLabels.length ? `(Đính kèm ${mediaLabels.length} ảnh/tệp)` : '');
-      if (displayPrompt) {
+      if (prompt || attachments.length > 0) {
         if (!lastUserTitle || prompt) {
-          lastUserTitle = (prompt || displayPrompt).split(/\r?\n/)[0].slice(0, 68);
+          const titleSeed = prompt || (attachments[0]?.isImage ? `Ảnh: ${attachments[0].name}` : `Tệp: ${attachments[0]?.name || ''}`);
+          lastUserTitle = titleSeed.split(/\r?\n/)[0].slice(0, 68);
         }
         messages.push({
           id: `u-${entry.step_index ?? messages.length}-${messages.length}`,
           role: 'user',
-          text: displayPrompt.slice(0, 16000),
+          text: prompt.slice(0, 16000),
           timestampMs: tsMs,
           toolCalls: [],
           attachmentLabels: mediaLabels,
+          attachments,
         });
         // Reset per-turn activity tracking on new user prompt
         currentTurnActivities = [];
@@ -666,6 +728,7 @@ export class NativeTranscriptWatcher extends EventEmitter {
         deviceId: this.config?.deviceId || 'pc-local',
         deviceName: this.config?.deviceName || os.hostname(),
         watchRoots: this.config?.watchRoots || [],
+        brainDir: this.brainDir,
         mtimeMs,
       });
 

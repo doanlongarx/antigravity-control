@@ -363,8 +363,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.19.1',
-        protocolVersion: 16,
+        appVersion: '1.20.0',
+        protocolVersion: 17,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -386,7 +386,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.19.1',
+        appVersion: '1.20.0',
       });
       return;
     }
@@ -524,8 +524,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.19.1',
-          protocolVersion: 16,
+          appVersion: '1.20.0',
+          protocolVersion: 17,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -643,6 +643,44 @@ export class DesktopBridgeServer {
       }
 
       // 5b. Real-time Official Antigravity PC Sessions Mirror (PC <-> Android)
+      if (pathname === '/api/native/media' && req.method === 'GET') {
+        const rel = urlObj.searchParams.get('path') || '';
+        const brainRoot = this.nativeWatcher?.brainDir;
+        if (!rel || !brainRoot) {
+          sendJson(res, 400, { error: 'Thiếu đường dẫn media' });
+          return;
+        }
+        let targetPath;
+        try {
+          targetPath = safeResolveInProject(brainRoot, rel);
+        } catch {
+          sendJson(res, 403, { error: 'Đường dẫn media không hợp lệ' });
+          return;
+        }
+        if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+          sendJson(res, 404, { error: 'Không tìm thấy tệp media' });
+          return;
+        }
+        const ext = path.extname(targetPath).toLowerCase();
+        const mimeMap = {
+          '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+          '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp',
+          '.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime',
+          '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac',
+          '.pdf': 'application/pdf', '.apk': 'application/vnd.android.package-archive', '.zip': 'application/zip',
+          '.txt': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8',
+        };
+        const stat = fs.statSync(targetPath);
+        res.writeHead(200, {
+          'Content-Type': mimeMap[ext] || 'application/octet-stream',
+          'Content-Length': stat.size,
+          'Cache-Control': 'private, max-age=86400',
+          'Access-Control-Allow-Origin': '*',
+        });
+        fs.createReadStream(targetPath).pipe(res);
+        return;
+      }
+
       if (pathname === '/api/native/sessions' && req.method === 'GET') {
         const compact = urlObj.searchParams.get('full') !== '1';
         const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions({ compact }) : [];
@@ -769,7 +807,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.19.1',
+          appVersion: '1.20.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);

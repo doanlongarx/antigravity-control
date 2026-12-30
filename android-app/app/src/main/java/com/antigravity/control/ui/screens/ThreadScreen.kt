@@ -1,5 +1,7 @@
 package com.antigravity.control.ui.screens
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,12 +31,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -43,9 +48,11 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -65,13 +72,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -89,6 +101,7 @@ import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.MessageAttachment
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PendingReviewChanges
@@ -143,22 +156,31 @@ fun ThreadScreen(
     localProjectDiffs: List<DiffFile> = emptyList(),
     onAcceptAllChanges: () -> Unit = {},
     onRejectAllChanges: () -> Unit = {},
+    getCachedBitmap: (MessageAttachment) -> Bitmap? = { null },
+    onLoadAttachmentBitmap: suspend (MessageAttachment) -> Bitmap? = { null },
+    onOpenAttachmentExternal: (MessageAttachment) -> Unit = {},
     showBackButton: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     var showMenu by remember { mutableStateOf(false) }
+    var lightboxAttachment by remember { mutableStateOf<MessageAttachment?>(null) }
+    var didInitialScroll by remember(thread.id) { mutableStateOf(false) }
 
     val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
         .getOrDefault(PermissionPreset.REQUEST_REVIEW)
 
-    LaunchedEffect(thread.messages.size, thread.pendingApproval?.id, thread.steps.size, thread.activities.size, thread.liveFocus) {
+    // Smart bottom-sticky auto-scroll: jumps immediately on thread open, only follows new output when near bottom!
+    LaunchedEffect(thread.id, thread.messages.size, thread.pendingApproval?.id, thread.steps.size, thread.activities.size) {
         val total = listState.layoutInfo.totalItemsCount
-        if (total > 0) {
+        if (total <= 0) return@LaunchedEffect
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (!didInitialScroll) {
+            didInitialScroll = true
+            listState.scrollToItem(total - 1)
+        } else if (lastVisible >= total - 3) {
             listState.animateScrollToItem(total - 1)
-        } else if (thread.messages.isNotEmpty()) {
-            listState.animateScrollToItem(thread.messages.lastIndex)
         }
     }
 
@@ -296,7 +318,11 @@ fun ThreadScreen(
                     },
                     onOpenDiff = {
                         if (!thread.projectName.isNullOrBlank()) onOpenDiff(thread.projectName)
-                    }
+                    },
+                    getCachedBitmap = getCachedBitmap,
+                    onLoadAttachmentBitmap = onLoadAttachmentBitmap,
+                    onPreviewImage = { att -> lightboxAttachment = att },
+                    onOpenAttachmentExternal = onOpenAttachmentExternal
                 )
             }
 
@@ -401,6 +427,17 @@ fun ThreadScreen(
             onVoiceInput = onVoiceInput,
             onSend = onSend,
             onStop = onStop
+        )
+    }
+
+    val previewAtt = lightboxAttachment
+    if (previewAtt != null) {
+        ImageLightboxDialog(
+            attachment = previewAtt,
+            getCachedBitmap = getCachedBitmap,
+            onLoadBitmap = onLoadAttachmentBitmap,
+            onOpenExternal = { onOpenAttachmentExternal(previewAtt) },
+            onDismiss = { lightboxAttachment = null }
         )
     }
 }
@@ -573,7 +610,11 @@ private fun MessageItemView(
     onUndoToHere: () -> Unit,
     onRegenerate: () -> Unit,
     onOpenArtifact: (String, String) -> Unit,
-    onOpenDiff: () -> Unit
+    onOpenDiff: () -> Unit,
+    getCachedBitmap: (MessageAttachment) -> Bitmap? = { null },
+    onLoadAttachmentBitmap: suspend (MessageAttachment) -> Bitmap? = { null },
+    onPreviewImage: (MessageAttachment) -> Unit = {},
+    onOpenAttachmentExternal: (MessageAttachment) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val isUser = message.role == "user"
@@ -584,17 +625,50 @@ private fun MessageItemView(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (isUser) {
-            // Official Antigravity Desktop user prompt card — supports finger long-press word selection!
+            // Official Antigravity Desktop user prompt card — renders inline images & external-openable media/files!
+            val structuredAttachments = message.attachments
+            val imageAttachments = remember(structuredAttachments) { structuredAttachments.filter { it.isImageAttachment() } }
+            val otherAttachments = remember(structuredAttachments) { structuredAttachments.filterNot { it.isImageAttachment() } }
+            val showTextBody = message.text.isNotBlank() &&
+                !(structuredAttachments.isNotEmpty() && message.text.startsWith("(Đính kèm "))
+
             Column(
                 modifier = Modifier
                     .widthIn(max = 340.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(cs.surfaceVariant)
                     .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (message.attachmentLabels.isNotEmpty()) {
+                // 1. Direct inline image thumbnails (1 tap -> full-screen lightbox / external app)
+                if (imageAttachments.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        imageAttachments.forEach { imgAtt ->
+                            InlineImageAttachmentCard(
+                                attachment = imgAtt,
+                                getCachedBitmap = getCachedBitmap,
+                                onLoadBitmap = onLoadAttachmentBitmap,
+                                onClick = { onPreviewImage(imgAtt) }
+                            )
+                        }
+                    }
+                }
+
+                // 2. Audio / Video / PDF / APK / Other file cards -> 1 tap opens in external Android app!
+                if (otherAttachments.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        otherAttachments.forEach { fileAtt ->
+                            ExternalFileAttachmentCard(
+                                attachment = fileAtt,
+                                onOpenExternal = { onOpenAttachmentExternal(fileAtt) }
+                            )
+                        }
+                    }
+                }
+
+                // 3. Fallback filename pills for legacy messages that only saved attachmentLabels
+                if (structuredAttachments.isEmpty() && message.attachmentLabels.isNotEmpty()) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -617,19 +691,21 @@ private fun MessageItemView(
                 }
 
                 // SelectionContainer allows finger long-press to select & copy individual words!
-                SelectionContainer {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            lineHeight = 21.sp,
-                            lineHeightStyle = LineHeightStyle(
-                                alignment = LineHeightStyle.Alignment.Center,
-                                trim = LineHeightStyle.Trim.None
+                if (showTextBody) {
+                    SelectionContainer {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                lineHeight = 21.sp,
+                                lineHeightStyle = LineHeightStyle(
+                                    alignment = LineHeightStyle.Alignment.Center,
+                                    trim = LineHeightStyle.Trim.None
+                                ),
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             ),
-                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                        ),
-                        color = cs.onSurface
-                    )
+                            color = cs.onSurface
+                        )
+                    }
                 }
             }
 
@@ -822,16 +898,6 @@ private fun OfficialAntigravityProgressBlock(
 ) {
     val cs = MaterialTheme.colorScheme
     var activitiesExpanded by remember { mutableStateOf(false) }
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(isRunning, runStartedAtMs) {
-        if (isRunning && runStartedAtMs > 0L) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(1000L)
-            }
-        }
-    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1006,7 +1072,6 @@ private fun OfficialAntigravityProgressBlock(
             ?: if (isRunning) steps.firstOrNull { it.isInProgress() }?.title else null
 
         if (isRunning && !focusText.isNullOrBlank()) {
-            val elapsed = formatLiveElapsed(runStartedAtMs, nowMs)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1020,15 +1085,40 @@ private fun OfficialAntigravityProgressBlock(
                     maxLines = 2,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (elapsed.isNotBlank()) {
-                    Text(
-                        text = "$elapsed ›",
-                        fontSize = 12.5.sp,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.70f)
-                    )
-                }
+                LiveElapsedClock(
+                    runStartedAtMs = runStartedAtMs,
+                    isRunning = isRunning
+                )
             }
         }
+    }
+}
+
+/**
+ * Isolated leaf composable for the 1-second elapsed timer so ticking once per second
+ * NEVER recomposes the surrounding steps, activities, or shimmer text!
+ */
+@Composable
+private fun LiveElapsedClock(
+    runStartedAtMs: Long,
+    isRunning: Boolean
+) {
+    if (!isRunning || runStartedAtMs <= 0L) return
+    val cs = MaterialTheme.colorScheme
+    var nowMs by remember(runStartedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isRunning, runStartedAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val elapsed = formatLiveElapsed(runStartedAtMs, nowMs)
+    if (elapsed.isNotBlank()) {
+        Text(
+            text = "$elapsed ›",
+            fontSize = 12.5.sp,
+            color = cs.onSurfaceVariant.copy(alpha = 0.70f)
+        )
     }
 }
 
@@ -1210,5 +1300,181 @@ private fun formatMessageAge(tsMs: Long): String {
         diffSec < 3600 -> "${diffSec / 60}p trước"
         diffSec < 86400 -> "${diffSec / 3600}g trước"
         else -> "${diffSec / 86400}ng trước"
+    }
+}
+
+@Composable
+private fun InlineImageAttachmentCard(
+    attachment: MessageAttachment,
+    getCachedBitmap: (MessageAttachment) -> Bitmap?,
+    onLoadBitmap: suspend (MessageAttachment) -> Bitmap?,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val bitmap by produceState<Bitmap?>(initialValue = getCachedBitmap(attachment), key1 = attachment) {
+        if (value == null) {
+            value = onLoadBitmap(attachment)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 120.dp, max = 260.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(cs.surface)
+            .border(1.dp, cs.outline.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = attachment.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp, max = 260.dp)
+            )
+        } else {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Outlined.Image, null, tint = cs.primary, modifier = Modifier.size(28.dp))
+                Text(
+                    text = attachment.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalFileAttachmentCard(
+    attachment: MessageAttachment,
+    onOpenExternal: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val (icon, typeLabel, tint) = when {
+        attachment.isVideoAttachment() -> Triple(Icons.Outlined.PlayCircle, "Video · Mở ứng dụng ngoài", Color(0xFFF97316))
+        attachment.isAudioAttachment() -> Triple(Icons.Outlined.AudioFile, "Âm thanh · Mở ứng dụng ngoài", Color(0xFF22C55E))
+        else -> Triple(Icons.Outlined.Description, "Tệp · Mở ứng dụng ngoài", cs.primary)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(cs.surface)
+            .border(1.dp, cs.outline.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenExternal)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = attachment.name,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = typeLabel,
+                fontSize = 11.sp,
+                color = cs.onSurfaceVariant
+            )
+        }
+        Icon(
+            Icons.AutoMirrored.Outlined.OpenInNew,
+            contentDescription = "Mở bằng ứng dụng ngoài",
+            tint = cs.primary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun ImageLightboxDialog(
+    attachment: MessageAttachment,
+    getCachedBitmap: (MessageAttachment) -> Bitmap?,
+    onLoadBitmap: suspend (MessageAttachment) -> Bitmap?,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val bitmap by produceState<Bitmap?>(initialValue = getCachedBitmap(attachment), key1 = attachment) {
+        if (value == null) value = onLoadBitmap(attachment)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable(onClick = onDismiss)
+        ) {
+            val bmp = bitmap
+            if (bmp != null) {
+                val img = remember(bmp) { bmp.asImageBitmap() }
+                Image(
+                    bitmap = img,
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 64.dp, horizontal = 8.dp)
+                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = Color.White)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = attachment.name,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1A73E8))
+                        .clickable(onClick = onOpenExternal)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Text("Mở ngoài", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Đóng", tint = Color.White)
+                }
+            }
+        }
     }
 }

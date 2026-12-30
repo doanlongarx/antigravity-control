@@ -175,6 +175,37 @@ data class PendingApproval(
 )
 
 @Serializable
+data class MessageAttachment(
+    val name: String,
+    val mimeType: String = "",
+    val localPath: String? = null,
+    val pcMediaPath: String? = null,
+    val conversationId: String? = null,
+    val isImage: Boolean = false
+) {
+    fun isImageAttachment(): Boolean {
+        if (isImage || mimeType.startsWith("image/", ignoreCase = true)) return true
+        val low = name.lowercase()
+        return low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") ||
+            low.endsWith(".webp") || low.endsWith(".gif") || low.endsWith(".bmp")
+    }
+
+    fun isVideoAttachment(): Boolean {
+        if (mimeType.startsWith("video/", ignoreCase = true)) return true
+        val low = name.lowercase()
+        return low.endsWith(".mp4") || low.endsWith(".mkv") || low.endsWith(".webm") ||
+            low.endsWith(".mov") || low.endsWith(".avi") || low.endsWith(".3gp")
+    }
+
+    fun isAudioAttachment(): Boolean {
+        if (mimeType.startsWith("audio/", ignoreCase = true)) return true
+        val low = name.lowercase()
+        return low.endsWith(".mp3") || low.endsWith(".wav") || low.endsWith(".m4a") ||
+            low.endsWith(".aac") || low.endsWith(".ogg") || low.endsWith(".opus") || low.endsWith(".flac")
+    }
+}
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val role: String, // user, assistant, system
@@ -184,7 +215,8 @@ data class ChatMessage(
     val artifactPath: String? = null,
     val artifactTitle: String? = null,
     val diffSummary: String? = null,
-    val attachmentLabels: List<String> = emptyList()
+    val attachmentLabels: List<String> = emptyList(),
+    val attachments: List<MessageAttachment> = emptyList()
 )
 
 data class ComposerAttachment(

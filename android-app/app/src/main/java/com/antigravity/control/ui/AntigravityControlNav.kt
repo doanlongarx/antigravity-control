@@ -26,8 +26,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -189,8 +192,8 @@ fun AntigravityControlRoot(
     }
 
     val activeProjectName = ui.selectedProjectName ?: ui.projects.firstOrNull()?.name ?: "Demo-Cloud-Workspace"
-    val mentionableFiles = remember(activeProjectName, ui.projects) {
-        viewModel.listAllRelativeFiles(activeProjectName)
+    val mentionableFiles by produceState<List<String>>(initialValue = emptyList(), key1 = activeProjectName, key2 = ui.projects.size) {
+        value = withContext(Dispatchers.IO) { viewModel.listAllRelativeFiles(activeProjectName) }
     }
 
     val selectDeviceWithBiometricCheck: (String) -> Unit = { targetId ->
@@ -590,15 +593,23 @@ private fun SecondaryPaneContent(
             } else {
                 val modelCatalog by viewModel.modelCatalog.collectAsState()
                 val quotaAccounts by viewModel.quotaAccounts.collectAsState()
+                val ctx = LocalContext.current
+                val threadMentionFiles by produceState<List<String>>(
+                    initialValue = mentionableFiles,
+                    key1 = thread.projectName,
+                    key2 = mentionableFiles
+                ) {
+                    value = if (!thread.projectName.isNullOrBlank()) {
+                        withContext(Dispatchers.IO) { viewModel.listAllRelativeFiles(thread.projectName) }
+                    } else mentionableFiles
+                }
                 ThreadScreen(
                     thread = thread,
                     projects = ui.projects,
                     modelCatalog = modelCatalog,
                     isRefreshingModels = ui.isRefreshingModels,
                     onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
-                    mentionableFiles = if (!thread.projectName.isNullOrBlank()) {
-                        viewModel.listAllRelativeFiles(thread.projectName)
-                    } else mentionableFiles,
+                    mentionableFiles = threadMentionFiles,
                     attachments = ui.pendingAttachments,
                     onPickAttachment = onPickAttachment,
                     onRemoveAttachment = { viewModel.removeAttachment(it) },
@@ -647,6 +658,9 @@ private fun SecondaryPaneContent(
                     onRejectAllChanges = {
                         viewModel.sendReviewChangesAction("reject_all", ui.pendingReviewChanges.projectName ?: thread.projectName)
                     },
+                    getCachedBitmap = { att -> viewModel.getCachedAttachmentBitmap(att) },
+                    onLoadAttachmentBitmap = { att -> viewModel.loadAttachmentBitmap(att) },
+                    onOpenAttachmentExternal = { att -> viewModel.openAttachmentExternally(ctx, att) },
                     showBackButton = showBackButton
                 )
             }

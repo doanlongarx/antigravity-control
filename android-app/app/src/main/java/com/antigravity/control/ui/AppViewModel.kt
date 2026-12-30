@@ -21,6 +21,7 @@ import com.antigravity.control.data.model.GitHubReleaseSummary
 import com.antigravity.control.data.model.GitHubWorkflowRun
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.LiveSyncedPrefs
+import com.antigravity.control.data.model.MessageAttachment
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PendingReviewChanges
@@ -1308,11 +1309,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val current = app.conversationStore.getById(threadId) ?: return
+        val retainedAttachments = attachments.map { a ->
+            val keptPath = app.mediaCacheManager.retainSentLocalFile(a.localPath, a.name)
+            MessageAttachment(
+                name = a.name,
+                mimeType = a.mimeType,
+                localPath = keptPath,
+                isImage = a.isImage
+            )
+        }
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = "user",
-            text = trimmed.ifBlank { "(Đính kèm ${attachments.size} tệp)" },
-            attachmentLabels = attachments.map { it.name }
+            text = trimmed,
+            attachmentLabels = attachments.map { it.name },
+            attachments = retainedAttachments
         )
         val updated = current.copy(
             messages = current.messages + userMsg,
@@ -1338,11 +1349,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (explicitPcTarget != null) {
-            attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
+            val promptToPc = trimmed.ifBlank {
+                retainedAttachments.joinToString("\n") { "[Tệp đính kèm: ${it.name}]" }
+            }
             if (explicitPcTarget.isOnline && !explicitPcTarget.isDuoRelayActive) {
-                runViaDesktopBridge(updated, explicitPcTarget, trimmed)
+                runViaDesktopBridge(updated, explicitPcTarget, promptToPc)
             } else if (explicitPcTarget.isOnline && explicitPcTarget.isDuoRelayActive) {
-                runViaDuoInternetRelay(updated, explicitPcTarget, trimmed)
+                runViaDuoInternetRelay(updated, explicitPcTarget, promptToPc)
             } else {
                 // Selected PC appears offline right now: probe LAN/VPN/Tunnel first, then DUO Internet Relay, then Drive 4G Queue!
                 viewModelScope.launch {
@@ -1358,7 +1371,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         app.prefs.update { cur ->
                             cur.copy(pairedComputers = cur.pairedComputers.map { if (it.id == livePc.id) livePc else it })
                         }
-                        runViaDesktopBridge(updated, livePc, trimmed)
+                        runViaDesktopBridge(updated, livePc, promptToPc)
                     } else {
                         val duoBeacon = runCatching { app.duoRelayClient.fetchBeacon(explicitPcTarget, 2600L) }.getOrNull()
                         if (duoBeacon != null) {
@@ -1366,9 +1379,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             app.prefs.update { cur ->
                                 cur.copy(pairedComputers = cur.pairedComputers.map { if (it.id == duoPc.id) duoPc else it })
                             }
-                            runViaDuoInternetRelay(updated, duoPc, trimmed)
+                            runViaDuoInternetRelay(updated, duoPc, promptToPc)
                         } else if (settings.value.isDriveSignedIn()) {
-                            runAgyViaDriveQueue(updated, explicitPcTarget, trimmed)
+                            runAgyViaDriveQueue(updated, explicitPcTarget, promptToPc)
                         } else {
                             app.conversationStore.updateById(updated.id) { cur ->
                                 cur.copy(
@@ -1387,7 +1400,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         } else {
-            runViaCloudGeminiAgent(updated, trimmed, attachments)
+            val retainedComposerAtts = attachments.mapIndexed { idx, a ->
+                a.copy(localPath = retainedAttachments.getOrNull(idx)?.localPath ?: a.localPath)
+            }
+            runViaCloudGeminiAgent(updated, trimmed, retainedComposerAtts)
         }
     }
 
@@ -1440,6 +1456,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAttachments() {
         _ui.update { it.copy(pendingAttachments = emptyList()) }
+    }
+
+    fun getCachedAttachmentBitmap(att: MessageAttachment): android.graphics.Bitmap? =
+        app.mediaCacheManager.getCachedBitmap(app.mediaCacheManager.cacheKeyFor(att))
+
+    suspend fun loadAttachmentBitmap(att: MessageAttachment): android.graphics.Bitmap? {
+        val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+        return app.mediaCacheManager.loadInlineBitmap(att, onlinePc)
+    }
+
+    fun openAttachmentExternally(context: Context, att: MessageAttachment) {
+        viewModelScope.launch {
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+            val file = app.mediaCacheManager.resolveOrFetchFile(att, onlinePc)
+            if (file == null || !file.exists()) {
+                showMessage("Không tải được tệp ${att.name} (cần kết nối PC Bridge LAN/Tunnel hoặc tệp cục bộ)")
+                return@launch
+            }
+            app.mediaCacheManager.openFileInExternalApp(context, file, att.mimeType)
+                .onFailure { err -> showMessage("Không tìm thấy ứng dụng ngoài mở ${att.name}: ${err.message}") }
+        }
     }
 
     /**

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="apk_updates" path="updates/" />
+    <cache-path name="media_cache" path="media_cache/" />
+    <cache-path name="composer_attachments" path="composer_attachments/" />
 </paths>
