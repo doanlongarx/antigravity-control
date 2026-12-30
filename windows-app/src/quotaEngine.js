@@ -1,4 +1,4 @@
-const { BrowserWindow, session } = require('electron');
+const { BrowserWindow, session, shell } = require('electron');
 const http = require('node:http');
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -74,98 +74,43 @@ class StandaloneQuotaRunner {
   }
 
   /**
-   * Opens an isolated BrowserWindow for the user to sign in once to a Google account
-   * and immediately reads Gemini Weekly / 5h limits into QuotaStore.
+   * Adds or signs in a Google account using the user's REAL system browser (Chrome/Edge) via
+   * official `agy login` — NEVER opens Google OAuth in an embedded Electron BrowserWindow
+   * (Google blocks embedded WebViews with "This browser or app may not be secure").
    */
   openLoginWindow(emailInput = '') {
     const cleanEmail = String(emailInput || '').trim().toLowerCase();
     const profileKey = cleanEmail
       ? cleanEmail.replace(/[^a-z0-9._-]+/g, '_')
       : `account_${Date.now()}`;
-    const partition = this.partitionFor(profileKey);
 
-    const loginUrl = cleanEmail
-      ? `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(cleanEmail)}&continue=${encodeURIComponent('https://antigravity.google.com/')}`
-      : 'https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fantigravity.google.com%2F';
-
-    const win = new BrowserWindow({
-      width: 980,
-      height: 740,
-      title: cleanEmail
-        ? `Đăng nhập Antigravity Quota — ${cleanEmail}`
-        : 'Thêm tài khoản Google — Antigravity Quota',
-      backgroundColor: '#090A0D',
-      autoHideMenuBar: true,
-      webPreferences: {
-        partition,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-
-    let captured = false;
-
-    const tryExtract = async () => {
-      if (win.isDestroyed()) return;
-      const url = win.webContents.getURL();
-      if (!/^https:\/\/antigravity\.google(\.com)?\//i.test(url)) return;
-
-      try {
-        const res = await win.webContents.executeJavaScript(this.domScript, true);
-        if (res && !res.needsRelogin && (res.geminiWeekly || res.gemini5h)) {
-          const detectedEmail = (res.email || cleanEmail || '').trim().toLowerCase();
-          const finalEmail = detectedEmail || cleanEmail || `account-${profileKey}`;
-          this.quotaStore.upsertAccount({
-            id: finalEmail,
-            email: finalEmail,
-            label: finalEmail,
-            source: 'Độc lập',
-            plan: res.plan || null,
-            profileKey,
-            hasStandaloneProfile: true,
-            needsRelogin: false,
-            geminiWeekly: res.geminiWeekly,
-            gemini5h: res.gemini5h,
-            claudeWeekly: res.claudeWeekly,
-            claude5h: res.claude5h,
-          });
-          this.log('INFO', 'Quota', `Đã đọc hạn mức độc lập cho ${finalEmail}: Weekly ${res.geminiWeekly?.percentLeft ?? '—'}%, 5h ${res.gemini5h?.percentLeft ?? '—'}%`);
-          this.onUpdated?.();
-          if (!captured) {
-            captured = true;
-            setTimeout(() => {
-              if (!win.isDestroyed()) win.close();
-            }, 1500);
+    if (cleanEmail && cleanEmail.includes('@')) {
+      this.quotaStore.upsertAccount({
+        id: cleanEmail,
+        email: cleanEmail,
+        label: cleanEmail,
+        source: 'Google',
+        profileKey,
+        hasStandaloneProfile: false,
+        needsRelogin: false,
+      });
+      this.onUpdated?.();
+      this.switchAccount(cleanEmail).catch(() => {});
+    } else {
+      // Open official Antigravity login in the user's real Chrome/Edge system browser
+      const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
+      this._runAgySystemBrowserLogin(agyExe, '').then(async (ok) => {
+        if (ok) {
+          const detected = await this.quotaStore.detectActiveAgyEmail(agyExe);
+          if (detected) {
+            this.quotaStore.setActiveAccountEmail(detected);
+            await this.quotaStore.refreshFromAgyCli(agyExe);
+            this.onUpdated?.();
           }
         }
-      } catch {
-        // Page still hydrating
-      }
-    };
-
-    const pollTimer = setInterval(tryExtract, 3500);
-    win.webContents.on('did-finish-load', () => {
-      setTimeout(tryExtract, 2800);
-    });
-    win.on('closed', () => {
-      clearInterval(pollTimer);
-      if (cleanEmail && !captured) {
-        // Save account stub so user sees it & can refresh/relogin
-        this.quotaStore.upsertAccount({
-          id: cleanEmail,
-          email: cleanEmail,
-          label: cleanEmail,
-          source: 'Độc lập',
-          profileKey,
-          hasStandaloneProfile: true,
-          needsRelogin: false,
-        });
-        this.onUpdated?.();
-      }
-    });
-
-    win.loadURL(loginUrl, { userAgent: CHROME_USER_AGENT });
-    return { ok: true, profileKey };
+      }).catch(() => {});
+    }
+    return { ok: true, profileKey, mode: 'system_browser' };
   }
 
   /**
@@ -253,12 +198,9 @@ class StandaloneQuotaRunner {
   }
 
   /**
-   * Automatically switches the active Google account in official Antigravity (`agy` CLI + shared server)
-   * using the account's persisted isolated Electron partition (`persist:quota-<safe_email>`).
-   * - Checks real Google cookies in the partition:
-   *   - If already signed in once: silent automatic switch (zero confirmation dialogs!).
-   *   - If never signed in on Electron yet: opens the clean Chrome-UA Google sign-in window on PC
-   *     once to save the session permanently (without logging out the current account if cancelled!).
+   * Switches the active Google account in official Antigravity (`agy` CLI + shared server)
+   * using the documented RFC 8252 **real system browser** flow (`agy login`), which Google
+   * OAuth always trusts (NEVER triggers "This browser or app may not be secure"!).
    */
   async switchAccount(targetEmail) {
     const email = String(targetEmail || '').trim().toLowerCase();
@@ -272,7 +214,7 @@ class StandaloneQuotaRunner {
     this.isSwitching = true;
     this.switchingEmail = email;
     const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
-    this.log('INFO', 'AccountSwitch', `Bắt đầu chuyển nhanh tài khoản Antigravity sang ${email}…`);
+    this.log('INFO', 'AccountSwitch', `Bắt đầu chuyển tài khoản Antigravity sang ${email} qua trình duyệt hệ thống…`);
 
     try {
       const currentEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
@@ -292,52 +234,59 @@ class StandaloneQuotaRunner {
         (a) => a.email.toLowerCase() === email || a.id.toLowerCase() === email
       );
       const profileKey = existing?.profileKey || email.replace(/[^a-z0-9._-]+/g, '_');
-      const partition = this.partitionFor(profileKey);
-      const hasCookies = await hasGoogleSessionCookies(partition);
 
-      this.log(
-        'INFO',
-        'AccountSwitch',
-        `Phiên Google cho ${email}: ${hasCookies ? 'đã lưu sẵn cookie (chuyển tự động)' : 'chưa đăng nhập trên PC (sẽ mở cửa sổ Google 1 lần để lưu vĩnh viễn)'}`
-      );
+      // 1. Run official `agy login` in the user's real system browser (Chrome/Edge)
+      const startMs = Date.now();
+      let loginOk = await this._runAgySystemBrowserLogin(agyExe, email);
+      let verifiedEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
 
-      // Start documented `agy login --no-browser` directly (no destructive pre-logout so cancel never breaks current login!)
-      const loginOk = await this._completeAgyOAuthInPartition(agyExe, email, partition, hasCookies);
+      // 2. If `agy login` exited quickly because an account was already signed in, run documented `agy logout` then `agy login`
+      if (
+        (!loginOk || (verifiedEmail && currentEmail && verifiedEmail.toLowerCase() === currentEmail.toLowerCase())) &&
+        (Date.now() - startMs) < 5000
+      ) {
+        this.log('INFO', 'AccountSwitch', `Phiên cũ (${currentEmail || 'active'}) đang giữ trạng thái — đăng xuất rồi mở lại Google Sign-In cho ${email}…`);
+        await execAgy(agyExe, ['logout'], 10_000).catch(() => {});
+        loginOk = await this._runAgySystemBrowserLogin(agyExe, email);
+        verifiedEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
+      }
 
-      // Verify active email & restart shared Antigravity server (if running) so IDE/CLI pick up the new account immediately
-      const verifiedEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
-      if (loginOk && verifiedEmail && verifiedEmail.toLowerCase() === email) {
-        this.quotaStore.setActiveAccountEmail(email);
+      if (verifiedEmail) {
+        const cleanVerified = verifiedEmail.trim().toLowerCase();
+        this.quotaStore.setActiveAccountEmail(cleanVerified);
         this.quotaStore.upsertAccount({
-          id: email,
-          email,
-          label: existing?.label || email,
-          source: existing?.source && !existing.source.toLowerCase().includes('desktop') ? existing.source : 'Độc lập',
-          profileKey,
-          hasStandaloneProfile: true,
+          id: cleanVerified,
+          email: cleanVerified,
+          label: existing?.label || cleanVerified,
+          source: existing?.source && !existing.source.toLowerCase().includes('desktop') ? existing.source : 'Google',
+          profileKey: cleanVerified.replace(/[^a-z0-9._-]+/g, '_'),
+          hasStandaloneProfile: Boolean(existing?.hasStandaloneProfile),
           needsRelogin: false,
         });
         await execAgy(agyExe, ['server', 'restart'], 10_000).catch(() => {});
         await this.quotaStore.refreshFromAgyCli(agyExe);
-        this.log('INFO', 'AccountSwitch', `✓ Đã chuyển Antigravity sang ${email} thành công!`);
         this.onUpdated?.();
+
+        if (cleanVerified === email) {
+          this.log('INFO', 'AccountSwitch', `✓ Đã chuyển Antigravity sang ${cleanVerified} thành công!`);
+          return {
+            ok: true,
+            activeAccountEmail: cleanVerified,
+            message: `Đã chuyển tài khoản Antigravity sang ${cleanVerified}`,
+          };
+        }
+        this.log('INFO', 'AccountSwitch', `✓ Đã đăng nhập tài khoản ${cleanVerified} trên Antigravity (yêu cầu ban đầu: ${email}).`);
         return {
           ok: true,
-          activeAccountEmail: email,
-          message: `Đã chuyển tài khoản Antigravity sang ${email}`,
+          activeAccountEmail: cleanVerified,
+          message: `Đã chuyển tài khoản Antigravity sang ${cleanVerified}`,
         };
       }
 
-      if (verifiedEmail) {
-        this.quotaStore.setActiveAccountEmail(verifiedEmail);
-        this.onUpdated?.();
-      }
-      this.log('WARN', 'AccountSwitch', `Chuyển tài khoản sang ${email} chưa hoàn tất (hasCookies=${hasCookies}, verified=${verifiedEmail || 'none'}).`);
+      this.log('WARN', 'AccountSwitch', `Chuyển tài khoản sang ${email} chưa hoàn tất (loginOk=${loginOk}, verified=none).`);
       return {
         ok: false,
-        error: hasCookies
-          ? `Google yêu cầu xác minh lại cho ${email}. Hãy xác nhận 1 lần trong cửa sổ Google vừa mở trên PC.`
-          : `Chưa lưu phiên Google cho ${email} trên PC. Hãy hoàn tất đăng nhập 1 lần trong cửa sổ Google trên màn hình PC — các lần sau sẽ chuyển tự động 100%!`,
+        error: `Chưa hoàn tất chọn tài khoản ${email} trong trình duyệt Chrome/Edge trên PC (quá thời gian hoặc đã đóng tab).`,
       };
     } catch (err) {
       this.log('ERROR', 'AccountSwitch', `Lỗi chuyển tài khoản: ${err.message}`);
@@ -348,34 +297,32 @@ class StandaloneQuotaRunner {
     }
   }
 
-  _completeAgyOAuthInPartition(agyExe, email, partition, hasSavedCookies) {
+  /**
+   * Launches official `agy login` using the OS default browser (Chrome / Edge),
+   * which Google OAuth trusts 100% (RFC 8252) and handles localhost loopback automatically.
+   */
+  _runAgySystemBrowserLogin(agyExe, targetEmail = '') {
     return new Promise((resolve) => {
       let finished = false;
-      let win = null;
-      let oauthStarted = false;
-      let codeSubmitted = false;
       let child = null;
+      let browserOpenedFallback = false;
 
       const finish = (ok) => {
         if (finished) return;
         finished = true;
         clearTimeout(overallTimer);
-        if (win && !win.isDestroyed()) {
-          try { win.destroy(); } catch { /* ignore */ }
-        }
         if (child && !child.killed) {
           try { child.kill(); } catch { /* ignore */ }
         }
         resolve(ok);
       };
 
-      // Give 180s for 1-time interactive sign-in, 75s for saved-cookie silent switch (which may still reveal window if 2FA)
-      const overallTimer = setTimeout(() => finish(false), hasSavedCookies ? 75_000 : 180_000);
+      const overallTimer = setTimeout(() => finish(false), 180_000);
 
       try {
-        child = spawn(agyExe, ['login', '--no-browser'], {
+        child = spawn(agyExe, ['login'], {
           windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
+          stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch {
         finish(false);
@@ -390,31 +337,16 @@ class StandaloneQuotaRunner {
           setTimeout(() => finish(true), 350);
           return;
         }
-        if (!oauthStarted) {
-          const m = combinedOut.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i)
-            || combinedOut.match(/https:\/\/[^\s"'<>]+oauth[^\s"'<>]*/i);
+        // Fallback: if CLI prints an OAuth URL and says it couldn't open browser automatically, open it via shell.openExternal
+        if (!browserOpenedFallback && /could not open|open this url|visit/i.test(combinedOut)) {
+          const m = combinedOut.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i);
           if (m && m[0]) {
-            oauthStarted = true;
+            browserOpenedFallback = true;
             let authUrl = m[0].replace(/[).,;]+$/, '');
-            if (!/[?&]login_hint=/i.test(authUrl)) {
-              authUrl += (authUrl.includes('?') ? '&' : '?') + `login_hint=${encodeURIComponent(email)}`;
+            if (targetEmail && !/[?&]login_hint=/i.test(authUrl)) {
+              authUrl += (authUrl.includes('?') ? '&' : '?') + `login_hint=${encodeURIComponent(targetEmail)}`;
             }
-            this._driveOAuthWindow(authUrl, email, partition, hasSavedCookies, {
-              onWindowCreated: (w) => { win = w; },
-              onCallbackCaptured: (callbackOrCode) => {
-                if (codeSubmitted || !callbackOrCode || !child?.stdin?.writable) return;
-                codeSubmitted = true;
-                this.log('INFO', 'AccountSwitch', `Đã nhận mã xác thực OAuth cho ${email} — đang hoàn tất đăng nhập Antigravity…`);
-                try {
-                  child.stdin.write(`${callbackOrCode}\n`);
-                } catch { /* ignore */ }
-              },
-              onClosedEarly: () => {
-                if (!codeSubmitted) {
-                  setTimeout(() => { if (!finished) finish(false); }, 800);
-                }
-              },
-            });
+            shell.openExternal(authUrl).catch(() => {});
           }
         }
       };
@@ -426,152 +358,6 @@ class StandaloneQuotaRunner {
       });
       child.on('error', () => finish(false));
     });
-  }
-
-  _driveOAuthWindow(authUrl, email, partition, startHidden, callbacks) {
-    const win = new BrowserWindow({
-      width: 560,
-      height: 700,
-      show: !startHidden,
-      alwaysOnTop: !startHidden,
-      title: `Đăng nhập Antigravity — ${email}`,
-      backgroundColor: '#090A0D',
-      autoHideMenuBar: true,
-      webPreferences: {
-        partition,
-        contextIsolation: true,
-        nodeIntegration: false,
-        backgroundThrottling: false,
-      },
-    });
-    if (!startHidden) {
-      win.once('ready-to-show', () => {
-        if (!win.isDestroyed()) {
-          win.show();
-          win.focus();
-          setTimeout(() => { if (!win.isDestroyed()) win.setAlwaysOnTop(false); }, 1500);
-        }
-      });
-    }
-    callbacks.onWindowCreated?.(win);
-
-    const revealToUser = () => {
-      if (win.isDestroyed() || win.isVisible()) return;
-      win.setAlwaysOnTop(true);
-      win.show();
-      win.focus();
-      setTimeout(() => { if (!win.isDestroyed()) win.setAlwaysOnTop(false); }, 1500);
-    };
-
-    const checkUrlForCallback = (urlStr) => {
-      if (!urlStr) return false;
-      try {
-        const u = new URL(urlStr);
-        const code = u.searchParams.get('code');
-        if (code && (
-          /antigravity\.google/i.test(u.hostname) ||
-          u.hostname === '127.0.0.1' ||
-          u.hostname === 'localhost' ||
-          /oauth-callback|approval|callback/i.test(u.pathname)
-        )) {
-          // Pass full callback URL directly to `agy login --no-browser` stdin!
-          callbacks.onCallbackCaptured?.(urlStr);
-          return true;
-        }
-      } catch { /* ignore */ }
-      return false;
-    };
-
-    win.webContents.on('will-redirect', (_ev, url) => checkUrlForCallback(url));
-    win.webContents.on('did-redirect-navigation', (_ev, url) => checkUrlForCallback(url));
-    win.webContents.on('did-navigate', (_ev, url) => checkUrlForCallback(url));
-
-    const autoScript = `
-      (function() {
-        try {
-          var email = ${JSON.stringify(email)};
-          var bodyTxt = (document.body && document.body.innerText || '').toLowerCase();
-          // 1. Check if Google requires user input (email, password, 2FA, verification, captcha)
-          var emailInp = document.querySelector('input[type="email"], input#identifierId');
-          if (emailInp && emailInp.offsetParent !== null) {
-            if (!emailInp.value) {
-              emailInp.value = email;
-              emailInp.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            return { action: 'needs_user', reason: 'email' };
-          }
-          var pwd = document.querySelector('input[type="password"]:not([aria-hidden="true"])');
-          var totp = document.querySelector('input[name="totpPin"], input[type="tel"]');
-          if ((pwd && pwd.offsetParent !== null) || (totp && totp.offsetParent !== null)) {
-            return { action: 'needs_user', reason: 'password_or_2fa' };
-          }
-          if (/verify it.?s you|2-step|xác minh danh tính|mã xác minh|not secure|không an toàn/i.test(bodyTxt)) {
-            return { action: 'needs_user', reason: 'challenge' };
-          }
-          // 2. Check if Google/Antigravity displayed an authorization code on page
-          var codeNodes = document.querySelectorAll('textarea, input[readonly], code, pre');
-          for (var c = 0; c < codeNodes.length; c++) {
-            var val = (codeNodes[c].value || codeNodes[c].textContent || '').trim();
-            if (/^4\\/[0-9A-Za-z_\\-]{20,}$/.test(val)) {
-              return { action: 'code', code: val };
-            }
-          }
-          // 3. Auto-select exact target Google account on Account Chooser
-          var acct = document.querySelector('[data-identifier="' + email + '"], [data-email="' + email + '"]');
-          if (acct) {
-            acct.click();
-            return { action: 'clicked_account' };
-          }
-          // 4. Auto-confirm Continue / Allow consent screen on already-authenticated saved session
-          var approveBtn = document.querySelector('#submit_approve_access');
-          if (approveBtn && !approveBtn.disabled) {
-            approveBtn.click();
-            return { action: 'clicked_approve' };
-          }
-          var btns = Array.from(document.querySelectorAll('button, [role="button"]'));
-          for (var i = 0; i < btns.length; i++) {
-            var t = (btns[i].innerText || '').trim().toLowerCase();
-            if (t === 'continue' || t === 'tiếp tục' || t === 'allow' || t === 'cho phép') {
-              btns[i].click();
-              return { action: 'clicked_continue' };
-            }
-          }
-          return { action: 'idle' };
-        } catch (e) { return { action: 'err' }; }
-      })();
-    `;
-
-    let idleTicks = 0;
-    const runStep = async () => {
-      if (win.isDestroyed()) return;
-      const curUrl = win.webContents.getURL();
-      if (checkUrlForCallback(curUrl)) return;
-      try {
-        const res = await win.webContents.executeJavaScript(autoScript, true);
-        if (res?.action === 'code' && res.code) {
-          callbacks.onCallbackCaptured?.(res.code);
-        } else if (res?.action === 'needs_user') {
-          revealToUser();
-        } else if (res?.action === 'idle') {
-          idleTicks++;
-          // Safety net: if a hidden window stays idle on Google for > 8s, always show it to the user!
-          if (startHidden && idleTicks >= 7 && /accounts\.google\.com/i.test(curUrl)) {
-            revealToUser();
-          }
-        } else {
-          idleTicks = 0;
-        }
-      } catch { /* page navigating */ }
-    };
-
-    const stepTimer = setInterval(runStep, 1200);
-    win.webContents.on('did-finish-load', () => setTimeout(runStep, 600));
-    win.on('closed', () => {
-      clearInterval(stepTimer);
-      callbacks.onClosedEarly?.();
-    });
-
-    win.loadURL(authUrl, { userAgent: CHROME_USER_AGENT }).catch(() => {});
   }
 
   async refreshAll() {

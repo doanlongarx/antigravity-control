@@ -2592,24 +2592,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isBlank() || _ui.value.switchingQuotaEmail != null) return
         viewModelScope.launch {
             _ui.update { it.copy(switchingQuotaEmail = clean) }
-            showMessage("⇄ Đang tự động chuyển Antigravity zin sang $clean…")
-            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            showMessage("⇄ Đang gửi lệnh đổi Antigravity zin sang $clean (mở trình duyệt hệ thống trên PC)…")
+
+            // 1. Find an already-online PC, OR probe paired PCs immediately on LAN/Tailscale/Tunnel/DUO!
+            var targetPc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            if (targetPc == null && settings.value.pairedComputers.isNotEmpty()) {
+                for (pc in settings.value.pairedComputers) {
+                    val h = app.desktopBridgeClient.checkHealth(pc)
+                    if (h.online) {
+                        targetPc = pc.copy(
+                            isOnline = true,
+                            isTailscaleActive = h.viaTailscale,
+                            isInternetTunnelActive = h.viaInternetTunnel,
+                            isDuoRelayActive = false,
+                            tunnelUrl = h.tunnelUrl ?: pc.tunnelUrl
+                        )
+                        break
+                    }
+                    val beacon = runCatching { app.duoRelayClient.fetchBeacon(pc, timeoutMs = 2500L) }.getOrNull()
+                    if (beacon != null) {
+                        targetPc = pc.copy(isOnline = true, isDuoRelayActive = true, duoRelayReady = true)
+                        break
+                    }
+                }
+            }
+
+            // 2. Fallback to lastQuotaPcHost if user synced Quota on LAN without QR pairing
+            val fallbackHost = settings.value.lastQuotaPcHost.trim()
+            val fallbackPort = settings.value.lastQuotaPcPort.takeIf { it > 0 } ?: 4810
+            val fallbackToken = settings.value.pairedComputers
+                .firstOrNull { it.lanHost == fallbackHost || it.tailscaleHost == fallbackHost }
+                ?.token.orEmpty()
+
             val resultMsg = when {
-                onlinePc != null && !onlinePc.isDuoRelayActive -> {
-                    val res = app.quotaRepository.switchAccountOnPc(onlinePc.activeBaseUrl(), onlinePc.token, clean)
+                targetPc != null && !targetPc.isDuoRelayActive -> {
+                    val res = app.quotaRepository.switchAccountOnPc(targetPc.activeBaseUrl(), targetPc.token, clean)
                     res.fold(
                         onSuccess = { msg -> "✓ $msg" },
                         onFailure = { err -> "⚠️ Đổi tài khoản thất bại: ${err.message}" }
                     )
                 }
-                onlinePc != null && onlinePc.isDuoRelayActive -> {
+                targetPc != null && targetPc.isDuoRelayActive -> {
                     val resp = app.duoRelayClient.sendEncryptedCommand(
-                        onlinePc,
+                        targetPc,
                         buildJsonObject {
                             put("type", "quota_switch_account")
                             put("email", clean)
                         },
-                        timeoutMs = 55_000L
+                        timeoutMs = 185_000L
                     )
                     val qElem = resp?.get("quota")?.toString()
                     if (!qElem.isNullOrBlank() && qElem != "null") {
@@ -2621,7 +2651,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         "⚠️ ${resp?.get("error")?.jsonPrimitive?.content ?: "Không thể chuyển tài khoản qua DUO Relay"}"
                     }
                 }
-                else -> "⚠️ Máy tính Windows đang ngoại tuyến — hãy bật PC để đổi tài khoản Antigravity zin."
+                fallbackHost.isNotBlank() && fallbackPort != 47822 -> {
+                    val res = app.quotaRepository.switchAccountOnPc("http://$fallbackHost:$fallbackPort", fallbackToken, clean)
+                    res.fold(
+                        onSuccess = { msg -> "✓ $msg" },
+                        onFailure = { err ->
+                            if (err.message?.contains("401") == true) {
+                                "⚠️ Hãy quét mã QR ghép đôi PC 1 lần để cấp quyền đổi tài khoản từ xa."
+                            } else {
+                                "⚠️ Đổi tài khoản thất bại: ${err.message}"
+                            }
+                        }
+                    )
+                }
+                else -> "⚠️ Không kết nối được máy tính Windows — hãy mở Antigravity Control Support trên PC và kiểm tra LAN/QR."
             }
             syncQuotaSurfaces()
             _ui.update { it.copy(switchingQuotaEmail = null) }

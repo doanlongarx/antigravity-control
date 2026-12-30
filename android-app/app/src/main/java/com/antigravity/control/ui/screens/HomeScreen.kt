@@ -243,105 +243,123 @@ fun HomeScreen(
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // Top App Bar: Sidebar trigger (like Official Antigravity Desktop!) + Smart LAN/Cloud Device Pill + Actions
+        // Top App Bar: Balanced single-row layout (Sidebar + Flexible Device Pill + Compact Action Pill + Profile Avatar)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // Left: Sidebar drawer trigger (Antigravity logo + menu)
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
                     .clickable { scope.launch { drawerState.open() } }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                AntigravityLogoMark(style = logoStyle, size = 25.dp)
+                AntigravityLogoMark(style = logoStyle, size = 22.dp)
                 Icon(
                     Icons.Outlined.Menu,
                     contentDescription = "Thanh bên Antigravity",
                     tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
-            Spacer(Modifier.width(6.dp))
 
-            // Smart LAN / Cloud Device Picker Pill
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(if (activeLanPc != null) AgyColors.ConnectedGreen.copy(alpha = 0.14f) else cs.surfaceVariant)
-                    .border(
-                        1.dp,
-                        if (activeLanPc != null) AgyColors.ConnectedGreen.copy(alpha = 0.55f) else cs.outline,
-                        RoundedCornerShape(20.dp)
-                    )
-                    .clickable(onClick = onOpenDevicesSheet)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Center-Left: Flexible Smart LAN / Cloud Device Picker Pill (yields width so right actions never clip)
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
             ) {
-                Box {
-                    Icon(
-                        imageVector = when {
-                            activeLanPc != null -> Icons.Outlined.Computer
-                            ui.selectedDeviceId == "cloud-drive" -> Icons.Outlined.Cloud
-                            selectedPc != null -> Icons.Outlined.Computer
-                            else -> Icons.Outlined.Cloud
-                        },
-                        contentDescription = null,
-                        tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    if (activeLanPc != null || (ui.selectedDeviceId == "cloud-drive" && settings.isDriveSignedIn())) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(AgyColors.ConnectedGreen)
-                                .align(Alignment.TopEnd)
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(if (activeLanPc != null) AgyColors.ConnectedGreen.copy(alpha = 0.14f) else cs.surfaceVariant)
+                        .border(
+                            1.dp,
+                            if (activeLanPc != null) AgyColors.ConnectedGreen.copy(alpha = 0.55f) else cs.outline,
+                            RoundedCornerShape(17.dp)
                         )
+                        .clickable(onClick = onOpenDevicesSheet)
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box {
+                        Icon(
+                            imageVector = when {
+                                activeLanPc != null -> Icons.Outlined.Computer
+                                ui.selectedDeviceId == "cloud-drive" -> Icons.Outlined.Cloud
+                                selectedPc != null -> Icons.Outlined.Computer
+                                else -> Icons.Outlined.Cloud
+                            },
+                            contentDescription = null,
+                            tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        if (activeLanPc != null || (ui.selectedDeviceId == "cloud-drive" && settings.isDriveSignedIn())) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.5.dp)
+                                    .clip(CircleShape)
+                                    .background(AgyColors.ConnectedGreen)
+                                    .align(Alignment.TopEnd)
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = devicePillTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (activeLanPc != null) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = devicePillTitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (activeLanPc != null) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.width(2.dp))
-                Icon(
-                    Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = if (activeLanPc != null) AgyColors.ConnectedGreen else cs.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp)
-                )
             }
 
-            Spacer(Modifier.weight(1f))
-
-            // Right Action Pill Group (Filter with Badge + Sync + Settings)
+            // Right: Compact, evenly spaced Action Pill (Filter + Sync + Search + Settings)
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
                     .background(cs.surfaceVariant)
-                    .border(1.dp, cs.outline, RoundedCornerShape(20.dp)),
+                    .border(1.dp, cs.outline, RoundedCornerShape(17.dp))
+                    .padding(horizontal = 3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    IconButton(onClick = onOpenViewOptions, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Outlined.FilterList, contentDescription = "Tùy chọn hiển thị", modifier = Modifier.size(19.dp))
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenViewOptions),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.FilterList,
+                        contentDescription = "Tùy chọn hiển thị",
+                        tint = cs.onSurface,
+                        modifier = Modifier.size(17.5.dp)
+                    )
                     if (needsYouCount > 0) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 4.dp, end = 4.dp)
-                                .size(15.dp)
+                                .padding(top = 2.dp, end = 2.dp)
+                                .size(13.dp)
                                 .clip(CircleShape)
                                 .background(AgyColors.DangerRed),
                             contentAlignment = Alignment.Center
@@ -349,51 +367,81 @@ fun HomeScreen(
                             Text(
                                 text = needsYouCount.coerceAtMost(9).toString(),
                                 color = Color.White,
-                                fontSize = 9.sp,
+                                fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
 
-                IconButton(onClick = onSyncDrive, modifier = Modifier.size(38.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onSyncDrive),
+                    contentAlignment = Alignment.Center
+                ) {
                     if (ui.isSyncingDrive) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(
                             if (settings.isDriveSignedIn()) Icons.Outlined.CloudDone else Icons.Outlined.CloudSync,
                             contentDescription = "Đồng bộ Google Drive",
                             tint = if (settings.isDriveSignedIn()) AgyColors.ConnectedGreen else cs.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.5.dp)
                         )
                     }
-                }
-
-                IconButton(onClick = { showSearchBar = !showSearchBar }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.Search, contentDescription = "Tìm kiếm", modifier = Modifier.size(18.dp))
-                }
-
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Cài đặt", modifier = Modifier.size(19.dp))
                 }
 
                 Box(
                     modifier = Modifier
-                        .padding(end = 5.dp)
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(cs.background)
-                        .clickable(onClick = onOpenGoogleSignIn),
+                        .background(if (showSearchBar) cs.primary.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable { showSearchBar = !showSearchBar },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (settings.hasGoogleAccount()) {
-                        AccountInitialAvatar(
-                            label = settings.driveAccountName.ifBlank { settings.driveAccountEmail },
-                            size = 28.dp
-                        )
-                    } else {
-                        GoogleGMark(size = 18.dp)
-                    }
+                    Icon(
+                        Icons.Outlined.Search,
+                        contentDescription = "Tìm kiếm",
+                        tint = if (showSearchBar) cs.primary else cs.onSurface,
+                        modifier = Modifier.size(17.5.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.Settings,
+                        contentDescription = "Cài đặt",
+                        tint = cs.onSurface,
+                        modifier = Modifier.size(17.5.dp)
+                    )
+                }
+            }
+
+            // Far-Right: Standalone Google Account Avatar button (balanced height with pills)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(cs.surfaceVariant)
+                    .border(1.dp, cs.outline, CircleShape)
+                    .clickable(onClick = onOpenGoogleSignIn),
+                contentAlignment = Alignment.Center
+            ) {
+                if (settings.hasGoogleAccount()) {
+                    AccountInitialAvatar(
+                        label = settings.driveAccountName.ifBlank { settings.driveAccountEmail },
+                        size = 28.dp
+                    )
+                } else {
+                    GoogleGMark(size = 17.dp)
                 }
             }
         }
