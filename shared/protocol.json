@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.17.1",
-  "androidVersionCode": 23,
-  "protocolVersion": 14,
+  "appVersion": "1.18.0",
+  "androidVersionCode": 24,
+  "protocolVersion": 15,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -68,6 +68,7 @@
     "support_always_hidden_tray",
     "official_shimmer_focus_loading",
     "uia_realtime_2way_typing_and_controls",
-    "two_way_files_with_changes_accept_reject_dock"
+    "two_way_files_with_changes_accept_reject_dock",
+    "official_zin_sidebar_pinned_conversations_sync"
   ]
 }

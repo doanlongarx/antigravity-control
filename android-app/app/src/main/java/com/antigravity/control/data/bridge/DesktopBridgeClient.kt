@@ -327,6 +327,10 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         if (!project.isNullOrBlank()) put("project", project)
     }.toString()
 
+    fun buildNewConversationWsPayload(): String = buildJsonObject {
+        put("type", "new_conversation")
+    }.toString()
+
     fun buildReviewChangesActionWsPayload(action: String, project: String?): String = buildJsonObject {
         put("type", "review_changes_action")
         put("action", action)

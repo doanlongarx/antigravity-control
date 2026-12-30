@@ -140,7 +140,108 @@ function Read-MessageInputValue {
   return $null
 }
 
-function Read-PcUiSnapshot {
+function Read-SidebarItems([string]$activeConvTitle = "") {
+  $items = @()
+  if ($script:agentDoc -eq $null) { return $items }
+  try {
+    $docRect = $script:agentDoc.Current.BoundingRectangle
+    $maxSidebarX = if ($docRect.Width -gt 0) { $docRect.Left + 460 } else { 680 }
+
+    $convHeaderY = -1
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    foreach ($b in $btns) {
+      $nm = ([string]$b.Current.Name).Trim()
+      if ($nm -ieq "Conversations") {
+        $br = $b.Current.BoundingRectangle
+        if ($br.Width -gt 0 -and $br.Left -lt $maxSidebarX) {
+          $convHeaderY = [int][Math]::Round($br.Top)
+          break
+        }
+      }
+    }
+
+    $ages = @()
+    $txtCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Text
+    )
+    $txts = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $txtCond)
+    foreach ($t in $txts) {
+      $tr = $t.Current.BoundingRectangle
+      if ($tr.Width -le 0 -or $tr.Left -ge $maxSidebarX) { continue }
+      $tn = ([string]$t.Current.Name).Trim()
+      if ($tn -match '^(\d+[smhdw]|now|just now)$') {
+        $ages += @{ y = [int][Math]::Round($tr.Top); text = $tn }
+      }
+    }
+
+    $linkCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Hyperlink
+    )
+    $links = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $linkCond)
+    $rawLinks = @()
+    foreach ($l in $links) {
+      $lr = $l.Current.BoundingRectangle
+      if ($lr.Width -le 0 -or $lr.Height -le 0 -or $lr.Left -ge $maxSidebarX) { continue }
+      $vp = $null
+      $href = ""
+      if ($l.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        $href = [string]$vp.Current.Value
+      }
+      if ($href -match '/c/([0-9a-fA-F-]{8,})') {
+        $cid = $Matches[1]
+        $nm = ([string]$l.Current.Name).Trim()
+        if ($nm) {
+          $rawLinks += [PSCustomObject]@{
+            conversationId = $cid
+            title = $nm
+            y = [int][Math]::Round($lr.Top)
+          }
+        }
+      }
+    }
+
+    $sorted = $rawLinks | Sort-Object -Property y
+    $idx = 0
+    foreach ($entry in $sorted) {
+      $ageText = ""
+      $bestDist = 24
+      foreach ($a in $ages) {
+        $d = [Math]::Abs($a.y - $entry.y)
+        if ($d -lt $bestDist) {
+          $bestDist = $d
+          $ageText = $a.text
+        }
+      }
+      $isPinned = ($convHeaderY -gt 0 -and $entry.y -lt $convHeaderY)
+      $isAct = $false
+      if ($activeConvTitle -and $entry.title) {
+        if ($activeConvTitle -ieq $entry.title -or
+            $activeConvTitle.StartsWith($entry.title, [StringComparison]::OrdinalIgnoreCase) -or
+            $entry.title.StartsWith($activeConvTitle, [StringComparison]::OrdinalIgnoreCase)) {
+          $isAct = $true
+        }
+      }
+      $items += @{
+        conversationId = $entry.conversationId
+        title = $entry.title
+        pinned = $isPinned
+        order = $idx
+        ageText = $ageText
+        isActive = $isAct
+      }
+      $idx++
+    }
+  } catch {}
+  return $items
+}
+
+function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
   $ok = Refresh-AgentHandles $false
   if (-not $ok) {
     return @{
@@ -151,6 +252,10 @@ function Read-PcUiSnapshot {
       modelText = ""
       permissionText = ""
       conversationTitle = ""
+      hasAcceptAll = $false
+      hasRejectAll = $false
+      pendingFilesHeader = ""
+      sidebarItems = $null
     }
   }
   $draft = Read-MessageInputValue
@@ -193,6 +298,11 @@ function Read-PcUiSnapshot {
     }
   } catch {}
 
+  $sidebarItems = $null
+  if ($includeSidebar) {
+    $sidebarItems = Read-SidebarItems $convTitle
+  }
+
   return @{
     nativeWindowOpen = $true
     windowTitle = $script:cachedTitle
@@ -204,6 +314,7 @@ function Read-PcUiSnapshot {
     hasAcceptAll = $hasAcceptAll
     hasRejectAll = $hasRejectAll
     pendingFilesHeader = $pendingFilesHeader
+    sidebarItems = $sidebarItems
   }
 }
 
@@ -304,25 +415,70 @@ function Submit-ComposerPrompt([string]$text) {
   }
 }
 
-function Select-ConversationInSidebar([string]$title) {
-  if (-not $title -or $title.Length -lt 3) { return @{ ok = $false; error = "short_title" } }
+function Select-ConversationInSidebar([string]$title, [string]$conversationId = "") {
+  if ((-not $title -or $title.Length -lt 2) -and (-not $conversationId -or $conversationId.Length -lt 6)) {
+    return @{ ok = $false; error = "short_title_or_id" }
+  }
   if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
   try {
-    $all = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($el in $all) {
-      $ct = $el.Current.ControlType
-      if ($ct -ne [System.Windows.Automation.ControlType]::Hyperlink -and $ct -ne [System.Windows.Automation.ControlType]::Button) { continue }
-      $nm = [string]$el.Current.Name
-      if ($nm -and $nm.IndexOf($title, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        $inv = $null
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-          $inv.Invoke()
-          return @{ ok = $true; matched = $nm }
+    $cleanId = ([string]$conversationId) -replace '^native-', ''
+    $linkCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Hyperlink
+    )
+    $links = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $linkCond)
+    if ($cleanId -and $cleanId.Length -ge 8) {
+      foreach ($el in $links) {
+        $vp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+          $href = [string]$vp.Current.Value
+          if ($href -and $href.IndexOf("/c/$cleanId", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $inv = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+              $inv.Invoke()
+              return @{ ok = $true; matched = [string]$el.Current.Name; by = "conversationId" }
+            }
+          }
+        }
+      }
+    }
+    if ($title -and $title.Length -ge 2) {
+      foreach ($el in $links) {
+        $nm = [string]$el.Current.Name
+        if ($nm -and $nm.IndexOf($title, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          $inv = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+            $inv.Invoke()
+            return @{ ok = $true; matched = $nm; by = "title" }
+          }
         }
       }
     }
   } catch {}
   return @{ ok = $false; error = "conversation_not_found" }
+}
+
+function Invoke-NewConversation {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  try {
+    $linkCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Hyperlink
+    )
+    $links = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $linkCond)
+    foreach ($el in $links) {
+      if (([string]$el.Current.Name).Trim() -ieq "New Conversation") {
+        $inv = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          return @{ ok = $true; invoked = "New Conversation" }
+        }
+      }
+    }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+  return @{ ok = $false; error = "new_conversation_button_not_found" }
 }
 
 function Select-ModelInUi([string]$modelName, [string]$effortLabel) {
@@ -454,6 +610,8 @@ function Invoke-ReviewChangesButton([string]$action) {
 # True non-blocking background C# stdin reader thread (avoids .NET 4.8 SyncTextReader blocking!)
 [AgyBridgeWin32]::StartStdinReader()
 $lastSig = ""
+$lastSidebarSig = ""
+$lastSidebarPollMs = 0
 $lastInjectedDraft = $null
 $suppressPcDraftUntilMs = 0
 $lastPollMs = 0
@@ -484,7 +642,10 @@ while ($running) {
           $res = Submit-ComposerPrompt $txt
         }
         "select_conversation" {
-          $res = Select-ConversationInSidebar ([string]$cmd.title)
+          $res = Select-ConversationInSidebar ([string]$cmd.title) ([string]$cmd.conversationId)
+        }
+        "new_conversation" {
+          $res = Invoke-NewConversation
         }
         "select_model" {
           $res = Select-ModelInUi ([string]$cmd.displayName) ([string]$cmd.effortLabel)
@@ -496,7 +657,7 @@ while ($running) {
           $res = Invoke-ReviewChangesButton ([string]$cmd.action)
         }
         "snapshot" {
-          $snap = Read-PcUiSnapshot
+          $snap = Read-PcUiSnapshot $true
           $res = @{ ok = $true; snapshot = $snap }
         }
         "quit" {
@@ -516,15 +677,29 @@ while ($running) {
   $now = Get-NowMs
   if (($now - $lastPollMs) -ge 320) {
     $lastPollMs = $now
-    $snap = Read-PcUiSnapshot
+    $wantSidebar = (($now - $lastSidebarPollMs) -ge 1500) -or ($lastSidebarPollMs -eq 0)
+    if ($wantSidebar) { $lastSidebarPollMs = $now }
+    $snap = Read-PcUiSnapshot $wantSidebar
+
+    $sidebarChanged = $false
+    $emitSidebar = $null
+    if ($wantSidebar -and $null -ne $snap.sidebarItems -and $snap.sidebarItems.Count -gt 0) {
+      $sbSig = ($snap.sidebarItems | ForEach-Object { "$($_.conversationId):$($_.pinned):$($_.order):$($_.ageText):$($_.isActive):$($_.title)" }) -join "|"
+      if ($sbSig -ne $lastSidebarSig) {
+        $lastSidebarSig = $sbSig
+        $sidebarChanged = $true
+        $emitSidebar = $snap.sidebarItems
+      }
+    }
+
     # Avoid bouncing back Android's own injected draft during suppression window
-    if ($now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft) {
+    if (-not $sidebarChanged -and $now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft) {
       $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$lastInjectedDraft"
     } else {
       $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$($snap.draft)"
-      if ($sig -ne $lastSig) {
+      if ($sig -ne $lastSig -or $sidebarChanged) {
         $lastSig = $sig
-        Emit-Json @{
+        $payload = @{
           event = "pc_state"
           ts = $now
           nativeWindowOpen = $snap.nativeWindowOpen
@@ -538,6 +713,10 @@ while ($running) {
           hasRejectAll = $snap.hasRejectAll
           pendingFilesHeader = $snap.pendingFilesHeader
         }
+        if ($null -ne $emitSidebar) {
+          $payload.sidebarItems = $emitSidebar
+        }
+        Emit-Json $payload
       }
     }
   }

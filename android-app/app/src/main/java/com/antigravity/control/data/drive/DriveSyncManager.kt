@@ -721,31 +721,73 @@ class DriveSyncManager(
             val liveFolder = api.findChild(rootId, "live_sessions", GoogleDriveApi.FOLDER_MIME) ?: return@withContext emptyList()
             val indexNode = api.findChild(liveFolder.id, "index.json") ?: return@withContext emptyList()
             val rawIndex = api.downloadBytes(indexNode.id).toString(Charsets.UTF_8)
-            val arr = json.parseToJsonElement(rawIndex).jsonObject["sessions"]?.jsonArray ?: return@withContext emptyList()
+            val indexObj = json.parseToJsonElement(rawIndex).jsonObject
+            val arr = indexObj["sessions"]?.jsonArray ?: return@withContext emptyList()
+            val fallbackDeviceId = indexObj["deviceId"]?.jsonPrimitive?.content ?: "pc-local"
+            val fallbackDeviceName = indexObj["deviceName"]?.jsonPrimitive?.content ?: "Windows PC"
 
-            val changedIds = mutableListOf<Pair<String, Long>>()
+            val filesByName = api.listChildren(liveFolder.id).associateBy { it.name }
+            val out = mutableListOf<ConversationThread>()
+            var downloadedFull = 0
+
             for (elem in arr) {
                 val obj = elem.jsonObject
                 val id = obj["id"]?.jsonPrimitive?.content ?: continue
                 val updatedAt = obj["updatedAtMs"]?.jsonPrimitive?.longOrNull
                     ?: obj["updatedAtMs"]?.jsonPrimitive?.doubleOrNull?.toLong()
                     ?: 0L
-                val prev = lastPulledLiveSessionMs[id] ?: -1L
-                if (forceAll || updatedAt > prev) {
-                    changedIds.add(id to updatedAt)
-                }
-            }
-            if (changedIds.isEmpty()) return@withContext emptyList()
+                val idxPinned = obj["pinned"]?.jsonPrimitive?.booleanOrNull ?: false
+                val idxOrder = obj["sidebarOrder"]?.jsonPrimitive?.intOrNull ?: 9999
+                val idxAge = obj["ageLabel"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+                val idxActive = obj["isSidebarActive"]?.jsonPrimitive?.booleanOrNull ?: false
 
-            val filesByName = api.listChildren(liveFolder.id).associateBy { it.name }
-            val out = mutableListOf<ConversationThread>()
-            for ((id, updatedAt) in changedIds.take(6)) {
-                val f = filesByName["$id.json"] ?: continue
-                runCatching {
-                    val raw = api.downloadBytes(f.id).toString(Charsets.UTF_8)
-                    val parsed = json.decodeFromString<ConversationThread>(raw)
-                    lastPulledLiveSessionMs[id] = maxOf(updatedAt, parsed.updatedAtMs)
-                    out.add(parsed)
+                val prev = lastPulledLiveSessionMs[id] ?: -1L
+                val f = filesByName["$id.json"]
+                if (f != null && (forceAll || updatedAt > prev) && downloadedFull < 6) {
+                    val parsed = runCatching {
+                        val raw = api.downloadBytes(f.id).toString(Charsets.UTF_8)
+                        json.decodeFromString<ConversationThread>(raw)
+                    }.getOrNull()
+                    if (parsed != null) {
+                        downloadedFull++
+                        lastPulledLiveSessionMs[id] = maxOf(updatedAt, parsed.updatedAtMs)
+                        out.add(
+                            parsed.copy(
+                                pinned = idxPinned || parsed.pinned,
+                                sidebarOrder = if (idxOrder < 9999) idxOrder else parsed.sidebarOrder,
+                                ageLabel = idxAge ?: parsed.ageLabel,
+                                isSidebarActive = idxActive
+                            )
+                        )
+                        continue
+                    }
+                }
+
+                // Lightweight index-only metadata entry so all Pinned & Conversations items mirror over 4G without heavy downloads
+                if (idxOrder < 9999 || forceAll || prev < 0L) {
+                    val cid = obj["nativeConversationId"]?.jsonPrimitive?.content ?: id.removePrefix("native-")
+                    out.add(
+                        ConversationThread(
+                            id = id,
+                            title = obj["title"]?.jsonPrimitive?.content ?: "Antigravity PC",
+                            projectName = obj["projectName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" },
+                            deviceId = obj["deviceId"]?.jsonPrimitive?.content ?: fallbackDeviceId,
+                            deviceLabel = obj["deviceLabel"]?.jsonPrimitive?.content ?: "$fallbackDeviceName · Antigravity PC",
+                            model = obj["model"]?.jsonPrimitive?.content ?: "gemini-4-neon",
+                            effort = obj["effort"]?.jsonPrimitive?.content ?: "high",
+                            status = obj["status"]?.jsonPrimitive?.content ?: "IDLE",
+                            pinned = idxPinned,
+                            updatedAtMs = if (updatedAt > 0L) updatedAt else System.currentTimeMillis(),
+                            runStartedAtMs = obj["runStartedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                            liveFocus = obj["liveFocus"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" },
+                            isLiveNative = true,
+                            nativeConversationId = cid,
+                            sourceKind = "pc_native",
+                            sidebarOrder = idxOrder,
+                            ageLabel = idxAge,
+                            isSidebarActive = idxActive
+                        )
+                    )
                 }
             }
             out

@@ -361,8 +361,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.17.1',
-        protocolVersion: 14,
+        appVersion: '1.18.0',
+        protocolVersion: 15,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -384,7 +384,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.17.1',
+        appVersion: '1.18.0',
       });
       return;
     }
@@ -459,8 +459,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.15.0',
-          protocolVersion: 12,
+          appVersion: '1.18.0',
+          protocolVersion: 15,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -702,7 +702,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.17.1',
+          appVersion: '1.18.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -840,6 +840,12 @@ export class DesktopBridgeServer {
         updatedBy: 'android',
       }, { sourceWs: ws, publishDrive: true });
       send({ type: 'focus_ack', prefs: saved });
+      return;
+    }
+
+    if (msg.type === 'new_conversation') {
+      const r = await this.desktopInjector?.triggerNewConversation?.();
+      send({ type: 'new_conversation_ack', ok: Boolean(r?.ok), error: r?.error || null });
       return;
     }
 
@@ -991,6 +997,18 @@ export class DesktopBridgeServer {
       this.desktopInjector.on('pcPendingChangesChanged', async () => {
         const pendingChanges = await this.buildPendingChangesPayload();
         this.broadcast({ type: 'pending_changes_update', pendingChanges });
+      });
+      this.desktopInjector.on('pcSidebarChanged', (items) => {
+        const sessions = this.nativeWatcher ? this.nativeWatcher.applySidebarMetadata(items) : [];
+        this.broadcast({
+          type: 'native_sessions_snapshot',
+          deviceId: this.config.deviceId,
+          deviceName: this.config.deviceName,
+          sessions,
+          androidSessions: this.syncEngine?.androidConversations || [],
+          livePrefs: this.getLivePrefs(),
+        });
+        this.syncEngine?.publishNativeLiveSessions?.();
       });
     }
 

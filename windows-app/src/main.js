@@ -153,9 +153,17 @@ async function initEngine() {
   nativeWatcher = new nativeWatcherMod.NativeTranscriptWatcher(config);
   agyRunner = new agyRunnerMod.AgyRunner(config);
   desktopInjector = new desktopInjectorMod.AntigravityDesktopInjector(config);
+  if (desktopInjector.sidebarItems?.length > 0) {
+    nativeWatcher.applySidebarMetadata(desktopInjector.sidebarItems);
+  }
   desktopInjector.start();
   desktopInjector.on('statusChanged', () => notifyRendererState());
   desktopInjector.on('pcDraftChanged', () => notifyRendererState());
+  desktopInjector.on('pcSidebarChanged', (items) => {
+    nativeWatcher?.applySidebarMetadata?.(items);
+    syncEngine?.publishNativeLiveSessions?.();
+    notifyRendererState();
+  });
   internetTunnel = new internetTunnelMod.InternetTunnelManager({
     port: config.bridge?.port || 4810,
     dataDir: app.getPath('userData'),
@@ -172,18 +180,22 @@ async function initEngine() {
       nativeWindowTitle: desktopInjector?.getStatusSync?.().nativeWindowTitle || null,
       livePrefs: bridgeServer ? bridgeServer.getLivePrefs() : (config.livePrefs || {}),
       appVersion: pkg.version,
-      protocolVersion: 12,
+      protocolVersion: 15,
     }),
     onCommand: async (cmd) => {
       if (cmd.type === 'ping') {
         return {
           deviceName: config.deviceName,
           appVersion: pkg.version,
-          protocolVersion: 12,
+          protocolVersion: 15,
           nativeWindowOpen: Boolean(desktopInjector?.getStatusSync?.().nativeWindowOpen),
           rdpEnabled: Boolean(cachedRdpState?.enabled),
           tunnelUrl: internetTunnel?.tunnelUrl || null,
         };
+      }
+      if (cmd.type === 'new_conversation') {
+        const r = await desktopInjector?.triggerNewConversation?.();
+        return { ok: Boolean(r?.ok), error: r?.error || null };
       }
       if (cmd.type === 'live_prefs' && cmd.prefs) {
         const saved = bridgeServer

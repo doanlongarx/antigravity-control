@@ -106,6 +106,9 @@ export class AntigravityDesktopInjector extends EventEmitter {
       headerText: '',
       updatedAtMs: 0,
     };
+    this.sidebarCachePath = opts.sidebarCachePath || path.join(os.homedir(), '.antigravity-control', 'sidebar-cache.json');
+    this.sidebarItems = this.loadSidebarCache();
+    this.lastSidebarSig = '';
     this.proc = null;
     this.ready = false;
     this.disposed = false;
@@ -153,10 +156,29 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.ready = false;
   }
 
+  loadSidebarCache() {
+    try {
+      if (!fs.existsSync(this.sidebarCachePath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(this.sidebarCachePath, 'utf8'));
+      return Array.isArray(parsed?.items) ? parsed.items : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveSidebarCache(items) {
+    try {
+      fs.mkdirSync(path.dirname(this.sidebarCachePath), { recursive: true });
+      fs.writeFileSync(this.sidebarCachePath, JSON.stringify({ updatedAtMs: Date.now(), items }, null, 2), 'utf8');
+    } catch {
+      // non-fatal
+    }
+  }
+
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v117.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v118.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -287,6 +309,28 @@ export class AntigravityDesktopInjector extends EventEmitter {
         };
         this.emit('pcPendingChangesChanged', this.pendingReviewState);
       }
+
+      if (Array.isArray(msg.sidebarItems) && msg.sidebarItems.length > 0) {
+        const cleanItems = msg.sidebarItems
+          .filter((it) => it && it.conversationId && it.title)
+          .map((it, idx) => ({
+            conversationId: String(it.conversationId).trim(),
+            title: String(it.title).trim(),
+            pinned: Boolean(it.pinned),
+            order: Number.isFinite(Number(it.order)) ? Number(it.order) : idx,
+            ageText: String(it.ageText || '').trim(),
+            isActive: Boolean(it.isActive),
+          }));
+        const sig = cleanItems
+          .map((i) => `${i.conversationId}:${i.pinned}:${i.order}:${i.ageText}:${i.isActive}:${i.title}`)
+          .join('|');
+        if (cleanItems.length > 0 && sig !== this.lastSidebarSig) {
+          this.lastSidebarSig = sig;
+          this.sidebarItems = cleanItems;
+          this.saveSidebarCache(cleanItems);
+          this.emit('pcSidebarChanged', cleanItems);
+        }
+      }
     }
   }
 
@@ -386,7 +430,13 @@ export class AntigravityDesktopInjector extends EventEmitter {
       lastDraftUpdatedAtMs: this.lastDraftUpdatedAtMs,
       lastDraftProject: this.lastDraftProject,
       pendingReviewState: this.pendingReviewState,
+      sidebarCount: this.sidebarItems.length,
     };
+  }
+
+  async triggerNewConversation() {
+    if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
+    return this.sendWorkerOp({ op: 'new_conversation' }, 5000);
   }
 
   async invokeReviewChangesAction(action = 'accept_all') {
@@ -449,10 +499,12 @@ export class AntigravityDesktopInjector extends EventEmitter {
       return { ok: false, skipped: true };
     }
     const results = {};
-    if (prefs.activeConversationTitle && prefs.activeConversationTitle !== this.lastConversationTitle) {
+    if ((prefs.activeConversationId || prefs.activeConversationTitle) &&
+        prefs.activeConversationTitle !== this.lastConversationTitle) {
       results.conversation = await this.sendWorkerOp({
         op: 'select_conversation',
-        title: String(prefs.activeConversationTitle).slice(0, 48),
+        conversationId: String(prefs.activeConversationId || '').replace(/^native-/, ''),
+        title: String(prefs.activeConversationTitle || '').slice(0, 64),
       }, 5000);
     }
     if (prefs.defaultModel) {

@@ -287,6 +287,10 @@ fun AntigravityControlRoot(
                                     viewModel.setActiveThread(id)
                                     route = ActiveRoute.Thread(id)
                                 },
+                                onNewConversation = {
+                                    viewModel.startNewNativeConversation()
+                                    composerText = ""
+                                },
                                 onVoiceInput = startVoiceDictation,
                                 onSendNewRun = {
                                     val id = viewModel.startNewThreadAndSend(
@@ -403,6 +407,10 @@ fun AntigravityControlRoot(
                             onOpenThread = { id ->
                                 viewModel.setActiveThread(id)
                                 route = ActiveRoute.Thread(id)
+                            },
+                            onNewConversation = {
+                                viewModel.startNewNativeConversation()
+                                composerText = ""
                             },
                             onVoiceInput = startVoiceDictation,
                             onSendNewRun = {

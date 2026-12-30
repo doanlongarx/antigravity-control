@@ -7,10 +7,23 @@ import { createLogger } from '../utils/logger.js';
 const log = createLogger('NativeMirror');
 
 const DEFAULT_TAIL_BYTES = 768 * 1024; // Read last 768 KB max -> full replies without clipping
-const MAX_TRACKED_SESSIONS = 18;
+const MAX_TRACKED_SESSIONS = 32;
 const MAX_MESSAGES_PER_SESSION = 40;
 const MAX_ACTIVITIES_PER_SESSION = 28;
 const POLL_MS = 1200;
+
+function estimateTimestampFromAge(ageText, nowMs = Date.now()) {
+  const m = String(ageText || '').trim().match(/^(\d+)([smhdw])$/i);
+  if (!m) return nowMs;
+  const n = Number(m[1]);
+  const unit = m[2].toLowerCase();
+  const mult = unit === 's' ? 1000
+    : unit === 'm' ? 60_000
+    : unit === 'h' ? 3_600_000
+    : unit === 'd' ? 86_400_000
+    : 7 * 86_400_000;
+  return Math.max(0, nowMs - n * mult);
+}
 
 export function getDefaultBrainDir() {
   return path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
@@ -381,9 +394,105 @@ export class NativeTranscriptWatcher extends EventEmitter {
     this.config = config;
     this.brainDir = brainDir || getDefaultBrainDir();
     this.sessions = new Map(); // nativeConversationId -> { session, mtimeMs, size }
+    this.sidebarMap = new Map(); // nativeConversationId -> { conversationId, title, pinned, order, ageText, isActive }
     this.dirWatcher = null;
     this.pollTimer = null;
     this.debounceTimers = new Map();
+  }
+
+  decorateWithSidebar(session) {
+    if (!session) return session;
+    const meta = this.sidebarMap.get(session.nativeConversationId);
+    if (!meta) {
+      return {
+        ...session,
+        sidebarOrder: session.sidebarOrder ?? 9999,
+        ageLabel: session.ageLabel ?? null,
+        isSidebarActive: false,
+      };
+    }
+    return {
+      ...session,
+      title: meta.title || session.title,
+      pinned: Boolean(meta.pinned),
+      sidebarOrder: Number.isFinite(Number(meta.order)) ? Number(meta.order) : 9999,
+      ageLabel: meta.ageText || null,
+      isSidebarActive: Boolean(meta.isActive),
+    };
+  }
+
+  applySidebarMetadata(sidebarItems = []) {
+    if (!Array.isArray(sidebarItems) || sidebarItems.length === 0) return this.listSessions();
+    this.sidebarMap.clear();
+    const now = Date.now();
+    for (let i = 0; i < sidebarItems.length; i++) {
+      const it = sidebarItems[i];
+      const cid = String(it?.conversationId || '').replace(/^native-/, '').trim();
+      if (!cid) continue;
+      const meta = {
+        conversationId: cid,
+        title: String(it.title || '').trim(),
+        pinned: Boolean(it.pinned),
+        order: Number.isFinite(Number(it.order)) ? Number(it.order) : i,
+        ageText: String(it.ageText || '').trim(),
+        isActive: Boolean(it.isActive),
+      };
+      this.sidebarMap.set(cid, meta);
+    }
+
+    // Ensure every sidebar item exists in sessions map (load transcript if present, else clean stub)
+    for (const [cid, meta] of this.sidebarMap.entries()) {
+      const existing = this.sessions.get(cid);
+      if (existing) {
+        existing.session = this.decorateWithSidebar(existing.session);
+      } else {
+        const loaded = this.refreshConversation(cid, false);
+        if (!loaded) {
+          const stub = {
+            id: `native-${cid}`,
+            nativeConversationId: cid,
+            title: meta.title || `Antigravity PC · ${cid.slice(0, 8)}`,
+            projectName: null,
+            deviceId: this.config?.deviceId || 'pc-local',
+            deviceLabel: `${this.config?.deviceName || os.hostname()} · Antigravity PC`,
+            model: this.config?.livePrefs?.defaultModel || 'gemini-4-neon',
+            effort: this.config?.livePrefs?.defaultEffort || 'high',
+            permissionPreset: this.config?.livePrefs?.permissionPreset || 'TURBO',
+            status: 'IDLE',
+            pinned: meta.pinned,
+            archived: false,
+            updatedAtMs: Math.round(estimateTimestampFromAge(meta.ageText, now)),
+            runStartedAtMs: 0,
+            liveFocus: null,
+            isLiveNative: true,
+            sourceKind: 'pc_native',
+            sidebarOrder: meta.order,
+            ageLabel: meta.ageText || null,
+            isSidebarActive: meta.isActive,
+            steps: [],
+            activities: [],
+            messages: [],
+          };
+          this.sessions.set(cid, { session: stub, size: 0, mtimeMs: stub.updatedAtMs });
+        }
+      }
+    }
+
+    // Clear stale pinned/order flags on any non-sidebar sessions
+    for (const [cid, entry] of this.sessions.entries()) {
+      if (!this.sidebarMap.has(cid)) {
+        entry.session = {
+          ...entry.session,
+          pinned: false,
+          sidebarOrder: 9999,
+          isSidebarActive: false,
+        };
+      }
+    }
+
+    const list = this.listSessions();
+    this.emit('sidebarUpdated', list);
+    return list;
   }
 
   start() {
@@ -498,28 +607,39 @@ export class NativeTranscriptWatcher extends EventEmitter {
         mtimeMs,
       });
 
-      // Skip tiny subagent/empty transcripts with no user prompt & no assistant message
-      if (session.messages.length === 0 && session.steps.length === 0) return null;
+      // Skip tiny subagent/empty transcripts unless explicitly listed in official Antigravity sidebar
+      if (session.messages.length === 0 && session.steps.length === 0 && !this.sidebarMap.has(convId)) return null;
 
+      const decorated = this.decorateWithSidebar(session);
       const prev = this.sessions.get(convId);
-      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.messages.length}` : '';
-      const nextSig = `${size}:${session.status}:${session.liveFocus}:${session.steps.length}:${session.messages.length}`;
+      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.messages.length}:${prev.session.pinned}:${prev.session.title}` : '';
+      const nextSig = `${size}:${decorated.status}:${decorated.liveFocus}:${decorated.steps.length}:${decorated.messages.length}:${decorated.pinned}:${decorated.title}`;
 
-      this.sessions.set(convId, { session, size, mtimeMs });
+      this.sessions.set(convId, { session: decorated, size, mtimeMs });
 
       if (emitChange && prevSig !== nextSig) {
-        this.emit('sessionUpdated', session);
+        this.emit('sessionUpdated', decorated);
       }
-      return session;
+      return decorated;
     } catch {
       return null;
     }
   }
 
   listSessions() {
-    return Array.from(this.sessions.values())
-      .map((x) => x.session)
-      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+    const all = Array.from(this.sessions.values()).map((x) => this.decorateWithSidebar(x.session));
+    if (this.sidebarMap.size > 0) {
+      return all
+        .filter((s) => this.sidebarMap.has(s.nativeConversationId) || s.status === 'RUNNING')
+        .sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          const oa = Number.isFinite(Number(a.sidebarOrder)) ? Number(a.sidebarOrder) : 9999;
+          const ob = Number.isFinite(Number(b.sidebarOrder)) ? Number(b.sidebarOrder) : 9999;
+          if (oa !== ob) return oa - ob;
+          return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+        });
+    }
+    return all.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
   }
 
   getSession(idOrConvId) {

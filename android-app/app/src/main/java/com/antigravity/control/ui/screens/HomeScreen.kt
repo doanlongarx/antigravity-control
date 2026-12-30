@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.FilterList
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -130,6 +133,7 @@ fun HomeScreen(
     onSearchChange: (String) -> Unit,
     onClearNeedsYou: () -> Unit,
     onOpenThread: (String) -> Unit,
+    onNewConversation: () -> Unit = {},
     onVoiceInput: () -> Unit,
     onSendNewRun: () -> Unit,
     updateState: UpdateState = UpdateState(),
@@ -169,7 +173,8 @@ fun HomeScreen(
         val needsOk = if (ui.onlyNeedsYou) t.statusEnum() == ThreadStatus.NEEDS_YOU else true
         val deviceOk = when (ui.selectedDeviceId) {
             "all" -> true
-            else -> t.deviceId == ui.selectedDeviceId
+            "cloud-drive" -> t.deviceId == "cloud-drive"
+            else -> t.deviceId == ui.selectedDeviceId || t.isLiveNative
         }
         val projectOk = !focusProjectFilter || ui.selectedProjectName.isNullOrBlank() ||
             t.projectName.equals(ui.selectedProjectName, ignoreCase = true)
@@ -193,6 +198,7 @@ fun HomeScreen(
                 selectedProjectName = if (focusProjectFilter) ui.selectedProjectName else null,
                 onNewConversation = {
                     scope.launch { drawerState.close() }
+                    onNewConversation()
                 },
                 onPickProject = { proj ->
                     if (proj == null) {
@@ -677,7 +683,7 @@ fun HomeScreen(
             }
         }
 
-        // Mission Control Dashboard List
+        // Official Antigravity Zin Synced Board (+ New Conversation, Pinned, Conversations)
         val activeProjectLiveSession = if (focusProjectFilter && activeProjectObj != null) {
             threads.firstOrNull {
                 !it.archived &&
@@ -685,6 +691,24 @@ fun HomeScreen(
                     (it.statusEnum() == ThreadStatus.RUNNING || (it.isLiveNative && it.steps.isNotEmpty()))
             }
         } else null
+
+        val liveNativeMatches = filteredThreads.filter { it.isLiveNative }
+        val showOfficialZinBoard = ui.selectedDeviceId != "cloud-drive" && liveNativeMatches.isNotEmpty()
+        val displayThreads = if (showOfficialZinBoard) {
+            liveNativeMatches
+        } else {
+            filteredThreads.filterNot {
+                it.projectName == "Demo-Cloud-Workspace" &&
+                    it.title == "Khởi động Cloud-First Workspace" &&
+                    filteredThreads.size > 1
+            }
+        }
+
+        val sortedBoardThreads = displayThreads.sortedWith(
+            compareBy<ConversationThread>({ !it.pinned }, { it.sidebarOrder }, { -it.updatedAtMs })
+        )
+        val pinnedBoard = sortedBoardThreads.filter { it.pinned }
+        val conversationsBoard = sortedBoardThreads.filterNot { it.pinned }
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -701,19 +725,48 @@ fun HomeScreen(
                 }
             }
 
-            if (filteredThreads.isEmpty()) {
-                item {
+            // "+ New Conversation" pill button (1:1 Official Antigravity Zin)
+            item(key = "zin_new_conversation_btn") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surface)
+                        .border(1.dp, cs.outline.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onNewConversation)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        tint = cs.onSurface.copy(alpha = 0.86f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "New Conversation",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = cs.onSurface
+                    )
+                }
+            }
+
+            if (sortedBoardThreads.isEmpty()) {
+                item(key = "empty_board") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 48.dp),
+                            .padding(vertical = 44.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AntigravityLogoMark(style = logoStyle, size = 44.dp)
-                        Text("Chưa có tác vụ nào phù hợp", style = MaterialTheme.typography.titleMedium)
+                        Text("Chưa có cuộc trò chuyện nào", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Nhập yêu cầu ở thanh bên dưới để bắt đầu làm việc Cloud-First trên Google Drive ngay cả khi tắt PC.",
+                            "Đang chờ đồng bộ danh sách Pinned & Conversations từ Antigravity zin trên PC hoặc nhập lệnh mới bên dưới.",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -722,39 +775,82 @@ fun HomeScreen(
                     }
                 }
             } else if (ui.groupBy == GroupByMode.STATUS) {
-                val pinned = filteredThreads.filter { it.pinned }
-                val needsYou = filteredThreads.filter { !it.pinned && it.statusEnum() == ThreadStatus.NEEDS_YOU }
-                val running = filteredThreads.filter { !it.pinned && it.statusEnum() == ThreadStatus.RUNNING }
-                val unread = filteredThreads.filter { !it.pinned && it.statusEnum() == ThreadStatus.UNREAD }
-                val idle = filteredThreads.filter { !it.pinned && it.statusEnum() == ThreadStatus.IDLE }
-
-                val sections = listOf(
-                    "Đã ghim" to pinned,
-                    "Cần bạn duyệt" to needsYou,
-                    "Đang chạy" to running,
-                    "Chưa đọc" to unread,
-                    "Gần đây" to idle
-                ).filter { it.second.isNotEmpty() }
-
-                sections.forEach { (header, list) ->
-                    item(key = "hdr_$header") {
-                        Text(
-                            text = header,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 6.dp, start = 4.dp)
+                if (pinnedBoard.isNotEmpty()) {
+                    item(key = "zin_hdr_pinned") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Pinned",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = "Tùy chọn hiển thị",
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clickable(onClick = onOpenViewOptions)
+                            )
+                        }
+                    }
+                    itemsIndexed(pinnedBoard, key = { idx, t -> "zin_pin_${t.id}_$idx" }) { _, thread ->
+                        val isHighlighted = thread.isSidebarActive || (ui.activeThreadId != null && thread.id == ui.activeThreadId)
+                        OfficialZinConversationRow(
+                            thread = thread,
+                            isHighlighted = isHighlighted,
+                            onClick = { onOpenThread(thread.id) }
                         )
                     }
-                    items(list, key = { it.id }) { thread ->
-                        ThreadDashboardRow(
+                }
+
+                if (conversationsBoard.isNotEmpty()) {
+                    item(key = "zin_hdr_conversations") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 6.dp,
+                                    end = 4.dp,
+                                    top = if (pinnedBoard.isNotEmpty()) 16.dp else 4.dp,
+                                    bottom = 6.dp
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Conversations",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.CreateNewFolder,
+                                contentDescription = "Chọn dự án",
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clickable { showProjectPickerSheet = true }
+                            )
+                        }
+                    }
+                    itemsIndexed(conversationsBoard, key = { idx, t -> "zin_conv_${t.id}_$idx" }) { _, thread ->
+                        val isHighlighted = thread.isSidebarActive || (ui.activeThreadId != null && thread.id == ui.activeThreadId)
+                        OfficialZinConversationRow(
                             thread = thread,
-                            isSelected = thread.id == ui.activeThreadId,
+                            isHighlighted = isHighlighted,
                             onClick = { onOpenThread(thread.id) }
                         )
                     }
                 }
             } else {
-                val byProject = filteredThreads.groupBy { it.projectName ?: "Không có dự án" }
+                val byProject = sortedBoardThreads.groupBy { it.projectName ?: "Không có dự án" }
                 byProject.forEach { (project, list) ->
                     item(key = "proj_$project") {
                         Row(
@@ -766,10 +862,10 @@ fun HomeScreen(
                             Text(project, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                         }
                     }
-                    items(list, key = { it.id }) { thread ->
-                        ThreadDashboardRow(
+                    itemsIndexed(list, key = { idx, t -> "proj_${project}_${t.id}_$idx" }) { _, thread ->
+                        OfficialZinConversationRow(
                             thread = thread,
-                            isSelected = thread.id == ui.activeThreadId,
+                            isHighlighted = thread.isSidebarActive || thread.id == ui.activeThreadId,
                             onClick = { onOpenThread(thread.id) }
                         )
                     }
@@ -1106,9 +1202,11 @@ private fun OfficialAntigravitySidebarDrawer(
     onOpenSettings: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val pinned = threads.filter { it.pinned || (it.isLiveNative && it.statusEnum() == ThreadStatus.RUNNING) }
-    val pinnedIds = pinned.map { it.id }.toSet()
-    val others = threads.filterNot { it.id in pinnedIds }
+    val liveOnly = threads.filter { it.isLiveNative }
+    val source = if (liveOnly.isNotEmpty()) liveOnly else threads
+    val sorted = source.sortedWith(compareBy<ConversationThread>({ !it.pinned }, { it.sidebarOrder }, { -it.updatedAtMs }))
+    val pinned = sorted.filter { it.pinned }
+    val others = sorted.filterNot { it.pinned }
 
     ModalDrawerSheet(
         drawerContainerColor = cs.surface,
@@ -1145,7 +1243,7 @@ private fun OfficialAntigravitySidebarDrawer(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Outlined.Add, null, tint = cs.onSurface, modifier = Modifier.size(17.dp))
-                Text("Cuộc trò chuyện mới", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text("New Conversation", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1163,10 +1261,10 @@ private fun OfficialAntigravitySidebarDrawer(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                         )
                     }
-                    items(pinned, key = { "dr_pin_${it.id}" }) { t ->
+                    itemsIndexed(pinned, key = { idx, t -> "dr_pin_${t.id}_$idx" }) { _, t ->
                         SidebarConversationRow(
                             thread = t,
-                            selected = t.id == activeThreadId,
+                            selected = t.isSidebarActive || t.id == activeThreadId,
                             onClick = { onOpenThread(t.id) }
                         )
                     }
@@ -1181,10 +1279,10 @@ private fun OfficialAntigravitySidebarDrawer(
                             modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)
                         )
                     }
-                    items(others, key = { "dr_conv_${it.id}" }) { t ->
+                    itemsIndexed(others, key = { idx, t -> "dr_conv_${t.id}_$idx" }) { _, t ->
                         SidebarConversationRow(
                             thread = t,
-                            selected = t.id == activeThreadId,
+                            selected = t.isSidebarActive || t.id == activeThreadId,
                             onClick = { onOpenThread(t.id) }
                         )
                     }
@@ -1301,9 +1399,69 @@ private fun SidebarConversationRow(
             FourDotPulseGlyph(color = cs.onSurface, size = 14.dp)
         } else {
             Text(
-                text = formatRelativeTime(thread.updatedAtMs),
-                fontSize = 11.sp,
+                text = thread.ageLabel?.takeIf { it.isNotBlank() } ?: formatRelativeTime(thread.updatedAtMs),
+                fontSize = 11.5.sp,
                 color = cs.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * 1:1 Official Antigravity Zin conversation row (`Pinned` & `Conversations` board):
+ * Single clean line with exact title on left, subtle dark highlight pill when active,
+ * animated 4-dot indicator when running, or compact age (`49m`, `56m`, `3d`, `21h`) on right.
+ */
+@Composable
+private fun OfficialZinConversationRow(
+    thread: ConversationThread,
+    isHighlighted: Boolean,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val status = thread.statusEnum()
+    val isRunning = status == ThreadStatus.RUNNING
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isHighlighted) cs.surfaceVariant.copy(alpha = 0.85f) else Color.Transparent)
+            .then(
+                if (isHighlighted) {
+                    Modifier.border(1.dp, cs.outline.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                } else Modifier
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = thread.title,
+            fontSize = 14.5.sp,
+            fontWeight = if (isHighlighted || isRunning) FontWeight.Medium else FontWeight.Normal,
+            color = if (isHighlighted || isRunning) cs.onSurface else cs.onSurface.copy(alpha = 0.80f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+
+        when (status) {
+            ThreadStatus.NEEDS_YOU -> Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(AgyColors.NeedsYouOrange)
+            )
+            ThreadStatus.RUNNING -> FourDotPulseGlyph(
+                color = cs.onSurface,
+                size = 15.dp
+            )
+            else -> Text(
+                text = thread.ageLabel?.takeIf { it.isNotBlank() } ?: formatRelativeTime(thread.updatedAtMs),
+                fontSize = 12.5.sp,
+                color = cs.onSurfaceVariant.copy(alpha = 0.82f)
             )
         }
     }
@@ -1517,9 +1675,9 @@ private fun ThreadDashboardRow(
 private fun formatRelativeTime(tsMs: Long): String {
     val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0)
     return when {
-        diffSec < 60 -> "vừa xong"
-        diffSec < 3600 -> "${diffSec / 60}p"
-        diffSec < 86400 -> "${diffSec / 3600}g"
-        else -> "${diffSec / 86400}ng"
+        diffSec < 60 -> "now"
+        diffSec < 3600 -> "${diffSec / 60}m"
+        diffSec < 86400 -> "${diffSec / 3600}h"
+        else -> "${diffSec / 86400}d"
     }
 }

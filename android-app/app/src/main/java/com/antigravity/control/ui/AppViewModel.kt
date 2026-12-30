@@ -179,17 +179,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun mergeLiveNativeSessions(sessions: List<ConversationThread>) {
+    private fun mergeLiveNativeSessions(sessions: List<ConversationThread>, replaceOfficialSidebar: Boolean = false) {
         if (sessions.isEmpty()) return
+        val hasSidebarSnapshot = replaceOfficialSidebar || sessions.any { it.sidebarOrder < 9999 }
+        val incomingIds = sessions.map { it.id }.toSet()
+
+        // Once real Antigravity PC sessions arrive, remove the initial demo seed thread
+        app.conversationStore.threads.value
+            .filter { it.projectName == "Demo-Cloud-Workspace" && it.title == "Khởi động Cloud-First Workspace" }
+            .forEach { app.conversationStore.delete(it.id) }
+
+        // If PC sent an authoritative official sidebar snapshot, prune old unlisted pc_native sessions
+        if (hasSidebarSnapshot && sessions.size >= 2) {
+            app.conversationStore.threads.value
+                .filter { it.isLiveNative && it.id !in incomingIds && it.status != "RUNNING" }
+                .forEach { app.conversationStore.delete(it.id) }
+        }
+
         for (incoming in sessions) {
             val existing = app.conversationStore.getById(incoming.id)
+            val usePcPin = hasSidebarSnapshot || incoming.sidebarOrder < 9999 || incoming.pinned
             val merged = incoming.copy(
-                pinned = existing?.pinned ?: incoming.pinned,
+                pinned = if (usePcPin) incoming.pinned else (existing?.pinned ?: incoming.pinned),
                 archived = existing?.archived ?: incoming.archived,
+                sidebarOrder = if (incoming.sidebarOrder < 9999) incoming.sidebarOrder else (existing?.sidebarOrder ?: 9999),
+                ageLabel = incoming.ageLabel ?: existing?.ageLabel,
+                isSidebarActive = incoming.isSidebarActive,
+                messages = if (incoming.messages.isNotEmpty()) incoming.messages else (existing?.messages ?: emptyList()),
+                steps = if (incoming.steps.isNotEmpty()) incoming.steps else (existing?.steps ?: emptyList()),
+                activities = if (incoming.activities.isNotEmpty()) incoming.activities else (existing?.activities ?: emptyList()),
                 isLiveNative = true,
                 sourceKind = "pc_native"
             )
             app.conversationStore.upsert(merged)
+        }
+    }
+
+    fun startNewNativeConversation() {
+        _ui.update { it.copy(activeThreadId = null) }
+        val ws = liveMirrorSocket
+        if (ws != null) {
+            ws.send(app.desktopBridgeClient.buildNewConversationWsPayload())
+            showMessage("Đã mở cuộc trò chuyện mới trên Antigravity zin")
+            return
+        }
+        val onlineDuoPc = settings.value.pairedComputers.firstOrNull { it.isOnline && it.isDuoRelayActive }
+        if (onlineDuoPc != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                app.duoRelayClient.sendEncryptedCommand(
+                    onlineDuoPc,
+                    buildJsonObject { put("type", "new_conversation") },
+                    timeoutMs = 5000L
+                )
+            }
+            showMessage("Đã gửi lệnh New Conversation qua DUO Relay")
         }
     }
 
@@ -201,7 +244,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pc = pc,
             onSnapshot = { list ->
                 if (list.isNotEmpty()) liveMirrorReceivedOverLan = true
-                mergeLiveNativeSessions(list)
+                mergeLiveNativeSessions(list, replaceOfficialSidebar = true)
             },
             onSessionUpdate = { session ->
                 liveMirrorReceivedOverLan = true

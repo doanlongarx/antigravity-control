@@ -216,6 +216,9 @@ data class ConversationThread(
     val nativeConversationId: String? = null,
     val cliConversationId: String? = null,
     val sourceKind: String = "android", // "pc_native" or "android"
+    val sidebarOrder: Int = 9999,
+    val ageLabel: String? = null,
+    val isSidebarActive: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
     val steps: List<StepItem> = emptyList(),
     val activities: List<ActivityItem> = emptyList(),

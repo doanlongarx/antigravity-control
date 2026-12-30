@@ -13,9 +13,9 @@ android {
         applicationId = "com.antigravity.control"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.17.1"
-        buildConfigField("int", "PROTOCOL_VERSION", "14")
+        versionCode = 24
+        versionName = "1.18.0"
+        buildConfigField("int", "PROTOCOL_VERSION", "15")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -658,6 +658,23 @@ test('NativeTranscriptWatcher parses Antigravity steps/focus/activities and publ
   assert.equal(idx.sessions.length, 1);
   assert.equal(idx.sessions[0].liveFocus, 'Pushing v1.11.0 to GitHub and publishing parallel release assets');
 
+  // Verify applySidebarMetadata preserves exact Official Antigravity Zin Pinned/Conversations order & stubs
+  const ordered = nativeWatcher.applySidebarMetadata([
+    { conversationId: convId, title: 'Tạo ứng dụng Antigravity remote cho Android', pinned: true, order: 0, ageText: '49m', isActive: true },
+    { conversationId: 'stub-pin-2', title: 'PJ2: Duo-Remote', pinned: true, order: 1, ageText: '56m', isActive: false },
+    { conversationId: 'stub-conv-1', title: 'PJ3: SteadyKey Parkinson', pinned: false, order: 2, ageText: '21h', isActive: false },
+  ]);
+  assert.equal(ordered.length, 3);
+  assert.equal(ordered[0].title, 'Tạo ứng dụng Antigravity remote cho Android');
+  assert.equal(ordered[0].pinned, true);
+  assert.equal(ordered[0].ageLabel, '49m');
+  assert.equal(ordered[0].isSidebarActive, true);
+  assert.equal(ordered[1].title, 'PJ2: Duo-Remote');
+  assert.equal(ordered[1].pinned, true);
+  assert.equal(ordered[2].title, 'PJ3: SteadyKey Parkinson');
+  assert.equal(ordered[2].pinned, false);
+  assert.equal(ordered[2].ageLabel, '21h');
+
   // Verify pure parser handles completed state cleanly
   const doneSession = parseTranscriptText('done-1', sampleLines.split('\n').slice(0, 1).join('\n'), config);
   assert.equal(doneSession.messages.length, 1);
@@ -698,7 +715,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 14);
+  assert.equal(hb.protocolVersion, 15);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 
