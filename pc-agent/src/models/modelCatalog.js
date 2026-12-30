@@ -370,12 +370,17 @@ export class ModelCatalogService {
       merged = [...cliModels];
       source = 'agy_cli+official_docs';
       // Append any newly announced Google models in official docs not yet in local CLI
+      const existingIds = new Set(cliModels.map((m) => String(m.id || '').toLowerCase()));
       const existingNames = new Set(cliModels.map((m) => m.displayName.toLowerCase()));
       for (const dm of docModels) {
-        const already = Array.from(existingNames).some(
-          (n) => n === dm.displayName.toLowerCase() || n.includes(dm.displayName.toLowerCase())
+        const dmId = String(dm.id || '').toLowerCase();
+        const dmName = dm.displayName.toLowerCase();
+        const already = existingIds.has(dmId) || Array.from(existingNames).some(
+          (n) => n === dmName || n.includes(dmName) || dmName.includes(n)
         );
         if (!already && !/orchestrator/i.test(dm.displayName)) {
+          existingIds.add(dmId);
+          existingNames.add(dmName);
           merged.push({ ...dm, isNew: true });
         }
       }
@@ -385,6 +390,14 @@ export class ModelCatalogService {
     } else {
       merged = this.catalog.models?.length ? this.catalog.models : defaultModelCatalog();
     }
+
+    // Guarantee unique IDs (prevents Compose LazyColumn duplicate-key crash on Android)
+    const dedupMap = new Map();
+    for (const m of merged) {
+      const k = String(m.id || '').toLowerCase();
+      if (k && !dedupMap.has(k)) dedupMap.set(k, m);
+    }
+    merged = Array.from(dedupMap.values());
 
     this.catalog = {
       source,

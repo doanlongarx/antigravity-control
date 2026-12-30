@@ -63,7 +63,7 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, desktopInjector = null, duoRelay = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, desktopInjector = null, duoRelay = null, onQuotaRefreshRequested = null, onQuotaSwitchRequested = null, onQuotaPrefsUpdated = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
@@ -76,6 +76,8 @@ export class DesktopBridgeServer {
     this.desktopInjector = desktopInjector;
     this.duoRelay = duoRelay;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
+    this.onQuotaSwitchRequested = onQuotaSwitchRequested;
+    this.onQuotaPrefsUpdated = onQuotaPrefsUpdated;
     this.onAndroidReplyReceived = onAndroidReplyReceived;
     this.onLivePrefsUpdated = onLivePrefsUpdated;
     this.androidInbox = [];
@@ -361,8 +363,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.18.1',
-        protocolVersion: 15,
+        appVersion: '1.19.0',
+        protocolVersion: 16,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -384,7 +386,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.18.1',
+        appVersion: '1.19.0',
       });
       return;
     }
@@ -440,7 +442,70 @@ export class DesktopBridgeServer {
         await this.quotaStore.refreshFromAgyCli(this.config.bridge?.agyPath || 'agy');
       }
       await this.syncEngine?.publishQuotaSnapshot?.();
-      sendJson(res, 200, this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] });
+      const snap = this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] };
+      this.broadcast({ type: 'quota_update', quota: snap });
+      sendJson(res, 200, snap);
+      return;
+    }
+
+    if (pathname === '/api/quota/switch' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const email = String(body.email || '').trim().toLowerCase();
+        if (!email) {
+          sendJson(res, 400, { ok: false, error: 'Thiếu email tài khoản cần đổi' });
+          return;
+        }
+        const resSwitch = this.onQuotaSwitchRequested
+          ? await this.onQuotaSwitchRequested(email)
+          : { ok: false, error: 'PC không hỗ trợ đổi tài khoản tự động' };
+        const snap = this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] };
+        this.broadcast({ type: 'quota_update', quota: snap });
+        sendJson(res, resSwitch?.ok ? 200 : 500, { ...resSwitch, quota: snap });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/quota/prefs' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        this.quotaStore?.updatePreferences(body);
+        this.onQuotaPrefsUpdated?.(body);
+        await this.syncEngine?.publishQuotaSnapshot?.();
+        const snap = this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] };
+        this.broadcast({ type: 'quota_update', quota: snap });
+        sendJson(res, 200, { ok: true, quota: snap });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/quota/register' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const saved = this.quotaStore?.upsertAccount(body);
+        await this.syncEngine?.publishQuotaSnapshot?.();
+        const snap = this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] };
+        this.broadcast({ type: 'quota_update', quota: snap });
+        sendJson(res, 200, { ok: true, account: saved, quota: snap });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
       return;
     }
 
@@ -459,8 +524,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.18.1',
-          protocolVersion: 15,
+          appVersion: '1.19.0',
+          protocolVersion: 16,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -704,7 +769,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.18.1',
+          appVersion: '1.19.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -792,7 +857,36 @@ export class DesktopBridgeServer {
         livePrefs: this.getLivePrefs(),
         liveDraft: this.desktopInjector?.getStatusSync?.().lastDraft || '',
         pendingChanges,
+        quota: this.quotaStore ? this.quotaStore.getSnapshot() : null,
       });
+      return;
+    }
+
+    if (msg.type === 'quota_switch_account') {
+      const email = String(msg.email || '').trim().toLowerCase();
+      const resSwitch = this.onQuotaSwitchRequested
+        ? await this.onQuotaSwitchRequested(email)
+        : { ok: false, error: 'switch_not_configured' };
+      const snap = this.quotaStore ? this.quotaStore.getSnapshot() : null;
+      send({ type: 'quota_switch_ack', email, ...resSwitch, quota: snap });
+      if (snap) this.broadcast({ type: 'quota_update', quota: snap });
+      return;
+    }
+
+    if (msg.type === 'quota_update_prefs' && msg.prefs) {
+      this.quotaStore?.updatePreferences(msg.prefs);
+      this.onQuotaPrefsUpdated?.(msg.prefs);
+      this.syncEngine?.publishQuotaSnapshot?.();
+      const snap = this.quotaStore ? this.quotaStore.getSnapshot() : null;
+      if (snap) this.broadcast({ type: 'quota_update', quota: snap });
+      return;
+    }
+
+    if (msg.type === 'quota_register_account' && msg.account) {
+      this.quotaStore?.upsertAccount(msg.account);
+      this.syncEngine?.publishQuotaSnapshot?.();
+      const snap = this.quotaStore ? this.quotaStore.getSnapshot() : null;
+      if (snap) this.broadcast({ type: 'quota_update', quota: snap });
       return;
     }
 

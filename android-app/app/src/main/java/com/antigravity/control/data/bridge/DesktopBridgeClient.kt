@@ -261,6 +261,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
         onLiveDraftUpdate: (text: String, source: String) -> Unit = { _, _ -> },
         onPendingChangesUpdate: (PendingReviewChanges) -> Unit = {},
+        onQuotaUpdate: (String) -> Unit = {},
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder()
@@ -296,6 +297,16 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             if (pcPending != null) {
                                 runCatching { json.decodeFromJsonElement<PendingReviewChanges>(pcPending) }
                                     .getOrNull()?.let(onPendingChangesUpdate)
+                            }
+                            val qSnap = obj["quota"]
+                            if (qSnap != null && qSnap.toString() != "null") {
+                                onQuotaUpdate(qSnap.toString())
+                            }
+                        }
+                        "quota_update", "quota_switch_ack" -> {
+                            val qSnap = obj["quota"]
+                            if (qSnap != null && qSnap.toString() != "null") {
+                                onQuotaUpdate(qSnap.toString())
                             }
                         }
                         "native_session_update" -> {
@@ -352,6 +363,14 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
 
     fun buildNewConversationWsPayload(): String = buildJsonObject {
         put("type", "new_conversation")
+    }.toString()
+
+    fun buildQuotaPrefsWsPayload(refreshIntervalSeconds: Int, showClaude: Boolean): String = buildJsonObject {
+        put("type", "quota_update_prefs")
+        put("prefs", buildJsonObject {
+            put("refreshIntervalSeconds", refreshIntervalSeconds.coerceAtLeast(30))
+            put("showClaude", showClaude)
+        })
     }.toString()
 
     fun buildReviewChangesActionWsPayload(action: String, project: String?): String = buildJsonObject {

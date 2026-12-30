@@ -36,6 +36,7 @@ export const DEFAULT_IGNORED_DIRS = new Set([
   '.antigravity-conflict-backup',
   'coverage',
   '.nyc_output',
+  'dist-build',
   // Chromium / Electron / WebView2 runtime profile & cache directories
   'EBWebView',
   'BrowserMetrics',
@@ -66,6 +67,7 @@ export const DEFAULT_IGNORED_FILE_PATTERNS = [
   '.DS_Store',
   'Thumbs.db',
   'desktop.ini',
+  'dist-build-*',
   'LOCK',
   'LOCKFILE',
   'MANIFEST-*',

@@ -50,7 +50,9 @@ class ModelCatalogManager(
     private fun loadSaved(): ModelCatalogSnapshot {
         if (file.exists()) {
             val parsed = runCatching { json.decodeFromString<ModelCatalogSnapshot>(file.readText()) }.getOrNull()
-            if (parsed != null && parsed.models.isNotEmpty()) return parsed
+            if (parsed != null && parsed.models.isNotEmpty()) {
+                return parsed.copy(models = parsed.models.distinctBy { it.id.lowercase() })
+            }
         }
         return ModelCatalogSnapshot(
             source = "builtin",
@@ -98,16 +100,20 @@ class ModelCatalogManager(
             models = officialDocModels
             source = "antigravity.google"
         } else if (models.isNotEmpty() && officialDocModels.isNotEmpty()) {
+            val existingIds = models.map { it.id.lowercase() }.toSet()
             val existingNames = models.map { it.displayName.lowercase() }.toSet()
             val newlyLaunched = officialDocModels.filter { dm ->
-                existingNames.none { it == dm.displayName.lowercase() || it.contains(dm.displayName.lowercase()) } &&
+                dm.id.lowercase() !in existingIds &&
+                    existingNames.none { it == dm.displayName.lowercase() || it.contains(dm.displayName.lowercase()) || dm.displayName.lowercase().contains(it) } &&
                     !dm.displayName.contains("Orchestrator", ignoreCase = true)
             }.map { it.copy(isNew = true) }
             if (newlyLaunched.isNotEmpty()) {
-                models = models + newlyLaunched
+                models = (models + newlyLaunched).distinctBy { it.id.lowercase() }
                 source = "$source+antigravity.google"
             }
         }
+
+        models = models.distinctBy { it.id.lowercase() }
 
         if (models.isEmpty()) {
             models = _catalog.value.models.ifEmpty { builtinModels() }

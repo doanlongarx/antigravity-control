@@ -36,6 +36,17 @@ export function safeProfileKey(email) {
     .replace(/^_+|_+$/g, '') || 'account';
 }
 
+export function isDesktopPlaceholderAccount(acc) {
+  if (!acc) return true;
+  const id = String(acc.id || acc.Id || '').trim().toLowerCase();
+  const email = String(acc.email || acc.Email || '').trim().toLowerCase();
+  const src = String(acc.source || acc.Source || '').trim().toLowerCase();
+  if (id === 'desktop-agy' || id === 'desktop account' || id === 'desktop') return true;
+  if (email === 'desktop (agy)' || email === 'desktop account' || email === 'desktop') return true;
+  if (!email.includes('@') && src.includes('desktop')) return true;
+  return false;
+}
+
 function normalizeBucket(raw) {
   if (!raw) return null;
   const pct = raw.PercentLeft ?? raw.percentLeft ?? (typeof raw.remaining_fraction === 'number' ? Math.round(raw.remaining_fraction * 100) : null);
@@ -82,12 +93,16 @@ export class QuotaStore {
     if (fs.existsSync(this.filePath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+        const accounts = Array.isArray(parsed.accounts)
+          ? parsed.accounts.map(normalizeAccount).filter((a) => !isDesktopPlaceholderAccount(a))
+          : [];
         return {
           autoShowOnHover: Boolean(parsed.autoShowOnHover ?? true),
           showClaude: Boolean(parsed.showClaude ?? false),
           refreshIntervalSeconds: Number(parsed.refreshIntervalSeconds || 120),
-          hiddenAccountIds: Array.isArray(parsed.hiddenAccountIds) ? parsed.hiddenAccountIds : ['desktop account'],
-          accounts: Array.isArray(parsed.accounts) ? parsed.accounts.map(normalizeAccount) : [],
+          activeAccountEmail: String(parsed.activeAccountEmail || '').trim().toLowerCase(),
+          hiddenAccountIds: Array.isArray(parsed.hiddenAccountIds) ? parsed.hiddenAccountIds : ['desktop account', 'desktop-agy'],
+          accounts,
         };
       } catch {
         // fall through to legacy import / default
@@ -104,8 +119,11 @@ export class QuotaStore {
               autoShowOnHover: Boolean(legacy.AutoShowOnHover ?? true),
               showClaude: false,
               refreshIntervalSeconds: Number(legacy.RefreshIntervalSeconds || 120),
-              hiddenAccountIds: Array.isArray(legacy.HiddenAccountIds) ? legacy.HiddenAccountIds : ['desktop account'],
-              accounts: Array.isArray(legacy.Accounts) ? legacy.Accounts.map(normalizeAccount) : [],
+              activeAccountEmail: '',
+              hiddenAccountIds: Array.isArray(legacy.HiddenAccountIds) ? legacy.HiddenAccountIds : ['desktop account', 'desktop-agy'],
+              accounts: Array.isArray(legacy.Accounts)
+                ? legacy.Accounts.map(normalizeAccount).filter((a) => !isDesktopPlaceholderAccount(a))
+                : [],
             };
             this.data = imported;
             this.save();
@@ -122,7 +140,8 @@ export class QuotaStore {
       autoShowOnHover: true,
       showClaude: false,
       refreshIntervalSeconds: 120,
-      hiddenAccountIds: ['desktop account'],
+      activeAccountEmail: '',
+      hiddenAccountIds: ['desktop account', 'desktop-agy'],
       accounts: [],
     };
   }
@@ -134,10 +153,12 @@ export class QuotaStore {
 
   getVisibleAccounts() {
     const hidden = new Set((this.data.hiddenAccountIds || []).map((s) => s.toLowerCase()));
+    const activeLow = String(this.data.activeAccountEmail || '').trim().toLowerCase();
     return (this.data.accounts || [])
-      .filter((a) => !hidden.has(a.id.toLowerCase()))
+      .filter((a) => !isDesktopPlaceholderAccount(a) && !hidden.has(a.id.toLowerCase()))
       .map((a) => ({
         ...a,
+        isActive: Boolean(activeLow && (a.email.toLowerCase() === activeLow || a.id.toLowerCase() === activeLow)),
         geminiWeekly: a.geminiWeekly
           ? { ...a.geminiWeekly, resetText: formatResetCountdown(a.geminiWeekly.resetIso, a.geminiWeekly.resetText) }
           : null,
@@ -150,18 +171,24 @@ export class QuotaStore {
         claude5h: a.claude5h
           ? { ...a.claude5h, resetText: formatResetCountdown(a.claude5h.resetIso, a.claude5h.resetText) }
           : null,
-      }));
+      }))
+      .sort((a, b) => {
+        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+        return a.email.localeCompare(b.email);
+      });
   }
 
   getSnapshot() {
+    const visible = this.getVisibleAccounts();
     return {
       autoShowOnHover: this.data.autoShowOnHover,
       showClaude: this.data.showClaude,
       refreshIntervalSeconds: this.data.refreshIntervalSeconds,
+      activeAccountEmail: this.data.activeAccountEmail || '',
       hiddenAccountIds: this.data.hiddenAccountIds,
       refreshNonce: this.refreshNonce,
-      accounts: this.getVisibleAccounts(),
-      allAccounts: this.data.accounts,
+      accounts: visible,
+      allAccounts: (this.data.accounts || []).filter((a) => !isDesktopPlaceholderAccount(a)),
       updatedAtIso: new Date().toISOString(),
     };
   }
@@ -179,6 +206,7 @@ export class QuotaStore {
       ProfileKey: a.profileKey,
       HasStandaloneProfile: a.hasStandaloneProfile,
       NeedsRelogin: a.needsRelogin,
+      IsActive: Boolean(a.isActive),
       GeminiWeekly: a.geminiWeekly
         ? { PercentLeft: a.geminiWeekly.percentLeft, ResetText: a.geminiWeekly.resetText, ResetIso: a.geminiWeekly.resetIso }
         : null,
@@ -196,6 +224,8 @@ export class QuotaStore {
 
     return {
       accounts,
+      activeAccountEmail: this.data.activeAccountEmail || '',
+      refreshIntervalSeconds: this.data.refreshIntervalSeconds || 120,
       knownEmails: accounts.filter((a) => a.Email.includes('@')).map((a) => ({ Email: a.Email, Name: a.Label })),
       refreshNonce: this.refreshNonce,
     };
@@ -203,6 +233,7 @@ export class QuotaStore {
 
   upsertAccount(partial) {
     const norm = normalizeAccount(partial);
+    if (isDesktopPlaceholderAccount(norm)) return null;
     const idx = this.data.accounts.findIndex((a) => a.id === norm.id);
     if (idx >= 0) {
       const prev = this.data.accounts[idx];
@@ -225,6 +256,25 @@ export class QuotaStore {
     this.data.hiddenAccountIds = (this.data.hiddenAccountIds || []).filter((h) => h.toLowerCase() !== norm.id);
     this.save();
     return this.data.accounts.find((a) => a.id === norm.id);
+  }
+
+  setActiveAccountEmail(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean || !clean.includes('@')) return;
+    this.data.activeAccountEmail = clean;
+    if (!this.data.accounts.some((a) => a.id === clean || a.email.toLowerCase() === clean)) {
+      this.upsertAccount({
+        id: clean,
+        email: clean,
+        label: clean,
+        source: 'Google',
+        profileKey: safeProfileKey(clean),
+        hasStandaloneProfile: true,
+        needsRelogin: false,
+      });
+    } else {
+      this.save();
+    }
   }
 
   removeAccount(id) {
@@ -257,11 +307,33 @@ export class QuotaStore {
   }
 
   /**
-   * Queries local `agy usage --json` to update the active Desktop (agy) account quota in real time.
+   * Queries documented `agy login --status` to identify the exact signed-in Google account on PC.
    */
-  refreshFromAgyCli(agyPath = 'agy') {
+  detectActiveAgyEmail(agyPath = 'agy') {
     return new Promise((resolve) => {
-      execFile(agyPath, ['usage', '--json'], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+      execFile(agyPath, ['login', '--status'], { timeout: 10_000, windowsHide: true }, (_err, stdout, stderr) => {
+        const out = `${stdout || ''}\n${stderr || ''}`;
+        const m = out.match(/Signed in as\s+([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})/i)
+          || out.match(/([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})/);
+        if (m && m[1]) {
+          const email = m[1].trim().toLowerCase();
+          this.data.activeAccountEmail = email;
+          resolve(email);
+        } else {
+          resolve(this.data.activeAccountEmail || null);
+        }
+      });
+    });
+  }
+
+  /**
+   * Queries local `agy usage --json` + `agy login --status` and maps live quota directly onto
+   * the signed-in Google email account (eliminating any fake "Desktop (agy)" placeholder row!).
+   */
+  async refreshFromAgyCli(agyPath = 'agy') {
+    const activeEmail = await this.detectActiveAgyEmail(agyPath);
+    return new Promise((resolve) => {
+      execFile(agyPath, ['usage', '--json'], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
         if (err || !stdout) {
           resolve(null);
           return;
@@ -285,19 +357,27 @@ export class QuotaStore {
             return;
           }
 
-          // Match existing Desktop (agy) email if known, otherwise use "Desktop (agy)"
-          const existingDesktop = this.data.accounts.find(
-            (a) => a.source === 'Desktop (agy)' && a.email.includes('@')
-          );
-          const id = existingDesktop ? existingDesktop.id : 'desktop-agy';
-          const email = existingDesktop ? existingDesktop.email : 'Desktop (agy)';
+          let targetEmail = activeEmail;
+          if (!targetEmail && gW?.reset_time) {
+            const byReset = (this.data.accounts || []).find(
+              (a) => a.email.includes('@') && a.geminiWeekly?.resetIso && a.geminiWeekly.resetIso === gW.reset_time
+            );
+            if (byReset) targetEmail = byReset.email.toLowerCase();
+          }
+          if (!targetEmail) {
+            resolve(null);
+            return;
+          }
 
+          this.data.activeAccountEmail = targetEmail;
+          const existing = (this.data.accounts || []).find((a) => a.id === targetEmail || a.email.toLowerCase() === targetEmail);
           const updated = this.upsertAccount({
-            id,
-            email,
-            label: email,
-            source: 'Desktop (agy)',
-            hasStandaloneProfile: false,
+            id: targetEmail,
+            email: targetEmail,
+            label: existing?.label || targetEmail,
+            source: existing?.source && !existing.source.toLowerCase().includes('desktop') ? existing.source : 'Google',
+            profileKey: existing?.profileKey || safeProfileKey(targetEmail),
+            hasStandaloneProfile: existing?.hasStandaloneProfile ?? true,
             needsRelogin: false,
             geminiWeekly: gW,
             gemini5h: g5,

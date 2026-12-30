@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,7 +80,10 @@ fun ModelPickerSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val models = catalog.models.ifEmpty { ModelCatalogManager.builtinModels() }
+    val models = remember(catalog.models) {
+        (catalog.models.ifEmpty { ModelCatalogManager.builtinModels() })
+            .distinctBy { it.id.lowercase() }
+    }
 
     var pendingModelId by remember(selectedModelId) { mutableStateOf(selectedModelId) }
     var pendingEffort by remember(selectedEffort) { mutableStateOf(selectedEffort) }
@@ -155,7 +159,7 @@ fun ModelPickerSheet(
                     .heightIn(max = 310.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(models, key = { it.id }) { model ->
+                itemsIndexed(models, key = { idx, m -> "${m.id}_$idx" }) { _, model ->
                     val isSelected = activeModel?.id == model.id &&
                         !catalog.liveGeminiApiModels.any { it.equals(pendingModelId, ignoreCase = true) }
                     val effortDisplay = if (isSelected) {

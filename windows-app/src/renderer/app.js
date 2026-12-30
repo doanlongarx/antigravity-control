@@ -436,7 +436,7 @@ function renderQuota(q) {
   const accounts = q.accounts || [];
   const badge = $('quotaNavBadge');
   if (accounts.length > 0) {
-    const first = accounts.find((a) => a.source === 'Desktop (agy)') || accounts[0];
+    const first = accounts.find((a) => a.isActive) || accounts[0];
     const pct = first.gemini5h?.percentLeft ?? first.geminiWeekly?.percentLeft;
     badge.textContent = pct !== undefined && pct !== null ? `${pct}%` : `${accounts.length}`;
     badge.classList.remove('hidden');
@@ -458,16 +458,21 @@ function renderQuota(q) {
   for (const a of accounts) {
     const card = document.createElement('div');
     card.className = 'q-card';
+    if (a.isActive) card.style.borderColor = 'rgba(34,197,94,0.65)';
     card.innerHTML = `
       <div class="q-head">
         <div>
-          <div class="q-email">${escapeHtml(a.email)}</div>
+          <div class="q-email">${a.isActive ? '<span style="color:#4ade80">●</span> ' : ''}${escapeHtml(a.email)}</div>
           <div class="proj-meta">
-            <span class="tag">${escapeHtml(a.source || 'Độc lập')}</span>
-            ${a.plan ? `<span class="tag green">${escapeHtml(a.plan)}</span>` : ''}
+            ${a.isActive ? '<span class="tag green">Đang dùng trên Antigravity</span>' : ''}
+            ${a.plan ? `<span class="tag">${escapeHtml(a.plan)}</span>` : ''}
             ${a.needsRelogin ? '<span class="tag orange">Cần đăng nhập lại</span>' : ''}
           </div>
         </div>
+        ${a.isActive
+          ? '<span class="tag green" style="font-weight:700">✓ Đang hoạt động</span>'
+          : '<button class="btn primary small" data-action="switch">⇄ Đổi nhanh</button>'
+        }
       </div>
       ${renderQuotaMetricHtml('Gemini Weekly Limit', a.geminiWeekly)}
       ${renderQuotaMetricHtml('Gemini 5-Hour Limit', a.gemini5h)}
@@ -476,11 +481,22 @@ function renderQuota(q) {
       <div class="btn-row" style="margin-top:4px;justify-content:space-between">
         <span class="muted small">Cập nhật: ${a.updatedAtIso ? new Date(a.updatedAtIso).toLocaleTimeString('vi-VN') : '—'}</span>
         <div style="display:flex;gap:6px">
-          <button class="btn secondary small" data-action="login">Đăng nhập</button>
+          <button class="btn secondary small" data-action="login">Phiên Google</button>
           <button class="btn danger-outline small" data-action="remove">Xóa</button>
         </div>
       </div>
     `;
+    const swBtn = card.querySelector('[data-action="switch"]');
+    if (swBtn) {
+      swBtn.onclick = async () => {
+        swBtn.disabled = true;
+        swBtn.textContent = 'Đang chuyển…';
+        showToast(`⇄ Đang tự động chuyển Antigravity sang ${a.email}…`);
+        const res = await window.antigravityWin.quotaSwitchAccount(a.email);
+        if (res?.state) renderState(res.state);
+        showToast(res?.ok ? `✓ ${res.message || `Đã chuyển sang ${a.email}`}` : `⚠ ${res?.error || 'Đổi tài khoản thất bại'}`);
+      };
+    }
     card.querySelector('[data-action="login"]').onclick = () => {
       window.antigravityWin.quotaAddAccount(a.email);
     };

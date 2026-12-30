@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -29,7 +32,9 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,9 +75,12 @@ fun QuotaScreen(
     accounts: List<QuotaAccount>,
     settings: AppSettings,
     isRefreshing: Boolean,
+    switchingEmail: String? = null,
     isScanningLaptops: Boolean,
     discoveredHosts: List<DiscoveredQuotaHost>,
     onRefreshAll: () -> Unit,
+    onSwitchAccount: (String) -> Unit = {},
+    onChangeRefreshInterval: (Int) -> Unit = {},
     onScanLaptops: () -> Unit,
     onSyncFromHost: (host: String, port: Int) -> Unit,
     onSyncFromDrive: () -> Unit,
@@ -140,7 +148,10 @@ fun QuotaScreen(
             0 -> QuotaAccountsTab(
                 accounts = accounts,
                 settings = settings,
+                switchingEmail = switchingEmail,
                 onRefreshAll = onRefreshAll,
+                onSwitchAccount = onSwitchAccount,
+                onChangeRefreshInterval = onChangeRefreshInterval,
                 onSyncFromDrive = onSyncFromDrive,
                 onGoToSyncTab = { selectedTab = 1 },
                 onRemoveAccount = onRemoveAccount,
@@ -164,7 +175,10 @@ fun QuotaScreen(
 private fun QuotaAccountsTab(
     accounts: List<QuotaAccount>,
     settings: AppSettings,
+    switchingEmail: String?,
     onRefreshAll: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onChangeRefreshInterval: (Int) -> Unit,
     onSyncFromDrive: () -> Unit,
     onGoToSyncTab: () -> Unit,
     onRemoveAccount: (String) -> Unit,
@@ -172,14 +186,23 @@ private fun QuotaAccountsTab(
     onToggleShowClaude: (Boolean) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val intervalOptions = listOf(
+        30 to "30s",
+        60 to "1p",
+        120 to "2p",
+        300 to "5p",
+        600 to "10p",
+        900 to "15p",
+        1800 to "30p"
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Controls card: Pinned Notification + Home Widget info + Show Claude
-        item {
+        // Controls card: Refresh Interval + Pinned Notification + Show Claude
+        item(key = "quota_controls_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,6 +212,37 @@ private fun QuotaAccountsTab(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Configurable Quota refresh interval (2-way synced with PC!)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Outlined.Schedule, contentDescription = null, tint = cs.primary, modifier = Modifier.size(17.dp))
+                        Text("Thời gian tự làm mới Quota (PC ↔ Android)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        intervalOptions.forEach { (sec, label) ->
+                            val selected = settings.quotaRefreshIntervalSeconds == sec
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) cs.primary else cs.surfaceVariant)
+                                    .border(1.dp, if (selected) cs.primary else cs.outline, RoundedCornerShape(9.dp))
+                                    .clickable { onChangeRefreshInterval(sec) }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else cs.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -216,7 +270,7 @@ private fun QuotaAccountsTab(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Outlined.Widgets, contentDescription = null, tint = AgyColors.ConnectedGreen, modifier = Modifier.size(17.dp))
                     Text(
-                        text = "Widget màn hình chính: Nhấn giữ màn hình chính Android → Tiện ích → Antigravity Quota.",
+                        text = "Widget màn hình chính: Nhấn giữ màn hình chính → Tiện ích → Antigravity Quota.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -225,7 +279,7 @@ private fun QuotaAccountsTab(
         }
 
         if (accounts.isEmpty()) {
-            item {
+            item(key = "quota_empty_card") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -253,15 +307,18 @@ private fun QuotaAccountsTab(
                 }
             }
         } else {
-            items(accounts, key = { it.id }) { acc ->
+            itemsIndexed(accounts, key = { idx, acc -> "quota_${acc.id}_$idx" }) { _, acc ->
                 QuotaAccountCard(
                     account = acc,
                     showClaude = settings.showClaudeQuota,
+                    isSwitchingThis = switchingEmail != null && switchingEmail.equals(acc.email, ignoreCase = true),
+                    isAnySwitching = switchingEmail != null,
+                    onSwitch = { onSwitchAccount(acc.email) },
                     onRemove = { onRemoveAccount(acc.id) }
                 )
             }
 
-            item {
+            item(key = "quota_actions_footer") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(onClick = onRefreshAll, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
                         Icon(Icons.Outlined.Refresh, contentDescription = null)
@@ -283,6 +340,9 @@ private fun QuotaAccountsTab(
 private fun QuotaAccountCard(
     account: QuotaAccount,
     showClaude: Boolean,
+    isSwitchingThis: Boolean,
+    isAnySwitching: Boolean,
+    onSwitch: () -> Unit,
     onRemove: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -290,25 +350,52 @@ private fun QuotaAccountCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(cs.surface)
-            .border(1.dp, cs.outline, RoundedCornerShape(16.dp))
+            .background(if (account.isActive) AgyColors.ConnectedGreen.copy(alpha = 0.08f) else cs.surface)
+            .border(
+                width = if (account.isActive) 1.4.dp else 1.dp,
+                color = if (account.isActive) AgyColors.ConnectedGreen.copy(alpha = 0.7f) else cs.outline,
+                shape = RoundedCornerShape(16.dp)
+            )
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(account.email, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 3.dp)) {
-                    SmallTag(account.source, cs.primary)
+                    if (account.isActive) {
+                        SmallTag("● Đang dùng (Antigravity Zin)", AgyColors.ConnectedGreen)
+                    }
                     if (!account.plan.isNullOrBlank()) {
-                        SmallTag(account.plan, AgyColors.ConnectedGreen)
+                        SmallTag(account.plan, cs.primary)
                     }
                     if (account.needsRelogin) {
                         SmallTag("Cần đăng nhập lại trên PC", AgyColors.NeedsYouOrange)
                     }
                 }
             }
-            IconButton(onClick = onRemove) {
+
+            if (!account.isActive) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isAnySwitching) cs.surfaceVariant else cs.primary)
+                        .clickable(enabled = !isAnySwitching, onClick = onSwitch)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isSwitchingThis) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = Color.White)
+                        Text("Đang đổi…", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Outlined.SwapHoriz, contentDescription = "Đổi nhanh tài khoản", tint = Color.White, modifier = Modifier.size(15.dp))
+                        Text("Đổi nhanh", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Outlined.Delete, contentDescription = "Xóa", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
         }

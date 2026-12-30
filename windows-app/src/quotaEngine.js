@@ -1,5 +1,33 @@
 const { BrowserWindow } = require('electron');
 const http = require('node:http');
+const { execFile, spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+function resolveAgyExe(configuredPath = '') {
+  const t = String(configuredPath || '').trim();
+  if (t && t !== 'agy' && fs.existsSync(t)) return t;
+  const cands = process.platform === 'win32'
+    ? [
+        path.join(os.homedir(), '.gemini', 'bin', 'agy.exe'),
+        path.join(os.homedir(), '.gemini', 'bin', 'agy.cmd'),
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'antigravity', 'bin', 'agy.exe'),
+      ]
+    : [path.join(os.homedir(), '.gemini', 'bin', 'agy'), '/usr/local/bin/agy'];
+  for (const c of cands) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return t || 'agy';
+}
+
+function execAgy(agyExe, args, timeoutMs = 15_000) {
+  return new Promise((resolve) => {
+    execFile(agyExe, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      resolve({ ok: !err, code: err?.code ?? 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
+  });
+}
 
 /**
  * Standalone Multi-Account Antigravity Quota Monitor for Windows (Electron):
@@ -16,6 +44,8 @@ class StandaloneQuotaRunner {
     this.onUpdated = onUpdated;
     this.log = log || (() => {});
     this.isRefreshing = false;
+    this.isSwitching = false;
+    this.switchingEmail = '';
     this.timer = null;
     this.legacyServers = [];
   }
@@ -203,18 +233,292 @@ class StandaloneQuotaRunner {
     });
   }
 
+  /**
+   * Automatically switches the active Google account in official Antigravity (`agy` CLI + shared server)
+   * using the account's persisted isolated Electron partition (`persist:quota-<safe_email>`).
+   * - After first sign-in: 100% silent & automatic (zero confirmation dialogs!).
+   * - If the account has never signed in on PC yet: reveals the Google sign-in window once and saves forever.
+   */
+  async switchAccount(targetEmail) {
+    const email = String(targetEmail || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      return { ok: false, error: 'Email tài khoản Google không hợp lệ' };
+    }
+    if (this.isSwitching) {
+      return { ok: false, error: `Đang chuyển sang ${this.switchingEmail || 'tài khoản khác'}, vui lòng đợi vài giây…` };
+    }
+
+    this.isSwitching = true;
+    this.switchingEmail = email;
+    const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
+    this.log('INFO', 'AccountSwitch', `Bắt đầu chuyển nhanh tài khoản Antigravity sang ${email}…`);
+
+    try {
+      const currentEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
+      if (currentEmail && currentEmail.toLowerCase() === email) {
+        this.quotaStore.setActiveAccountEmail(email);
+        await this.quotaStore.refreshFromAgyCli(agyExe);
+        this.onUpdated?.();
+        return {
+          ok: true,
+          alreadyActive: true,
+          activeAccountEmail: email,
+          message: `Antigravity zin đang dùng sẵn tài khoản ${email}`,
+        };
+      }
+
+      const existing = (this.quotaStore.data.accounts || []).find(
+        (a) => a.email.toLowerCase() === email || a.id.toLowerCase() === email
+      );
+      const profileKey = existing?.profileKey || email.replace(/[^a-z0-9._-]+/g, '_');
+      const partition = this.partitionFor(profileKey);
+
+      // 1. Clean sign-out via documented CLI
+      await execAgy(agyExe, ['logout'], 10_000);
+
+      // 2. Start documented `agy login --no-browser` and complete official Google OAuth in saved partition
+      const loginOk = await this._completeAgyOAuthInPartition(agyExe, email, partition, Boolean(existing?.hasStandaloneProfile));
+
+      // 3. Verify active email & restart shared Antigravity server so IDE/CLI pick up the new account immediately
+      const verifiedEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
+      if (loginOk || (verifiedEmail && verifiedEmail.toLowerCase() === email)) {
+        const finalEmail = (verifiedEmail || email).toLowerCase();
+        this.quotaStore.setActiveAccountEmail(finalEmail);
+        this.quotaStore.upsertAccount({
+          id: finalEmail,
+          email: finalEmail,
+          label: existing?.label || finalEmail,
+          source: existing?.source && !existing.source.toLowerCase().includes('desktop') ? existing.source : 'Độc lập',
+          profileKey,
+          hasStandaloneProfile: true,
+          needsRelogin: false,
+        });
+        await execAgy(agyExe, ['server', 'restart'], 12_000);
+        await this.quotaStore.refreshFromAgyCli(agyExe);
+        this.log('INFO', 'AccountSwitch', `✓ Đã chuyển Antigravity sang ${finalEmail} thành công!`);
+        this.onUpdated?.();
+        return {
+          ok: true,
+          activeAccountEmail: finalEmail,
+          message: `Đã chuyển tài khoản Antigravity sang ${finalEmail}`,
+        };
+      }
+
+      this.log('WARN', 'AccountSwitch', `Chuyển tài khoản sang ${email} chưa hoàn tất (cần xác thực Google lần đầu).`);
+      return {
+        ok: false,
+        error: `Không thể tự động hoàn tất đăng nhập ${email}. Hãy đăng nhập 1 lần trong cửa sổ Google để lưu phiên.`,
+      };
+    } catch (err) {
+      this.log('ERROR', 'AccountSwitch', `Lỗi chuyển tài khoản: ${err.message}`);
+      return { ok: false, error: err.message };
+    } finally {
+      this.isSwitching = false;
+      this.switchingEmail = '';
+    }
+  }
+
+  _completeAgyOAuthInPartition(agyExe, email, partition, hasSavedSession) {
+    return new Promise((resolve) => {
+      let finished = false;
+      let win = null;
+      let oauthStarted = false;
+      let codeSubmitted = false;
+      let child = null;
+
+      const finish = (ok) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(overallTimer);
+        if (win && !win.isDestroyed()) {
+          try { win.destroy(); } catch { /* ignore */ }
+        }
+        if (child && !child.killed) {
+          try { child.kill(); } catch { /* ignore */ }
+        }
+        resolve(ok);
+      };
+
+      const overallTimer = setTimeout(() => finish(false), hasSavedSession ? 55_000 : 120_000);
+
+      try {
+        child = spawn(agyExe, ['login', '--no-browser'], {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch {
+        finish(false);
+        return;
+      }
+
+      let combinedOut = '';
+      const inspectOutput = (chunk) => {
+        const txt = chunk.toString('utf8');
+        combinedOut += txt;
+        if (/successfully signed in|signed in as|authentication complete/i.test(txt)) {
+          setTimeout(() => finish(true), 400);
+          return;
+        }
+        if (!oauthStarted) {
+          const m = combinedOut.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i)
+            || combinedOut.match(/https:\/\/[^\s"'<>]+oauth[^\s"'<>]*/i);
+          if (m && m[0]) {
+            oauthStarted = true;
+            let authUrl = m[0].replace(/[).,;]+$/, '');
+            if (!/[?&]login_hint=/i.test(authUrl)) {
+              authUrl += (authUrl.includes('?') ? '&' : '?') + `login_hint=${encodeURIComponent(email)}`;
+            }
+            this._driveOAuthWindow(authUrl, email, partition, hasSavedSession, {
+              onWindowCreated: (w) => { win = w; },
+              onCodeCaptured: (code) => {
+                if (codeSubmitted || !code || !child?.stdin?.writable) return;
+                codeSubmitted = true;
+                try {
+                  child.stdin.write(`${code}\n`);
+                } catch { /* ignore */ }
+              },
+              onCallbackCompleted: () => {
+                // Localhost callback handled directly by agy login; give process a moment to save token
+                setTimeout(() => { if (!finished) finish(true); }, 2500);
+              },
+              onClosedEarly: () => {
+                setTimeout(() => { if (!finished) finish(false); }, 1200);
+              },
+            });
+          }
+        }
+      };
+
+      child.stdout.on('data', inspectOutput);
+      child.stderr.on('data', inspectOutput);
+      child.on('exit', (code) => {
+        finish(code === 0);
+      });
+      child.on('error', () => finish(false));
+    });
+  }
+
+  _driveOAuthWindow(authUrl, email, partition, startHidden, callbacks) {
+    const win = new BrowserWindow({
+      width: 540,
+      height: 680,
+      show: !startHidden,
+      title: `Chuyển tài khoản Antigravity — ${email}`,
+      backgroundColor: '#090A0D',
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    callbacks.onWindowCreated?.(win);
+
+    const checkUrlForCodeOrCallback = (urlStr) => {
+      if (!urlStr) return false;
+      try {
+        const u = new URL(urlStr);
+        const code = u.searchParams.get('code');
+        if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+          if (code) callbacks.onCodeCaptured?.(code);
+          callbacks.onCallbackCompleted?.();
+          return true;
+        }
+        if (code && /approval|callback|oauth/i.test(u.pathname)) {
+          callbacks.onCodeCaptured?.(code);
+          return true;
+        }
+      } catch { /* ignore */ }
+      return false;
+    };
+
+    win.webContents.on('will-redirect', (_ev, url) => checkUrlForCodeOrCallback(url));
+    win.webContents.on('did-navigate', (_ev, url) => checkUrlForCodeOrCallback(url));
+
+    const autoScript = `
+      (function() {
+        try {
+          var email = ${JSON.stringify(email)};
+          // 1. Check if password or 2FA challenge is requested -> needs one-time user interaction
+          var pwd = document.querySelector('input[type="password"]:not([aria-hidden="true"])');
+          var totp = document.querySelector('input[name="totpPin"], input[type="tel"]');
+          if ((pwd && pwd.offsetParent !== null) || (totp && totp.offsetParent !== null)) {
+            return { action: 'needs_user' };
+          }
+          // 2. Check if Google displayed a copyable authorization code (out-of-band / manual copy flow)
+          var codeInput = document.querySelector('textarea, input[readonly], code');
+          if (codeInput) {
+            var val = (codeInput.value || codeInput.textContent || '').trim();
+            if (/^4\\/[0-9A-Za-z_\\-]{20,}$/.test(val)) {
+              return { action: 'code', code: val };
+            }
+          }
+          // 3. Auto-select exact target Google account on Account Chooser
+          var acct = document.querySelector('[data-identifier="' + email + '"], [data-email="' + email + '"]');
+          if (acct) {
+            acct.click();
+            return { action: 'clicked_account' };
+          }
+          // 4. Auto-confirm already-authorized Continue / Allow button
+          var approveBtn = document.querySelector('#submit_approve_access');
+          if (approveBtn && !approveBtn.disabled) {
+            approveBtn.click();
+            return { action: 'clicked_approve' };
+          }
+          var btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+          for (var i = 0; i < btns.length; i++) {
+            var t = (btns[i].innerText || '').trim().toLowerCase();
+            if (t === 'continue' || t === 'tiếp tục' || t === 'allow' || t === 'cho phép') {
+              btns[i].click();
+              return { action: 'clicked_continue' };
+            }
+          }
+          return { action: 'idle' };
+        } catch (e) { return { action: 'err' }; }
+      })();
+    `;
+
+    const runStep = async () => {
+      if (win.isDestroyed()) return;
+      const curUrl = win.webContents.getURL();
+      if (checkUrlForCodeOrCallback(curUrl)) return;
+      try {
+        const res = await win.webContents.executeJavaScript(autoScript, true);
+        if (res?.action === 'code' && res.code) {
+          callbacks.onCodeCaptured?.(res.code);
+        } else if (res?.action === 'needs_user') {
+          if (!win.isVisible()) {
+            win.show();
+            win.focus();
+          }
+        }
+      } catch { /* page navigating */ }
+    };
+
+    const stepTimer = setInterval(runStep, 1200);
+    win.webContents.on('did-finish-load', () => setTimeout(runStep, 600));
+    win.on('closed', () => {
+      clearInterval(stepTimer);
+      callbacks.onClosedEarly?.();
+    });
+
+    win.loadURL(authUrl).catch(() => {});
+  }
+
   async refreshAll() {
     if (this.isRefreshing) return this.quotaStore.getSnapshot();
     this.isRefreshing = true;
     try {
       this.quotaStore.bumpRefreshNonce();
-      // 1. Live refresh Desktop (agy usage --json)
-      const desktopRes = await this.quotaStore.refreshFromAgyCli(this.config.bridge?.agyPath || 'agy');
-      if (desktopRes) {
+      const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
+      // 1. Live refresh active account via documented `agy login --status` + `agy usage --json`
+      const activeRes = await this.quotaStore.refreshFromAgyCli(agyExe);
+      if (activeRes) {
         this.log(
           'INFO',
           'Quota',
-          `Desktop (agy): Weekly ${desktopRes.geminiWeekly?.percentLeft ?? '—'}% · 5h ${desktopRes.gemini5h?.percentLeft ?? '—'}%`
+          `Tài khoản đang dùng (${activeRes.email}): Weekly ${activeRes.geminiWeekly?.percentLeft ?? '—'}% · 5h ${activeRes.gemini5h?.percentLeft ?? '—'}%`
         );
       }
 
@@ -235,13 +539,14 @@ class StandaloneQuotaRunner {
 
   startPeriodicRefresh() {
     this.stopPeriodicRefresh();
-    const intervalMs = Math.max(60, this.quotaStore.data.refreshIntervalSeconds || 120) * 1000;
+    const intervalMs = Math.max(30, this.quotaStore.data.refreshIntervalSeconds || 120) * 1000;
     this.timer = setInterval(() => {
       this.refreshAll();
     }, intervalMs);
-    // Initial Desktop CLI refresh right after boot
+    // Initial live CLI active-account + quota refresh right after boot
     setTimeout(() => {
-      this.quotaStore.refreshFromAgyCli(this.config.bridge?.agyPath || 'agy').then(() => this.onUpdated?.());
+      const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
+      this.quotaStore.refreshFromAgyCli(agyExe).then(() => this.onUpdated?.());
     }, 1500);
   }
 

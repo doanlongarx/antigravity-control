@@ -80,6 +80,7 @@ data class UiState(
     val unlockedPcIds: Set<String> = emptySet(),
     val prefilledPrompt: String = "",
     val isRefreshingQuota: Boolean = false,
+    val switchingQuotaEmail: String? = null,
     val isScanningLaptops: Boolean = false,
     val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList(),
     val isRefreshingModels: Boolean = false,
@@ -120,6 +121,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSentDraftMs = 0L
     private var draftSendJob: Job? = null
     private var liveDrivePollerJob: Job? = null
+    private var quotaRefreshLoopJob: Job? = null
     private var terminalSocket: WebSocket? = null
     private var terminalRunId: String? = null
     private var cloudCommandJob: Job? = null
@@ -156,6 +158,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         startLiveMirrorPoller()
+        startPeriodicQuotaRefreshLoop()
     }
 
     private fun mergeDiscoveredComputers(discovered: List<PairedComputer>) {
@@ -266,6 +269,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onPendingChangesUpdate = { pending ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
                 _ui.update { it.copy(pendingReviewChanges = pending) }
+            },
+            onQuotaUpdate = { rawQuotaJson ->
+                val remoteInterval = app.quotaRepository.ingestQuotaSnapshotJson(rawQuotaJson)
+                if (remoteInterval != null && remoteInterval >= 30 && remoteInterval != settings.value.quotaRefreshIntervalSeconds) {
+                    app.prefs.update { it.copy(quotaRefreshIntervalSeconds = remoteInterval) }
+                    startPeriodicQuotaRefreshLoop()
+                }
+                syncQuotaSurfaces()
             },
             onClosed = {
                 if (liveMirrorPcId == pc.id) {
@@ -510,6 +521,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         liveDrivePollerJob?.cancel()
+        quotaRefreshLoopJob?.cancel()
         liveMirrorSocket?.close(1000, "ViewModel cleared")
         liveMirrorSocket = null
         super.onCleared()
@@ -799,6 +811,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { profile ->
                 val label = profile.name.ifBlank { profile.email }
                 showMessage("Đăng nhập Google (OIDC) thành công: $label (${profile.email})")
+                if (profile.email.contains("@")) {
+                    registerSignedInAccountToQuota(profile.email, label)
+                }
                 syncWithGoogleDrive()
             }.onFailure { err ->
                 showMessage("Lỗi xác thực Google OIDC: ${err.message}")
@@ -2299,7 +2314,130 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val acc = app.quotaRepository.ingestStandaloneWebPayload(rawJson)
         if (acc != null) {
             syncQuotaSurfaces()
-            showMessage("Đã đọc Quota từ Web: ${acc.email} (5h: ${acc.gemini5h?.percentLeft ?: "-"}%, Tuần: ${acc.geminiWeekly?.percentLeft ?: "-"}%)")
+            showMessage("Đã lưu & đồng bộ Quota: ${acc.email} (5h: ${acc.gemini5h?.percentLeft ?: "-"}%, Tuần: ${acc.geminiWeekly?.percentLeft ?: "-"}%)")
+            registerAccountOnPcAsync(acc)
+        }
+    }
+
+    private fun registerSignedInAccountToQuota(email: String, label: String) {
+        val clean = email.trim().lowercase()
+        if (!clean.contains("@")) return
+        val acc = QuotaAccount(
+            id = clean,
+            email = clean,
+            label = label.ifBlank { clean },
+            source = "Android Google",
+            updatedAtIso = java.time.Instant.now().toString()
+        )
+        app.quotaRepository.mergeAccounts(listOf(acc))
+        syncQuotaSurfaces()
+        registerAccountOnPcAsync(acc)
+    }
+
+    private fun registerAccountOnPcAsync(acc: QuotaAccount) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            if (onlinePc != null && !onlinePc.isDuoRelayActive) {
+                app.quotaRepository.registerAccountToPc(onlinePc.activeBaseUrl(), onlinePc.token, acc)
+            } else if (onlinePc != null && onlinePc.isDuoRelayActive) {
+                app.duoRelayClient.sendEncryptedCommand(
+                    onlinePc,
+                    buildJsonObject {
+                        put("type", "quota_register_account")
+                        put("account", buildJsonObject {
+                            put("id", acc.id)
+                            put("email", acc.email)
+                            put("label", acc.label)
+                            put("source", acc.source)
+                            if (!acc.plan.isNullOrBlank()) put("plan", acc.plan)
+                        })
+                    },
+                    timeoutMs = 8000L
+                )
+            }
+        }
+    }
+
+    fun switchQuotaAccount(email: String) {
+        val clean = email.trim().lowercase()
+        if (clean.isBlank() || _ui.value.switchingQuotaEmail != null) return
+        viewModelScope.launch {
+            _ui.update { it.copy(switchingQuotaEmail = clean) }
+            showMessage("⇄ Đang tự động chuyển Antigravity zin sang $clean…")
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            val resultMsg = when {
+                onlinePc != null && !onlinePc.isDuoRelayActive -> {
+                    val res = app.quotaRepository.switchAccountOnPc(onlinePc.activeBaseUrl(), onlinePc.token, clean)
+                    res.fold(
+                        onSuccess = { msg -> "✓ $msg" },
+                        onFailure = { err -> "⚠️ Đổi tài khoản thất bại: ${err.message}" }
+                    )
+                }
+                onlinePc != null && onlinePc.isDuoRelayActive -> {
+                    val resp = app.duoRelayClient.sendEncryptedCommand(
+                        onlinePc,
+                        buildJsonObject {
+                            put("type", "quota_switch_account")
+                            put("email", clean)
+                        },
+                        timeoutMs = 55_000L
+                    )
+                    val qElem = resp?.get("quota")?.toString()
+                    if (!qElem.isNullOrBlank() && qElem != "null") {
+                        app.quotaRepository.ingestQuotaSnapshotJson(qElem)
+                    }
+                    if (resp?.get("ok")?.jsonPrimitive?.content == "true") {
+                        "✓ Đã chuyển tài khoản Antigravity zin sang $clean qua Internet!"
+                    } else {
+                        "⚠️ ${resp?.get("error")?.jsonPrimitive?.content ?: "Không thể chuyển tài khoản qua DUO Relay"}"
+                    }
+                }
+                else -> "⚠️ Máy tính Windows đang ngoại tuyến — hãy bật PC để đổi tài khoản Antigravity zin."
+            }
+            syncQuotaSurfaces()
+            _ui.update { it.copy(switchingQuotaEmail = null) }
+            showMessage(resultMsg)
+        }
+    }
+
+    fun updateQuotaRefreshInterval(seconds: Int) {
+        val clean = seconds.coerceIn(30, 3600)
+        app.prefs.update { it.copy(quotaRefreshIntervalSeconds = clean) }
+        startPeriodicQuotaRefreshLoop()
+        val label = if (clean < 60) "${clean} giây" else "${clean / 60} phút"
+        showMessage("Đã đặt tự làm mới Quota mỗi $label (đồng bộ PC & Android)")
+
+        liveMirrorSocket?.send(
+            app.desktopBridgeClient.buildQuotaPrefsWsPayload(clean, settings.value.showClaudeQuota)
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            if (onlinePc != null && !onlinePc.isDuoRelayActive) {
+                app.quotaRepository.pushQuotaPrefsToPc(onlinePc.activeBaseUrl(), onlinePc.token, clean, settings.value.showClaudeQuota)
+            } else if (onlinePc != null && onlinePc.isDuoRelayActive) {
+                app.duoRelayClient.sendEncryptedCommand(
+                    onlinePc,
+                    buildJsonObject {
+                        put("type", "quota_update_prefs")
+                        put("prefs", buildJsonObject {
+                            put("refreshIntervalSeconds", clean)
+                            put("showClaude", settings.value.showClaudeQuota)
+                        })
+                    },
+                    timeoutMs = 5000L
+                )
+            }
+        }
+    }
+
+    private fun startPeriodicQuotaRefreshLoop() {
+        quotaRefreshLoopJob?.cancel()
+        val intervalMs = settings.value.quotaRefreshIntervalSeconds.coerceAtLeast(30) * 1000L
+        quotaRefreshLoopJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(intervalMs)
+                runCatching { refreshQuotaAll(silent = true, forcePcRefresh = false) }
+            }
         }
     }
 
@@ -2322,6 +2460,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleShowClaudeQuota(enabled: Boolean) {
         app.prefs.update { it.copy(showClaudeQuota = enabled) }
         syncQuotaSurfaces()
+        liveMirrorSocket?.send(
+            app.desktopBridgeClient.buildQuotaPrefsWsPayload(settings.value.quotaRefreshIntervalSeconds, enabled)
+        )
     }
 
     private fun syncQuotaSurfaces() {

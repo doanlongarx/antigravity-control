@@ -180,14 +180,14 @@ async function initEngine() {
       nativeWindowTitle: desktopInjector?.getStatusSync?.().nativeWindowTitle || null,
       livePrefs: bridgeServer ? bridgeServer.getLivePrefs() : (config.livePrefs || {}),
       appVersion: pkg.version,
-      protocolVersion: 15,
+      protocolVersion: 16,
     }),
     onCommand: async (cmd) => {
       if (cmd.type === 'ping') {
         return {
           deviceName: config.deviceName,
           appVersion: pkg.version,
-          protocolVersion: 15,
+          protocolVersion: 16,
           nativeWindowOpen: Boolean(desktopInjector?.getStatusSync?.().nativeWindowOpen),
           rdpEnabled: Boolean(cachedRdpState?.enabled),
           tunnelUrl: internetTunnel?.tunnelUrl || null,
@@ -196,6 +196,25 @@ async function initEngine() {
       if (cmd.type === 'new_conversation') {
         const r = await desktopInjector?.triggerNewConversation?.();
         return { ok: Boolean(r?.ok), error: r?.error || null };
+      }
+      if (cmd.type === 'quota_switch_account') {
+        const r = await quotaRunner?.switchAccount(cmd.email);
+        return { ...(r || { ok: false }), quota: quotaStore?.getSnapshot?.() || null };
+      }
+      if (cmd.type === 'quota_update_prefs' && cmd.prefs) {
+        quotaStore?.updatePreferences(cmd.prefs);
+        if (cmd.prefs.refreshIntervalSeconds !== undefined) quotaRunner?.startPeriodicRefresh();
+        syncEngine?.publishQuotaSnapshot?.();
+        updateTrayIconAndMenu();
+        notifyRendererState();
+        return { ok: true, quota: quotaStore?.getSnapshot?.() || null };
+      }
+      if (cmd.type === 'quota_register_account' && cmd.account) {
+        quotaStore?.upsertAccount(cmd.account);
+        syncEngine?.publishQuotaSnapshot?.();
+        updateTrayIconAndMenu();
+        notifyRendererState();
+        return { ok: true, quota: quotaStore?.getSnapshot?.() || null };
       }
       if (cmd.type === 'live_prefs' && cmd.prefs) {
         const saved = bridgeServer
@@ -306,6 +325,7 @@ async function initEngine() {
     domScript: quotaDomMod.QUOTA_DOM_EXTRACTOR_JS,
     onUpdated: () => {
       syncEngine?.publishQuotaSnapshot?.();
+      bridgeServer?.broadcast?.({ type: 'quota_update', quota: quotaStore?.getSnapshot?.() });
       updateTrayIconAndMenu();
       notifyRendererState();
     },
@@ -396,6 +416,19 @@ async function startBridgeServer() {
       desktopInjector,
       duoRelay,
       onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
+      onQuotaSwitchRequested: async (email) => {
+        const r = await quotaRunner?.switchAccount(email);
+        updateTrayIconAndMenu();
+        notifyRendererState();
+        return r;
+      },
+      onQuotaPrefsUpdated: (patch) => {
+        if (patch?.refreshIntervalSeconds !== undefined) {
+          quotaRunner?.startPeriodicRefresh();
+        }
+        updateTrayIconAndMenu();
+        notifyRendererState();
+      },
       onAndroidReplyReceived: (entry) => {
         pushLog('INFO', 'LiveMirror', `Nhận lệnh từ Android [${entry.projectName || 'Chung'}]: ${entry.prompt.slice(0, 80)}`);
         notifyRendererState();
@@ -469,8 +502,8 @@ async function restartWatcherAndSync() {
 function pickPrimaryQuotaPercent() {
   const accounts = quotaStore?.getVisibleAccounts() || [];
   if (!accounts.length) return null;
-  const desktop = accounts.find((a) => a.source === 'Desktop (agy)');
-  const primary = desktop || accounts[0];
+  const active = accounts.find((a) => a.isActive);
+  const primary = active || accounts[0];
   return primary?.gemini5h?.percentLeft ?? primary?.geminiWeekly?.percentLeft ?? null;
 }
 
@@ -602,11 +635,17 @@ function createWindow(startHidden = false) {
   });
 }
 
+function computeTrayPopupHeight() {
+  const count = (quotaStore?.getVisibleAccounts() || []).length;
+  const rowsHeight = Math.max(1, count) * 58;
+  return Math.min(390, Math.max(210, 98 + rowsHeight));
+}
+
 function ensureTrayPopup() {
   if (trayPopup && !trayPopup.isDestroyed()) return trayPopup;
   trayPopup = new BrowserWindow({
-    width: 390,
-    height: 480,
+    width: 376,
+    height: computeTrayPopupHeight(),
     frame: false,
     resizable: false,
     show: false,
@@ -635,11 +674,14 @@ function showTrayPopup(toggleIfVisible = false) {
     return;
   }
 
+  const h = computeTrayPopupHeight();
+  const w = 376;
+  popup.setSize(w, h, false);
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
   const wa = display.workArea;
-  const x = Math.min(wa.x + wa.width - 400, Math.max(wa.x + 8, cursor.x - 195));
-  const y = wa.y + wa.height - 488;
+  const x = Math.min(wa.x + wa.width - (w + 8), Math.max(wa.x + 8, cursor.x - Math.round(w / 2)));
+  const y = wa.y + wa.height - (h + 8);
   popup.setPosition(Math.round(x), Math.round(y), false);
   popup.show();
   popup.focus();
@@ -683,6 +725,15 @@ function updateTrayIconAndMenu() {
       label: '⚡ Mở bảng Antigravity Quota',
       click: () => showTrayPopup(false),
     },
+    ...(accounts.length > 0
+      ? [{
+          label: '⇄ Đổi nhanh tài khoản Antigravity',
+          submenu: accounts.map((a) => ({
+            label: `${a.isActive ? '● ' : '   '}${a.email}${a.gemini5h ? ` (5h: ${a.gemini5h.percentLeft}%)` : ''}`,
+            click: () => quotaRunner?.switchAccount(a.email),
+          })),
+        }]
+      : []),
     {
       label: '+ Thêm / Đăng nhập tài khoản Google',
       click: () => quotaRunner?.openLoginWindow(''),
@@ -1008,6 +1059,13 @@ function registerIpcHandlers() {
   ipcMain.handle('quota:addAccount', async (_ev, email) => {
     trayPopup?.hide();
     return quotaRunner.openLoginWindow(email || '');
+  });
+
+  ipcMain.handle('quota:switchAccount', async (_ev, email) => {
+    const res = await quotaRunner.switchAccount(email);
+    updateTrayIconAndMenu();
+    notifyRendererState();
+    return { ...res, state: await collectFullState() };
   });
 
   ipcMain.handle('quota:removeAccount', async (_ev, id) => {

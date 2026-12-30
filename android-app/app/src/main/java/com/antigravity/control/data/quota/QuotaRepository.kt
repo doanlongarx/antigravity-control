@@ -20,12 +20,16 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -54,20 +58,42 @@ class QuotaRepository(
     private val _accounts = MutableStateFlow(loadSaved())
     val accounts: StateFlow<List<QuotaAccount>> = _accounts.asStateFlow()
 
+    private fun isDesktopPlaceholder(id: String, email: String, source: String): Boolean {
+        val lowId = id.trim().lowercase()
+        val lowEmail = email.trim().lowercase()
+        val lowSrc = source.trim().lowercase()
+        if (lowId == "desktop-agy" || lowId == "desktop account" || lowId == "desktop") return true
+        if (lowEmail == "desktop (agy)" || lowEmail == "desktop account" || lowEmail == "desktop") return true
+        if (!lowEmail.contains("@") && lowSrc.contains("desktop")) return true
+        return false
+    }
+
     private fun loadSaved(): List<QuotaAccount> {
         if (!file.exists()) return emptyList()
-        return runCatching { json.decodeFromString<List<QuotaAccount>>(file.readText()) }.getOrDefault(emptyList())
+        return runCatching { json.decodeFromString<List<QuotaAccount>>(file.readText()) }
+            .getOrDefault(emptyList())
+            .filterNot { isDesktopPlaceholder(it.id, it.email, it.source) }
     }
 
     private fun persist(list: List<QuotaAccount>) {
-        _accounts.value = list
-        runCatching { file.writeText(json.encodeToString(list)) }
+        val clean = list.filterNot { isDesktopPlaceholder(it.id, it.email, it.source) }
+        _accounts.value = clean
+        runCatching { file.writeText(json.encodeToString(clean)) }
     }
 
-    fun mergeAccounts(incoming: List<QuotaAccount>): List<QuotaAccount> {
-        if (incoming.isEmpty()) return _accounts.value
-        val map = _accounts.value.associateBy { it.id.lowercase() }.toMutableMap()
-        for (acc in incoming) {
+    fun mergeAccounts(incoming: List<QuotaAccount>, authoritativeActiveEmail: String? = null): List<QuotaAccount> {
+        val cleanIncoming = incoming.filterNot { isDesktopPlaceholder(it.id, it.email, it.source) }
+        if (cleanIncoming.isEmpty() && authoritativeActiveEmail.isNullOrBlank()) return _accounts.value
+        val activeLow = authoritativeActiveEmail?.trim()?.lowercase()
+            ?.takeIf { it.contains("@") }
+            ?: cleanIncoming.firstOrNull { it.isActive }?.email?.lowercase()
+
+        val map = _accounts.value
+            .filterNot { isDesktopPlaceholder(it.id, it.email, it.source) }
+            .associateBy { it.id.lowercase() }
+            .toMutableMap()
+
+        for (acc in cleanIncoming) {
             val key = acc.id.lowercase()
             val prev = map[key]
             map[key] = if (prev != null) {
@@ -76,6 +102,7 @@ class QuotaRepository(
                     label = acc.label.ifBlank { prev.label },
                     source = acc.source.ifBlank { prev.source },
                     plan = acc.plan ?: prev.plan,
+                    isActive = if (activeLow != null) acc.email.equals(activeLow, true) else acc.isActive,
                     needsRelogin = acc.needsRelogin,
                     geminiWeekly = acc.geminiWeekly ?: prev.geminiWeekly,
                     gemini5h = acc.gemini5h ?: prev.gemini5h,
@@ -85,12 +112,87 @@ class QuotaRepository(
                 )
             } else acc
         }
-        val sorted = map.values.sortedWith(
-            compareBy<QuotaAccount> { it.source != "Desktop (agy)" }.thenBy { it.email.lowercase() }
+        val normalized = if (activeLow != null) {
+            map.values.map { it.copy(isActive = it.email.equals(activeLow, true) || it.id.equals(activeLow, true)) }
+        } else map.values.toList()
+
+        val sorted = normalized.sortedWith(
+            compareByDescending<QuotaAccount> { it.isActive }.thenBy { it.email.lowercase() }
         )
         persist(sorted)
         return sorted
     }
+
+    fun ingestQuotaSnapshotJson(rawJson: String): Int? {
+        return runCatching {
+            val root = json.parseToJsonElement(rawJson).jsonObject
+            val activeEmail = root.strOrNull("activeAccountEmail")
+            val interval = root["refreshIntervalSeconds"]?.jsonPrimitive?.intOrNull
+            val parsed = parseAccountsPayload(rawJson)
+            if (parsed.isNotEmpty() || !activeEmail.isNullOrBlank()) {
+                mergeAccounts(parsed, authoritativeActiveEmail = activeEmail)
+            }
+            interval
+        }.getOrNull()
+    }
+
+    suspend fun switchAccountOnPc(baseUrl: String, token: String, email: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = buildJsonObject { put("email", email.trim().lowercase()) }.toString()
+                val builder = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/quota/switch")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                val switchHttp = fastHttp.newBuilder()
+                    .readTimeout(65, TimeUnit.SECONDS)
+                    .build()
+                switchHttp.newCall(builder.build()).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val quotaElem = obj?.get("quota")?.toString()
+                    if (!quotaElem.isNullOrBlank()) ingestQuotaSnapshotJson(quotaElem)
+                    if (!res.isSuccessful || obj?.get("ok")?.jsonPrimitive?.booleanOrNull == false) {
+                        error(obj?.str("error").orEmpty().ifBlank { "HTTP ${res.code}" })
+                    }
+                    obj?.str("message").orEmpty().ifBlank { "Đã chuyển Antigravity sang $email" }
+                }
+            }
+        }
+
+    suspend fun pushQuotaPrefsToPc(baseUrl: String, token: String, refreshIntervalSeconds: Int, showClaude: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = buildJsonObject {
+                    put("refreshIntervalSeconds", refreshIntervalSeconds.coerceAtLeast(30))
+                    put("showClaude", showClaude)
+                }.toString()
+                val builder = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/quota/prefs")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                fastHttp.newCall(builder.build()).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+        }
+
+    suspend fun registerAccountToPc(baseUrl: String, token: String, account: QuotaAccount): Boolean =
+        withContext(Dispatchers.IO) {
+            if (isDesktopPlaceholder(account.id, account.email, account.source)) return@withContext false
+            runCatching {
+                val body = json.encodeToString(account)
+                val builder = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/quota/register")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                fastHttp.newCall(builder.build()).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val quotaElem = obj?.get("quota")?.toString()
+                    if (!quotaElem.isNullOrBlank()) ingestQuotaSnapshotJson(quotaElem)
+                    res.isSuccessful
+                }
+            }.getOrDefault(false)
+        }
 
     fun removeAccount(id: String) {
         persist(_accounts.value.filterNot { it.id.equals(id, ignoreCase = true) })
@@ -226,18 +328,23 @@ class QuotaRepository(
 
     fun parseAccountsPayload(raw: String): List<QuotaAccount> {
         val root = json.parseToJsonElement(raw).jsonObject
+        val activeEmail = root.strOrNull("activeAccountEmail")?.lowercase()
         val arr = root["accounts"]?.jsonArray ?: root["Accounts"]?.jsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val email = obj.str("email", "Email", "label", "Label", "id", "Id")
             val id = obj.str("id", "Id").ifBlank { email }.lowercase()
-            if (id.isBlank()) return@mapNotNull null
+            val src = obj.str("source", "Source").ifBlank { "Google" }
+            if (id.isBlank() || isDesktopPlaceholder(id, email, src)) return@mapNotNull null
+            val isAct = obj.bool("isActive", "IsActive") ||
+                (!activeEmail.isNullOrBlank() && (email.equals(activeEmail, true) || id.equals(activeEmail, true)))
             QuotaAccount(
                 id = id,
                 email = email.ifBlank { id },
                 label = obj.str("label", "Label").ifBlank { email },
-                source = obj.str("source", "Source").ifBlank { "PC" },
+                source = src,
                 plan = obj.strOrNull("plan", "Plan"),
+                isActive = isAct,
                 needsRelogin = obj.bool("needsRelogin", "NeedsRelogin"),
                 geminiWeekly = parseBucket(obj.obj("geminiWeekly", "GeminiWeekly")),
                 gemini5h = parseBucket(obj.obj("gemini5h", "Gemini5h")),

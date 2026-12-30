@@ -390,10 +390,13 @@ export class InternetTunnelManager extends EventEmitter {
 
   startWatchdog() {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    const startedAtMs = Date.now();
     this.watchdogTimer = setInterval(async () => {
       if (this.disposed || !this.enabled || !this.tunnelUrl) return;
+      // Allow 90s warmup grace for trycloudflare DNS propagation so healthy tunnels are never killed early
+      if (Date.now() - startedAtMs < 90_000) return;
       try {
-        const res = await fetch(`${this.tunnelUrl}/api/ping`, { signal: AbortSignal.timeout(8000) });
+        const res = await fetch(`${this.tunnelUrl}/api/ping`, { signal: AbortSignal.timeout(12_000) });
         if (res.ok) {
           this.healthFailCount = 0;
         } else {
@@ -402,12 +405,12 @@ export class InternetTunnelManager extends EventEmitter {
       } catch {
         this.healthFailCount += 1;
       }
-      if (this.healthFailCount >= 3) {
-        log.warn('Watchdog phát hiện đường hầm Internet bị treo — tự khởi động lại…');
+      if (this.healthFailCount >= 5) {
+        log.warn('Watchdog phát hiện đường hầm Internet bị treo kéo dài — tự khởi động lại…');
         this.healthFailCount = 0;
         this.restart();
       }
-    }, 35_000);
+    }, 90_000);
   }
 }
 

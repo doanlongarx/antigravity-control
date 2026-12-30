@@ -390,8 +390,17 @@ test('QuotaStore manages multi-account Gemini quotas and legacy PascalCase paylo
   assert.equal(snap.accounts[0].geminiWeekly.percentLeft, 70);
   assert.equal(snap.accounts[0].gemini5h.percentLeft, 72);
 
+  // Desktop placeholder accounts must be excluded from visible accounts
+  store.upsertAccount({ id: 'desktop-agy', email: 'Desktop (agy)', source: 'Desktop (agy)' });
+  store.setActiveAccountEmail('dev@gmail.com');
+  const snap2 = store.getSnapshot();
+  assert.equal(snap2.accounts.length, 1);
+  assert.equal(snap2.accounts[0].isActive, true);
+  assert.equal(snap2.activeAccountEmail, 'dev@gmail.com');
+
   const legacy = store.getLegacyPayload();
   assert.equal(legacy.accounts[0].Email, 'dev@gmail.com');
+  assert.equal(legacy.accounts[0].IsActive, true);
   assert.equal(legacy.accounts[0].Gemini5h.PercentLeft, 72);
 
   fs.rmSync(dir, { recursive: true, force: true });
@@ -715,7 +724,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 15);
+  assert.equal(hb.protocolVersion, 16);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 

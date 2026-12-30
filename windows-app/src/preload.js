@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('antigravityWin', {
   // Antigravity Quota controls
   quotaRefreshAll: () => ipcRenderer.invoke('quota:refreshAll'),
   quotaAddAccount: (email) => ipcRenderer.invoke('quota:addAccount', email),
+  quotaSwitchAccount: (email) => ipcRenderer.invoke('quota:switchAccount', email),
   quotaRemoveAccount: (id) => ipcRenderer.invoke('quota:removeAccount', id),
   quotaToggleHideAccount: (id, hidden) => ipcRenderer.invoke('quota:toggleHide', { id, hidden }),
   quotaUpdatePrefs: (patch) => ipcRenderer.invoke('quota:updatePrefs', patch),
