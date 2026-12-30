@@ -33,6 +33,7 @@ import com.antigravity.control.data.model.StorageStats
 import com.antigravity.control.data.model.ToolCallRecord
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
+import com.antigravity.control.system.AppLogger
 import com.antigravity.control.system.AppUpdateManager
 import com.antigravity.control.system.NotificationHelper
 import com.antigravity.control.system.NotificationReplyBus
@@ -87,7 +88,9 @@ data class UiState(
     val pendingAttachments: List<ComposerAttachment> = emptyList(),
     val remoteLiveDraft: String? = null,
     val remoteLiveDraftSeq: Long = 0L,
-    val pendingReviewChanges: PendingReviewChanges = PendingReviewChanges()
+    val pendingReviewChanges: PendingReviewChanges = PendingReviewChanges(),
+    val isSendingLogsTelegram: Boolean = false,
+    val lastTelegramLogStatus: String? = null
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -444,7 +447,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sendBundledErrorsToTelegram(errorsOnly: Boolean = true) {
+        if (_ui.value.isSendingLogsTelegram) return
+        viewModelScope.launch {
+            _ui.update { it.copy(isSendingLogsTelegram = true, lastTelegramLogStatus = "Đang gộp toàn bộ log lỗi & gửi về Telegram…") }
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+            val res = AppLogger.sendBundledErrorsToTelegram(
+                httpClient = app.httpClient,
+                settings = settings.value,
+                onlinePc = onlinePc,
+                duoRelayClient = app.duoRelayClient,
+                errorsOnly = errorsOnly
+            )
+            val statusText = if (res.ok) "✓ ${res.message}" else "⚠️ ${res.error}"
+            _ui.update { it.copy(isSendingLogsTelegram = false, lastTelegramLogStatus = statusText) }
+            showMessage(statusText)
+        }
+    }
+
+    fun clearAppLogs() {
+        AppLogger.clear()
+        _ui.update { it.copy(lastTelegramLogStatus = "Đã xóa sạch nhật ký.") }
+        showMessage("Đã xóa nhật ký lỗi.")
+    }
+
     fun showMessage(msg: String) {
+        if (msg.contains("Lỗi", ignoreCase = true) || msg.contains("⚠️")) {
+            AppLogger.warn("UI", msg)
+        }
         _ui.update { it.copy(snackbarMessage = msg) }
     }
 

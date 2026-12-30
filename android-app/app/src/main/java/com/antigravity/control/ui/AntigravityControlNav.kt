@@ -480,6 +480,11 @@ fun AntigravityControlRoot(
                             },
                             onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
                             onOpenUpdateDialog = { showUpdateDialog = true },
+                            isSendingLogsTelegram = ui.isSendingLogsTelegram,
+                            lastTelegramLogStatus = ui.lastTelegramLogStatus,
+                            onSendBundledErrorsTelegram = { errorsOnly -> viewModel.sendBundledErrorsToTelegram(errorsOnly) },
+                            onClearAppLogs = { viewModel.clearAppLogs() },
+                            onCopiedLogs = { msg -> viewModel.showMessage(msg) },
                             onBack = { route = ActiveRoute.Home }
                         )
 

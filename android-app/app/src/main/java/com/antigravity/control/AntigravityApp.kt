@@ -13,6 +13,7 @@ import com.antigravity.control.data.local.PreferencesStore
 import com.antigravity.control.data.local.WorkspaceStorage
 import com.antigravity.control.data.models.ModelCatalogManager
 import com.antigravity.control.data.quota.QuotaRepository
+import com.antigravity.control.system.AppLogger
 import com.antigravity.control.system.AppUpdateManager
 import com.antigravity.control.system.DriveSyncWorker
 import com.antigravity.control.system.NotificationHelper
@@ -52,6 +53,7 @@ class AntigravityApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLogger.init(this)
         NotificationHelper.createChannels(this)
 
         httpClient = OkHttpClient.Builder()

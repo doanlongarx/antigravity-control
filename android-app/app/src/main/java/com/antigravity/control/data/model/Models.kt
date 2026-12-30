@@ -373,7 +373,9 @@ data class AppSettings(
     val lastQuotaPcHost: String = "",
     val lastQuotaPcPort: Int = 4810,
     val cloudFirstMinimalStorage: Boolean = true,
-    val maxLocalCacheMb: Int = 15
+    val maxLocalCacheMb: Int = 15,
+    val telegramBotToken: String = "",
+    val telegramChatId: String = ""
 ) {
     fun isDriveSignedIn(): Boolean = driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
     fun isOidcSignedIn(): Boolean = oidcSub.isNotBlank() && isDriveSignedIn()

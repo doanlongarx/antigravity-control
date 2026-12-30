@@ -91,6 +91,7 @@ async function initEngine() {
     internetTunnelMod,
     desktopInjectorMod,
     duoRelayMod,
+    telegramLogsMod,
   ] = await Promise.all([
     importEngineModule('config.js'),
     importEngineModule('drive/driveAuth.js'),
@@ -110,6 +111,7 @@ async function initEngine() {
     importEngineModule('bridge/internetTunnel.js'),
     importEngineModule('bridge/desktopInjector.js'),
     importEngineModule('bridge/duoRelay.js'),
+    importEngineModule('utils/telegramLogSender.js'),
   ]);
 
   engineModules = {
@@ -131,6 +133,7 @@ async function initEngine() {
     internetTunnelMod,
     desktopInjectorMod,
     duoRelayMod,
+    telegramLogsMod,
   };
 
   config = configMod.loadConfig();
@@ -198,6 +201,19 @@ async function initEngine() {
         const r = await desktopInjector?.invokeReviewChangesAction?.(action);
         pushLog('INFO', 'DUO-Relay', `Nhận lệnh [${action}] qua Internet -> Antigravity zin (${r?.ok ? 'OK' : r?.error})`);
         return { action, invoked: r?.invoked || null, ok: Boolean(r?.ok), error: r?.error || null };
+      }
+      if (cmd.type === 'send_logs_telegram') {
+        const r = await telegramLogsMod.sendBundledLogsToTelegram({
+          config,
+          androidLogText: cmd.androidLogText || '',
+          androidDeviceName: cmd.androidDeviceName || '',
+          androidErrorCount: Number(cmd.androidErrorCount || 0),
+          androidWarnCount: Number(cmd.androidWarnCount || 0),
+          errorsOnly: cmd.errorsOnly !== false,
+          appVersion: pkg.version,
+        });
+        pushLog('INFO', 'Telegram', r.ok ? `Đã gửi gộp log lỗi (${r.fileName}) -> ${r.sentTo}` : `Gửi Telegram thất bại: ${r.error}`);
+        return r;
       }
       if (cmd.type === 'list_sessions') {
         return { sessions: nativeWatcher ? nativeWatcher.listSessions().slice(0, 8) : [] };

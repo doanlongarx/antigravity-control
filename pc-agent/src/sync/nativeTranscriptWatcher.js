@@ -208,7 +208,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
           lastUserTitle = (prompt || displayPrompt).split(/\r?\n/)[0].slice(0, 68);
         }
         messages.push({
-          id: `u-${entry.step_index ?? messages.length}`,
+          id: `u-${entry.step_index ?? messages.length}-${messages.length}`,
           role: 'user',
           text: displayPrompt.slice(0, 16000),
           timestampMs: tsMs,
@@ -304,7 +304,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
       const contentText = typeof entry.content === 'string' ? entry.content.trim() : '';
       if (contentText) {
         messages.push({
-          id: `a-${entry.step_index ?? messages.length}`,
+          id: `a-${entry.step_index ?? messages.length}-${messages.length}`,
           role: 'assistant',
           text: contentText.slice(0, 32000),
           timestampMs: tsMs,

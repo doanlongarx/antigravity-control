@@ -5,6 +5,7 @@ import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import { listProjectFiles, IgnoreFilter } from '../sync/ignoreFilter.js';
 import { getGitInfo, getUnifiedDiff, switchBranch } from './gitService.js';
+import { sendBundledLogsToTelegram, readRecentPcLogs } from '../utils/telegramLogSender.js';
 import { buildPairingUri, renderSvgQr } from './qrPairing.js';
 import { saveConfig } from '../config.js';
 import { detectNetworkAddresses } from '../utils/network.js';
@@ -95,7 +96,7 @@ export class DesktopBridgeServer {
     let files = [];
     if (proj?.localPath && (rev.hasAcceptAll || rev.hasRejectAll)) {
       try {
-        const diffRes = await getGitUnifiedDiff(proj.localPath);
+        const diffRes = await getUnifiedDiff(proj.localPath);
         files = (diffRes.files || []).slice(0, 40).map((f) => ({
           name: path.basename(f.path),
           path: f.path,
@@ -360,7 +361,7 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.17.0',
+        appVersion: '1.17.1',
         protocolVersion: 14,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
@@ -383,7 +384,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.17.0',
+        appVersion: '1.17.1',
       });
       return;
     }
@@ -687,6 +688,30 @@ export class DesktopBridgeServer {
         const body = await readJsonBody(req);
         const saved = this.applyLivePrefsUpdate(body.prefs || body);
         sendJson(res, 200, { ok: true, prefs: saved });
+        return;
+      }
+
+      if (pathname === '/api/logs/send-telegram' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await sendBundledLogsToTelegram({
+          config: this.config,
+          botToken: body.botToken || '',
+          chatId: body.chatId || '',
+          androidLogText: body.androidLogText || '',
+          androidDeviceName: body.androidDeviceName || '',
+          androidErrorCount: Number(body.androidErrorCount || 0),
+          androidWarnCount: Number(body.androidWarnCount || 0),
+          errorsOnly: body.errorsOnly !== false,
+          appVersion: '1.17.1',
+          note: body.note || '',
+        });
+        sendJson(res, result.ok ? 200 : 500, result);
+        return;
+      }
+
+      if (pathname === '/api/logs/summary' && req.method === 'GET') {
+        const pcLogs = readRecentPcLogs({ errorsOnly: urlObj.searchParams.get('errorsOnly') === '1', maxLines: 150 });
+        sendJson(res, 200, { ok: true, ...pcLogs });
         return;
       }
 

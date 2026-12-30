@@ -3,20 +3,25 @@ package com.antigravity.control.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.OpenInBrowser
@@ -35,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,9 +48,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.antigravity.control.system.AppLogger
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.AppThemeMode
 import com.antigravity.control.data.model.LogoStyle
@@ -78,9 +93,20 @@ fun SettingsScreen(
     onOpenOfficialWeb: () -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
+    isSendingLogsTelegram: Boolean = false,
+    lastTelegramLogStatus: String? = null,
+    onSendBundledErrorsTelegram: (errorsOnly: Boolean) -> Unit = {},
+    onClearAppLogs: () -> Unit = {},
+    onCopiedLogs: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
+    val logEntries by AppLogger.entries.collectAsState()
+    var logErrorsOnly by remember { mutableStateOf(true) }
+    var telegramBotToken by remember(settings.telegramBotToken) { mutableStateOf(settings.telegramBotToken) }
+    var telegramChatId by remember(settings.telegramChatId) { mutableStateOf(settings.telegramChatId) }
+    var showTelegramAdvanced by remember { mutableStateOf(false) }
     var clientId by remember(settings.googleClientId) { mutableStateOf(settings.googleClientId) }
     var clientSecret by remember(settings.googleClientSecret) { mutableStateOf(settings.googleClientSecret) }
     var redirectMode by remember(settings.oauthRedirectMode) { mutableStateOf(settings.oauthRedirectMode) }
@@ -534,8 +560,174 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 6: Official Antigravity Web Dashboard shortcut
-            SettingsCard(title = "6. Google Antigravity Web chính thức") {
+            // Section 6: Diagnostic Logs & Bundled Telegram Error Reporter
+            SettingsCard(title = "6. Nhật ký & Gộp toàn bộ lỗi gửi Telegram (Logs)") {
+                val errCount = logEntries.count { it.level == "ERROR" || it.level == "CRASH" }
+                val warnCount = logEntries.count { it.level == "WARN" }
+                val displayedLogs = remember(logEntries, logErrorsOnly) {
+                    val base = if (logErrorsOnly) {
+                        logEntries.filter { it.level == "ERROR" || it.level == "CRASH" || it.level == "WARN" }
+                    } else logEntries
+                    base.takeLast(80).reversed()
+                }
+                val tsFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+                Text(
+                    text = "Tự động ghi lại toàn bộ lỗi, cảnh báo và Crash Stack Trace (gộp cả log PC khi kết nối) thành 1 file .txt rồi gửi thẳng về Telegram đã đăng nhập của bạn (@tinhthanhhung Saved Messages hoặc Bot Token).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                        selected = logErrorsOnly,
+                        onClick = { logErrorsOnly = true },
+                        label = { Text("Chỉ Lỗi & Crash ($errCount · $warnCount cảnh báo)", fontSize = 11.5.sp) }
+                    )
+                    FilterChip(
+                        selected = !logErrorsOnly,
+                        onClick = { logErrorsOnly = false },
+                        label = { Text("Tất cả (${logEntries.size})", fontSize = 11.5.sp) }
+                    )
+                }
+
+                // Live Scrollable Log Console Box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 110.dp, max = 220.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0A0C10))
+                        .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    if (displayedLogs.isEmpty()) {
+                        Text(
+                            text = if (logErrorsOnly) "✓ Chưa ghi nhận lỗi hoặc crash nào trong phiên này." else "Chưa có dòng nhật ký nào.",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                    } else {
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                displayedLogs.forEach { entry ->
+                                    val lvlColor = when (entry.level) {
+                                        "CRASH", "ERROR" -> AgyColors.DangerRed
+                                        "WARN" -> AgyColors.NeedsYouOrange
+                                        else -> Color(0xFFB8C0CC)
+                                    }
+                                    val timeStr = remember(entry.timestampMs) { tsFmt.format(Date(entry.timestampMs)) }
+                                    Text(
+                                        text = "[$timeStr] [${entry.level}] [${entry.scope}] ${entry.message}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = lvlColor
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!lastTelegramLogStatus.isNullOrBlank()) {
+                    Text(
+                        text = lastTelegramLogStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (lastTelegramLogStatus.startsWith("✓")) AgyColors.ConnectedGreen else AgyColors.NeedsYouOrange
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(
+                                telegramBotToken = telegramBotToken.trim(),
+                                telegramChatId = telegramChatId.trim()
+                            )
+                        }
+                        onSendBundledErrorsTelegram(logErrorsOnly)
+                    },
+                    enabled = !isSendingLogsTelegram,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isSendingLogsTelegram) "Đang gộp toàn bộ log lỗi & gửi Telegram…"
+                        else "Gộp toàn bộ lỗi & gửi về Telegram (.txt)"
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            val (txt, _, _) = AppLogger.buildBundledText(logErrorsOnly)
+                            clipboard.setText(AnnotatedString(txt))
+                            onCopiedLogs("Đã sao chép toàn bộ log lỗi!")
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+                        Spacer(Modifier.width(5.dp))
+                        Text("Copy Log")
+                    }
+                    OutlinedButton(
+                        onClick = onClearAppLogs,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.Delete, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Xóa")
+                    }
+                }
+
+                TextButton(onClick = { showTelegramAdvanced = !showTelegramAdvanced }) {
+                    Text(
+                        if (showTelegramAdvanced) "Ẩn cấu hình Telegram Bot (gửi khi tắt PC)"
+                        else "Cấu hình Bot Token / Chat ID riêng (tùy chọn khi tắt PC)"
+                    )
+                }
+
+                if (showTelegramAdvanced) {
+                    OutlinedTextField(
+                        value = telegramBotToken,
+                        onValueChange = { telegramBotToken = it },
+                        label = { Text("Telegram Bot Token (để trống = dùng Telegram trên PC)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = telegramChatId,
+                        onValueChange = { telegramChatId = it },
+                        label = { Text("Telegram Chat ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    telegramBotToken = telegramBotToken.trim(),
+                                    telegramChatId = telegramChatId.trim()
+                                )
+                            }
+                            onCopiedLogs("Đã lưu cấu hình Telegram.")
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Lưu cấu hình Telegram")
+                    }
+                }
+            }
+
+            // Section 7: Official Antigravity Web Dashboard shortcut
+            SettingsCard(title = "7. Google Antigravity Web chính thức") {
                 Text(
                     "Mở bảng điều khiển chính thức antigravity.google.com qua Chrome Custom Tabs (hỗ trợ Google Sign-In & Remote Agents trên Android 8+).",
                     style = MaterialTheme.typography.bodySmall,

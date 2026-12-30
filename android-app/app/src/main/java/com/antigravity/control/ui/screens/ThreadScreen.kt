@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -280,7 +281,7 @@ fun ThreadScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            items(thread.messages, key = { it.id }) { msg ->
+            itemsIndexed(thread.messages, key = { idx, msg -> "${msg.id}_$idx" }) { _, msg ->
                 MessageItemView(
                     message = msg,
                     projectName = thread.projectName,
@@ -430,7 +431,7 @@ private fun OfficialFilesWithChangesDock(
                     .heightIn(max = 196.dp),
                 contentPadding = PaddingValues(vertical = 6.dp)
             ) {
-                items(files, key = { "chg_${it.path}" }) { f ->
+                itemsIndexed(files, key = { idx, f -> "chg_${f.path}_$idx" }) { _, f ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
