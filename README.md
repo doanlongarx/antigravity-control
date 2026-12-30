@@ -33,7 +33,7 @@
 
 ## 1. Phía PC — Ứng dụng Windows **Antigravity Control Support** (`windows-app/` + `pc-agent/`)
 
-Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.16.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, **Đồng bộ 2 chiều thời gian thực Mô hình & Chế độ (PC ↔ Android · Protocol v13)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
+Ứng dụng cài đặt trực tiếp trên Windows (**`Antigravity-Control-Support-Setup-v1.17.0.exe`**) tích hợp trọn bộ lõi đồng bộ `pc-agent/` kèm giao diện đồ họa, đăng nhập chuẩn **Sign in with Google — OAuth 2.0 / OpenID Connect (OIDC)**, **Google Drive Changes API (7s) + Sync Lock + Pull-First + `registry.json` + Cloud Command Queue (`commands/`)**, **Đồng bộ 2 chiều thời gian thực Mô hình & Chế độ (PC ↔ Android · Protocol v14)**, chạy ngầm ở **khay hệ thống (System Tray)**, tự khởi động cùng Windows và **tự cập nhật song song với bản Android APK** qua GitHub Releases.
 
 ### Tính năng
 - **Tự động phát hiện dự án cũ & mới** trong các thư mục theo dõi (`watchRoots`, mặc định `D:\Antigravity all APP`), chọn thêm thư mục trực tiếp bằng cửa sổ Windows.
@@ -47,10 +47,10 @@
   - Cập nhật đúng toàn bộ mô hình Antigravity hiện tại: **Gemini Neon** (`Low / Medium / High / Extra High`, New), **Gemini Carbon**, **Gemini Helium** (New), **Gemini Hydrogen**, **Orchestrator (Gemini Neon & Carbon)**, **Claude Opus 5.5**, **Claude Sonnet 5.5**.
   - **Luôn tự động cập nhật mô hình mới khi Google ra mắt/thay đổi** từ nhiều nguồn đồng thời: `agy models` trên PC → `GET /api/models/catalog` + Google Drive `models/catalog.json` → `https://antigravity.google/api/releases.json` & `docs/models.md` → `https://generativelanguage.googleapis.com/v1beta/models`.
 - **Đăng nhập bằng Google chuẩn OAuth 2.0 / OpenID Connect (OIDC):** Hỗ trợ đầy đủ PKCE S256, `state`, OIDC `nonce`, xác thực JWT `id_token`, tự động nhập tệp `client_secret_*.json` từ Google Cloud Console, tự động quay lại ứng dụng sau khi xác thực qua loopback RFC 8252 và thu hồi token khi đăng xuất.
-- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v13) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
+- **Tự cập nhật song song (Parallel Auto-Update):** Tự kiểm tra bản phát hành mới trên `doanlongarx/antigravity-control` (Protocol v14) và tải/cài đặt trực tiếp bộ cài `.exe` mới nhất song song cùng bản APK trên Android.
 
 ### Cài đặt trên Windows (Khuyên dùng)
-1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.16.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
+1. Tải và chạy **`Antigravity-Control-Support-Setup-v1.17.0.exe`** từ [GitHub Releases](https://github.com/doanlongarx/antigravity-control/releases/latest) (hoặc `windows-app/dist/`).
 2. Mở **Antigravity Control Support** → tab **Tài khoản Google (OIDC)** → nhập Desktop OAuth Client ID (hoặc bấm **Nhập file JSON từ Google Cloud**) → nhấn **Đăng nhập bằng Google** để xác thực OIDC & bật đồng bộ Google Drive 2 chiều.
 3. Chuyển sang tab **Ghép đôi Android (QR)** và quét mã bằng ứng dụng **Antigravity Control** trên Android 8+.
 
@@ -68,7 +68,7 @@ Cài chạy ngầm bằng Task Scheduler (nếu dùng bản CLI): `.\scripts\ins
 
 ### Tính năng nổi bật (tương thích từ Android 8.0 / API 26 đến Android 16)
 - **Đăng nhập với tài khoản Google (Account Chooser):** Mở trực tiếp trang chọn tài khoản `accounts.google.com` qua Chrome Custom Tabs (hiển thị sẵn danh sách tài khoản Google trên máy, chọn 1 chạm không cần nhập lại mật khẩu), hỗ trợ cả **Google OAuth 2.0 PKCE Loopback** (dùng chung 1 Desktop Client ID với PC không cần SHA-1) lẫn **Android Account Picker** trên máy.
-- **Đồng bộ 2 chiều Mô hình, Chế độ & Hiển thị chuẩn 1:1 Antigravity Desktop (`Protocol v13`):**
+- **Đồng bộ 2 chiều Mô hình, Chế độ & Hiển thị chuẩn 1:1 Antigravity Desktop (`Protocol v14`):**
   - Mọi thao tác chuyển **Model** (`Gemini Neon / Carbon / Helium / Hydrogen / Orchestrator / Claude 5.5`), **Thinking Effort** (`Low / Medium / High / Extra High`), chế độ duyệt (**Turbo / Review**) hay đổi **Dự án** đều tự động đồng bộ 2 chiều tức thì giữa PC và Android qua WebSocket (LAN / Internet Tunnel) và dự phòng Google Drive `live_sessions/prefs.json`.
   - **Hiển thị toàn văn, màu sắc & bố cục chuẩn Antigravity Desktop:** bảng màu nền Obsidian (`#0D0E12`), thẻ mã inline màu hổ phách (`#E8A87C`), liên kết `[tệp](file:///...)` hiển thị dạng thẻ badge xanh gọn gàng, URL bấm mở trực tiếp, bảng Markdown cuộn ngang, khối code tô màu cú pháp có nút sao chép 1 chạm, và thanh Review Diff `+xanh / -đỏ`.
 - **Điều khiển & Đồng bộ thời gian thực qua Internet toàn cầu (kế thừa DUO + Windows RDP · Protocol v10):**

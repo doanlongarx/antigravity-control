@@ -193,6 +193,12 @@ async function initEngine() {
         notifyRendererState();
         return { received: true };
       }
+      if (cmd.type === 'review_changes_action') {
+        const action = String(cmd.action || 'accept_all');
+        const r = await desktopInjector?.invokeReviewChangesAction?.(action);
+        pushLog('INFO', 'DUO-Relay', `Nhận lệnh [${action}] qua Internet -> Antigravity zin (${r?.ok ? 'OK' : r?.error})`);
+        return { action, invoked: r?.invoked || null, ok: Boolean(r?.ok), error: r?.error || null };
+      }
       if (cmd.type === 'list_sessions') {
         return { sessions: nativeWatcher ? nativeWatcher.listSessions().slice(0, 8) : [] };
       }

@@ -163,6 +163,9 @@ function Read-PcUiSnapshot {
   $modelText = ""
   $permText = ""
   $convTitle = ""
+  $hasAcceptAll = $false
+  $hasRejectAll = $false
+  $pendingFilesHeader = ""
   try {
     $btnCond = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -170,13 +173,18 @@ function Read-PcUiSnapshot {
     )
     $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
     foreach ($b in $btns) {
-      $nm = [string]$b.Current.Name
+      $nm = ([string]$b.Current.Name).Trim()
       if (-not $modelText -and $nm.StartsWith("Select model, current:")) {
         $modelText = $nm
       } elseif (-not $permText -and $nm.StartsWith("Agent permissions preset:")) {
         $permText = $nm
+      } elseif ($nm -ieq "Accept all" -or $nm -match '^Accept all\b') {
+        $hasAcceptAll = $true
+      } elseif ($nm -ieq "Reject all" -or $nm -match '^Reject all\b') {
+        $hasRejectAll = $true
+      } elseif ($nm -match '^\d+\s+Files?\s+With\s+Changes') {
+        $pendingFilesHeader = $nm
       }
-      if ($modelText -and $permText) { break }
     }
     $docName = [string]$script:agentDoc.Current.Name
     if ($docName) {
@@ -193,6 +201,9 @@ function Read-PcUiSnapshot {
     modelText = $modelText
     permissionText = $permText
     conversationTitle = $convTitle
+    hasAcceptAll = $hasAcceptAll
+    hasRejectAll = $hasRejectAll
+    pendingFilesHeader = $pendingFilesHeader
   }
 }
 
@@ -410,6 +421,36 @@ function Select-PermissionInUi([string]$preset) {
   return @{ ok = $false; error = "perm_option_not_found" }
 }
 
+function Invoke-ReviewChangesButton([string]$action) {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  $pattern = switch ($action) {
+    "accept_all" { '^Accept all\b|^Accept$' }
+    "reject_all" { '^Reject all\b|^Reject$' }
+    "open_review" { '^Review$' }
+    default { '^Accept all\b' }
+  }
+  try {
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    foreach ($b in $btns) {
+      $nm = ([string]$b.Current.Name).Trim()
+      if ($nm -match $pattern) {
+        $inv = $null
+        if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          return @{ ok = $true; invoked = $nm }
+        }
+      }
+    }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+  return @{ ok = $false; error = "button_not_found:$action" }
+}
+
 # True non-blocking background C# stdin reader thread (avoids .NET 4.8 SyncTextReader blocking!)
 [AgyBridgeWin32]::StartStdinReader()
 $lastSig = ""
@@ -451,6 +492,9 @@ while ($running) {
         "select_permission" {
           $res = Select-PermissionInUi ([string]$cmd.preset)
         }
+        "review_changes_action" {
+          $res = Invoke-ReviewChangesButton ([string]$cmd.action)
+        }
         "snapshot" {
           $snap = Read-PcUiSnapshot
           $res = @{ ok = $true; snapshot = $snap }
@@ -475,9 +519,9 @@ while ($running) {
     $snap = Read-PcUiSnapshot
     # Avoid bouncing back Android's own injected draft during suppression window
     if ($now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft) {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$lastInjectedDraft"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$lastInjectedDraft"
     } else {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.draft)"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$($snap.draft)"
       if ($sig -ne $lastSig) {
         $lastSig = $sig
         Emit-Json @{
@@ -490,6 +534,9 @@ while ($running) {
           modelText = $snap.modelText
           permissionText = $snap.permissionText
           conversationTitle = $snap.conversationTitle
+          hasAcceptAll = $snap.hasAcceptAll
+          hasRejectAll = $snap.hasRejectAll
+          pendingFilesHeader = $snap.pendingFilesHeader
         }
       }
     }

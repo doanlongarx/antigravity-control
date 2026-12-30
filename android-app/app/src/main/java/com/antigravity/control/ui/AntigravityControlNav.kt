@@ -626,6 +626,14 @@ private fun SecondaryPaneContent(
                     onUpdateThreadScope = { proj, model, eff, preset ->
                         viewModel.updateThreadScope(thread.id, proj, model, eff, preset)
                     },
+                    pendingReviewChanges = ui.pendingReviewChanges,
+                    localProjectDiffs = if (!thread.projectName.isNullOrBlank()) ui.currentDiffs else emptyList(),
+                    onAcceptAllChanges = {
+                        viewModel.sendReviewChangesAction("accept_all", ui.pendingReviewChanges.projectName ?: thread.projectName)
+                    },
+                    onRejectAllChanges = {
+                        viewModel.sendReviewChangesAction("reject_all", ui.pendingReviewChanges.projectName ?: thread.projectName)
+                    },
                     showBackButton = showBackButton
                 )
             }

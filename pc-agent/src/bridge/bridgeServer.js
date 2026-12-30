@@ -83,6 +83,41 @@ export class DesktopBridgeServer {
     this.clients = new Set();
   }
 
+  async buildPendingChangesPayload(projectName = null) {
+    const rev = this.desktopInjector?.getStatusSync?.().pendingReviewState || {
+      hasAcceptAll: false,
+      hasRejectAll: false,
+      headerText: '',
+      updatedAtMs: 0,
+    };
+    const targetProjName = projectName || this.getLivePrefs()?.selectedProject || null;
+    const proj = targetProjName ? this.findProject(targetProjName) : this.watcher?.discoverProjects?.()[0];
+    let files = [];
+    if (proj?.localPath && (rev.hasAcceptAll || rev.hasRejectAll)) {
+      try {
+        const diffRes = await getGitUnifiedDiff(proj.localPath);
+        files = (diffRes.files || []).slice(0, 40).map((f) => ({
+          name: path.basename(f.path),
+          path: f.path,
+          fullPath: path.join(proj.localPath, f.path),
+          status: f.status || 'MODIFIED',
+          additions: Number(f.additions || 0),
+          deletions: Number(f.deletions || 0),
+        }));
+      } catch {
+        // ignore git errors
+      }
+    }
+    return {
+      hasAcceptAll: Boolean(rev.hasAcceptAll),
+      hasRejectAll: Boolean(rev.hasRejectAll),
+      headerText: rev.headerText || (files.length > 0 ? `${files.length} Files With Changes` : ''),
+      projectName: proj?.name || targetProjName || null,
+      files,
+      updatedAtMs: rev.updatedAtMs || Date.now(),
+    };
+  }
+
   getLivePrefs() {
     return this.config.livePrefs || {
       defaultModel: 'gemini-4-neon',
@@ -325,8 +360,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.16.0',
-        protocolVersion: 13,
+        appVersion: '1.17.0',
+        protocolVersion: 14,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -348,7 +383,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.16.0',
+        appVersion: '1.17.0',
       });
       return;
     }
@@ -720,6 +755,7 @@ export class DesktopBridgeServer {
     if (msg.type === 'subscribe_live') {
       const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions() : [];
       const androidSessions = this.syncEngine?.androidConversations || [];
+      const pendingChanges = await this.buildPendingChangesPayload();
       send({
         type: 'native_sessions_snapshot',
         deviceId: this.config.deviceId,
@@ -728,7 +764,17 @@ export class DesktopBridgeServer {
         androidSessions,
         livePrefs: this.getLivePrefs(),
         liveDraft: this.desktopInjector?.getStatusSync?.().lastDraft || '',
+        pendingChanges,
       });
+      return;
+    }
+
+    if (msg.type === 'review_changes_action') {
+      const action = String(msg.action || 'accept_all');
+      const res = await this.desktopInjector?.invokeReviewChangesAction?.(action);
+      const pendingChanges = await this.buildPendingChangesPayload(msg.project || null);
+      send({ type: 'review_changes_ack', action, ok: Boolean(res?.ok), error: res?.error || null, pendingChanges });
+      this.broadcast({ type: 'pending_changes_update', pendingChanges });
       return;
     }
 
@@ -916,6 +962,10 @@ export class DesktopBridgeServer {
       });
       this.desktopInjector.on('pcPrefsChanged', (patch) => {
         this.applyLivePrefsUpdate(patch, { publishDrive: true });
+      });
+      this.desktopInjector.on('pcPendingChangesChanged', async () => {
+        const pendingChanges = await this.buildPendingChangesPayload();
+        this.broadcast({ type: 'pending_changes_update', pendingChanges });
       });
     }
 

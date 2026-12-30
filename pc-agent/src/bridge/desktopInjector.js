@@ -100,6 +100,12 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.lastModelText = '';
     this.lastPermissionText = '';
     this.lastConversationTitle = '';
+    this.pendingReviewState = {
+      hasAcceptAll: false,
+      hasRejectAll: false,
+      headerText: '',
+      updatedAtMs: 0,
+    };
     this.proc = null;
     this.ready = false;
     this.disposed = false;
@@ -150,7 +156,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v116.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v117.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -264,6 +270,23 @@ export class AntigravityDesktopInjector extends EventEmitter {
           this.emit('pcPrefsChanged', patch);
         }
       }
+
+      const nextAccept = Boolean(msg.hasAcceptAll);
+      const nextReject = Boolean(msg.hasRejectAll);
+      const nextHeader = String(msg.pendingFilesHeader || '');
+      if (
+        nextAccept !== this.pendingReviewState.hasAcceptAll ||
+        nextReject !== this.pendingReviewState.hasRejectAll ||
+        nextHeader !== this.pendingReviewState.headerText
+      ) {
+        this.pendingReviewState = {
+          hasAcceptAll: nextAccept,
+          hasRejectAll: nextReject,
+          headerText: nextHeader,
+          updatedAtMs: Number(msg.ts || Date.now()),
+        };
+        this.emit('pcPendingChangesChanged', this.pendingReviewState);
+      }
     }
   }
 
@@ -362,7 +385,25 @@ export class AntigravityDesktopInjector extends EventEmitter {
       lastDraftSource: this.lastDraftSource,
       lastDraftUpdatedAtMs: this.lastDraftUpdatedAtMs,
       lastDraftProject: this.lastDraftProject,
+      pendingReviewState: this.pendingReviewState,
     };
+  }
+
+  async invokeReviewChangesAction(action = 'accept_all') {
+    if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
+    const cleanAction = ['accept_all', 'reject_all', 'open_review'].includes(action) ? action : 'accept_all';
+    const res = await this.sendWorkerOp({ op: 'review_changes_action', action: cleanAction }, 6000);
+    if (res?.ok && (cleanAction === 'accept_all' || cleanAction === 'reject_all')) {
+      this.pendingReviewState = {
+        hasAcceptAll: false,
+        hasRejectAll: false,
+        headerText: '',
+        updatedAtMs: Date.now(),
+      };
+      this.emit('pcPendingChangesChanged', this.pendingReviewState);
+      log.info(`Đã thực thi [${cleanAction}] trực tiếp trên Antigravity zin (${res.invoked || 'OK'})`);
+    }
+    return res;
   }
 
   async sendPromptToNative({ prompt, conversationTitle = '', model = '', autoSubmit = true, createNewViaApi = false } = {}) {

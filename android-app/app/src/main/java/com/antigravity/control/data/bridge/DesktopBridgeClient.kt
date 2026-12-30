@@ -5,6 +5,7 @@ import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.LiveSyncedPrefs
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PendingApproval
+import com.antigravity.control.data.model.PendingReviewChanges
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -236,6 +237,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onSessionUpdate: (ConversationThread) -> Unit,
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
         onLiveDraftUpdate: (text: String, source: String) -> Unit = { _, _ -> },
+        onPendingChangesUpdate: (PendingReviewChanges) -> Unit = {},
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder()
@@ -267,6 +269,11 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             if (!draft.isNullOrEmpty()) {
                                 onLiveDraftUpdate(draft, "pc")
                             }
+                            val pcPending = obj["pendingChanges"]
+                            if (pcPending != null) {
+                                runCatching { json.decodeFromJsonElement<PendingReviewChanges>(pcPending) }
+                                    .getOrNull()?.let(onPendingChangesUpdate)
+                            }
                         }
                         "native_session_update" -> {
                             val elem = obj["session"] ?: return
@@ -282,6 +289,11 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             val draftText = obj["text"]?.jsonPrimitive?.content ?: ""
                             val src = obj["source"]?.jsonPrimitive?.content ?: "pc"
                             onLiveDraftUpdate(draftText, src)
+                        }
+                        "pending_changes_update", "review_changes_ack" -> {
+                            val pcPending = obj["pendingChanges"] ?: return
+                            runCatching { json.decodeFromJsonElement<PendingReviewChanges>(pcPending) }
+                                .getOrNull()?.let(onPendingChangesUpdate)
                         }
                     }
                 }
@@ -312,6 +324,12 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         put("type", "focus_conversation")
         if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
         if (!title.isNullOrBlank()) put("title", title)
+        if (!project.isNullOrBlank()) put("project", project)
+    }.toString()
+
+    fun buildReviewChangesActionWsPayload(action: String, project: String?): String = buildJsonObject {
+        put("type", "review_changes_action")
+        put("action", action)
         if (!project.isNullOrBlank()) put("project", project)
     }.toString()
 

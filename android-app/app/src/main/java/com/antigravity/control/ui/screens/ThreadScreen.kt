@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,9 +38,12 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
@@ -83,8 +87,11 @@ import com.antigravity.control.data.model.ActivityItem
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ConversationThread
+import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PendingApproval
+import com.antigravity.control.data.model.PendingReviewChanges
+import com.antigravity.control.data.model.PendingReviewFile
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QuotaAccount
@@ -131,6 +138,10 @@ fun ThreadScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onUpdateThreadScope: (project: String?, model: String, effort: String, preset: PermissionPreset) -> Unit,
+    pendingReviewChanges: PendingReviewChanges = PendingReviewChanges(),
+    localProjectDiffs: List<DiffFile> = emptyList(),
+    onAcceptAllChanges: () -> Unit = {},
+    onRejectAllChanges: () -> Unit = {},
     showBackButton: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
@@ -319,6 +330,43 @@ fun ThreadScreen(
             }
         }
 
+        // Official Antigravity Desktop "N Files With Changes  |  Reject all  [Accept all]" Dock!
+        val effectiveReviewFiles = remember(pendingReviewChanges, localProjectDiffs) {
+            if (pendingReviewChanges.files.isNotEmpty()) {
+                pendingReviewChanges.files
+            } else {
+                localProjectDiffs.map { d ->
+                    PendingReviewFile(
+                        name = d.path.substringAfterLast('/').substringAfterLast('\\'),
+                        path = d.path,
+                        fullPath = d.path,
+                        status = d.status,
+                        additions = d.additions,
+                        deletions = d.deletions
+                    )
+                }
+            }
+        }
+        val showAcceptDock = pendingReviewChanges.hasAcceptAll ||
+            pendingReviewChanges.hasRejectAll ||
+            effectiveReviewFiles.isNotEmpty()
+
+        if (showAcceptDock) {
+            OfficialFilesWithChangesDock(
+                headerText = pendingReviewChanges.headerText.ifBlank {
+                    val cnt = effectiveReviewFiles.size
+                    if (cnt == 1) "1 File With Changes" else "$cnt Files With Changes"
+                },
+                files = effectiveReviewFiles,
+                onOpenDiff = {
+                    val p = pendingReviewChanges.projectName ?: thread.projectName
+                    if (!p.isNullOrBlank()) onOpenDiff(p)
+                },
+                onRejectAll = onRejectAllChanges,
+                onAcceptAll = onAcceptAllChanges
+            )
+        }
+
         ComposerBar(
             text = composerText,
             onTextChange = onComposerTextChange,
@@ -353,6 +401,166 @@ fun ThreadScreen(
             onSend = onSend,
             onStop = onStop
         )
+    }
+}
+
+@Composable
+private fun OfficialFilesWithChangesDock(
+    headerText: String,
+    files: List<PendingReviewFile>,
+    onOpenDiff: () -> Unit,
+    onRejectAll: () -> Unit,
+    onAcceptAll: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember(files.size) { mutableStateOf(files.isNotEmpty()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(Color(0xFF12141A))
+            .border(1.dp, cs.outline.copy(alpha = 0.85f), RoundedCornerShape(11.dp))
+    ) {
+        if (expanded && files.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 196.dp),
+                contentPadding = PaddingValues(vertical = 6.dp)
+            ) {
+                items(files, key = { "chg_${it.path}" }) { f ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenDiff)
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .border(1.2.dp, Color(0xFFE58A3C), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE58A3C))
+                            )
+                        }
+                        Text(
+                            text = "+${f.additions}",
+                            color = AgyColors.DiffAddText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "-${f.deletions}",
+                            color = AgyColors.DiffDelText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = f.name,
+                            color = Color(0xFFF3F5F8),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = f.fullPath.ifBlank { f.path },
+                            color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(cs.outline.copy(alpha = 0.55f))
+            )
+        }
+
+        // Bottom bar: "📄 14 Files With Changes ⌃        Reject all   [Accept all]"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        if (files.isNotEmpty()) expanded = !expanded else onOpenDiff()
+                    }
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = headerText,
+                    color = Color(0xFFE5E8EF),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Text(
+                text = "Reject all",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRejectAll)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            )
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF1A73E8))
+                    .clickable(onClick = onAcceptAll)
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Accept all",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
     }
 }
 

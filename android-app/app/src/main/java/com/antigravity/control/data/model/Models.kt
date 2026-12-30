@@ -225,6 +225,26 @@ data class ConversationThread(
 }
 
 @Serializable
+data class PendingReviewFile(
+    val name: String,
+    val path: String,
+    val fullPath: String = "",
+    val status: String = "MODIFIED",
+    val additions: Int = 0,
+    val deletions: Int = 0
+)
+
+@Serializable
+data class PendingReviewChanges(
+    val hasAcceptAll: Boolean = false,
+    val hasRejectAll: Boolean = false,
+    val headerText: String = "",
+    val projectName: String? = null,
+    val files: List<PendingReviewFile> = emptyList(),
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class LiveSyncedPrefs(
     val defaultModel: String = "gemini-4-neon",
     val defaultEffort: String = "xhigh",

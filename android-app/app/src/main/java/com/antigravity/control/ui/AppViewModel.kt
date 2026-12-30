@@ -23,6 +23,8 @@ import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.LiveSyncedPrefs
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PairedComputer
+import com.antigravity.control.data.model.PendingReviewChanges
+import com.antigravity.control.data.model.PendingReviewFile
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QuotaAccount
@@ -84,7 +86,8 @@ data class UiState(
     val isCleaningCache: Boolean = false,
     val pendingAttachments: List<ComposerAttachment> = emptyList(),
     val remoteLiveDraft: String? = null,
-    val remoteLiveDraftSeq: Long = 0L
+    val remoteLiveDraftSeq: Long = 0L,
+    val pendingReviewChanges: PendingReviewChanges = PendingReviewChanges()
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -207,6 +210,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onLiveDraftUpdate = { draftText, source ->
                 applyRemoteLiveDraft(draftText, source)
             },
+            onPendingChangesUpdate = { pending ->
+                _ui.update { it.copy(pendingReviewChanges = pending) }
+            },
             onClosed = {
                 if (liveMirrorPcId == pc.id) {
                     liveMirrorSocket = null
@@ -304,6 +310,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { cur ->
             if (cur.remoteLiveDraft == text) cur
             else cur.copy(remoteLiveDraft = text, remoteLiveDraftSeq = cur.remoteLiveDraftSeq + 1L)
+        }
+    }
+
+    fun sendReviewChangesAction(action: String, projectName: String?) {
+        val ws = liveMirrorSocket
+        if (ws != null) {
+            ws.send(app.desktopBridgeClient.buildReviewChangesActionWsPayload(action, projectName))
+            _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges()) }
+            showMessage(if (action == "accept_all") "Đã gửi Accept all trực tiếp lên Antigravity zin!" else "Đã gửi Reject all lên Antigravity zin!")
+            return
+        }
+        val onlineDuoPc = settings.value.pairedComputers.firstOrNull { it.isOnline && it.isDuoRelayActive }
+        if (onlineDuoPc != null) {
+            viewModelScope.launch {
+                val res = app.duoRelayClient.sendEncryptedCommand(
+                    onlineDuoPc,
+                    buildJsonObject {
+                        put("type", "review_changes_action")
+                        put("action", action)
+                        if (!projectName.isNullOrBlank()) put("project", projectName)
+                    },
+                    timeoutMs = 8000L
+                )
+                if (res != null && res["ok"]?.jsonPrimitive?.content == "true") {
+                    _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges()) }
+                    showMessage(if (action == "accept_all") "Đã gửi Accept all qua DUO Internet Relay!" else "Đã gửi Reject all qua DUO Internet Relay!")
+                } else {
+                    showMessage("Không tìm thấy nút ${if (action == "accept_all") "Accept all" else "Reject all"} trên Antigravity zin.")
+                }
+            }
+            return
+        }
+        // Fallback for local/Cloud mode when PC is offline
+        if (!projectName.isNullOrBlank()) {
+            if (action == "accept_all") {
+                pushProjectToDrive(projectName)
+                _ui.update { it.copy(currentDiffs = emptyList(), pendingReviewChanges = PendingReviewChanges()) }
+            } else if (action == "reject_all") {
+                val diffs = _ui.value.currentDiffs
+                diffs.forEach { d -> runCatching { app.workspaceStorage.revertFile(projectName, d.path) } }
+                refreshLocalProjects()
+                loadProjectDiffs(projectName)
+                _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges()) }
+                showMessage("Đã hoàn tác toàn bộ thay đổi cục bộ ($projectName)")
+            }
         }
     }
 
