@@ -145,7 +145,7 @@ class QuotaRepository(
                     .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
                 val switchHttp = fastHttp.newBuilder()
-                    .readTimeout(65, TimeUnit.SECONDS)
+                    .readTimeout(185, TimeUnit.SECONDS)
                     .build()
                 switchHttp.newCall(builder.build()).execute().use { res ->
                     val raw = res.body?.string().orEmpty()
