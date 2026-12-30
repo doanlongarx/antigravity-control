@@ -197,7 +197,9 @@ function describeToolCall(tc) {
     case 'write_file': {
       const fullPath = unwrapJsonArg(args.Path || args.path);
       const base = basenameSafe(fullPath);
-      return { kind: 'write', summaryRaw: base || 'file', label: `Created ${base || 'file'}`, detail: fullPath };
+      const rawContent = unwrapJsonArg(args.Content || args.content || '');
+      const lineCount = rawContent ? rawContent.split(/\r?\n/).length : 0;
+      return { kind: 'write', summaryRaw: base || 'file', label: `Created ${base || 'file'}`, detail: fullPath, lineCount };
     }
     case 'search_web': {
       const q = unwrapJsonArg(args.query);
@@ -266,8 +268,40 @@ export function parseTranscriptText(conversationId, text, options = {}) {
   let currentTurnActivities = [];
   let pendingToolCalls = [];
   let pendingDispatchQueue = [];
+  let turnFileChanges = new Map(); // normPath -> { name, path, additions, deletions, status }
+  let currentTurnAssistantIndices = [];
   const activeBgTasks = new Map(); // taskId -> { id, summary, command, startedAtMs }
   let hasActiveToolCallsAfterContent = false;
+
+  function buildTurnDiffPayload() {
+    if (turnFileChanges.size === 0) return { diffSummary: null, changedFiles: [] };
+    const changedFiles = Array.from(turnFileChanges.values()).slice(0, 40);
+    const totalAdd = changedFiles.reduce((s, f) => s + (f.additions || 0), 0);
+    const totalDel = changedFiles.reduce((s, f) => s + (f.deletions || 0), 0);
+    const cnt = turnFileChanges.size;
+    const noun = cnt === 1 ? 'file' : 'files';
+    return {
+      diffSummary: `${cnt} ${noun} changed +${totalAdd} -${totalDel} >`,
+      changedFiles,
+    };
+  }
+
+  function recordFileDelta(filePath, add, del, status = 'MODIFIED') {
+    const cleanPath = String(filePath || '').trim().replace(/\\/g, '/');
+    if (!cleanPath) return;
+    const key = cleanPath.toLowerCase();
+    const prev = turnFileChanges.get(key) || {
+      name: basenameSafe(cleanPath),
+      path: cleanPath,
+      additions: 0,
+      deletions: 0,
+      status,
+    };
+    prev.additions += Math.max(0, Number(add) || 0);
+    prev.deletions += Math.max(0, Number(del) || 0);
+    if (status === 'ADDED' && prev.deletions === 0) prev.status = 'ADDED';
+    turnFileChanges.set(key, prev);
+  }
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -310,6 +344,8 @@ export function parseTranscriptText(conversationId, text, options = {}) {
         currentTurnActivities = [];
         pendingToolCalls = [];
         pendingDispatchQueue = [];
+        turnFileChanges = new Map();
+        currentTurnAssistantIndices = [];
         runStartedAtMs = tsMs;
         segmentStartedAtMs = tsMs;
         hasActiveToolCallsAfterContent = true;
@@ -460,6 +496,15 @@ export function parseTranscriptText(conversationId, text, options = {}) {
         const workedMs = segmentStartedAtMs > 0 ? Math.max(1000, tsMs - segmentStartedAtMs) : 0;
         const stepsDone = steps.filter((s) => s.done).length;
         const stepsTotal = steps.length;
+        // Move turn's cumulative "N files changed +add -del" badge onto the latest assistant message of this turn
+        for (const prevIdx of currentTurnAssistantIndices) {
+          if (messages[prevIdx]) {
+            messages[prevIdx].diffSummary = null;
+            messages[prevIdx].changedFiles = [];
+          }
+        }
+        const { diffSummary, changedFiles } = buildTurnDiffPayload();
+        const msgIdx = messages.length;
         messages.push({
           id: `a-${entry.step_index ?? messages.length}-${messages.length}`,
           role: 'assistant',
@@ -468,9 +513,12 @@ export function parseTranscriptText(conversationId, text, options = {}) {
           workedDurationMs: workedMs,
           stepsDone,
           stepsTotal,
+          diffSummary,
+          changedFiles,
           toolCalls: pendingToolCalls.slice(-16),
           attachmentLabels: [],
         });
+        currentTurnAssistantIndices.push(msgIdx);
         pendingToolCalls = [];
         segmentStartedAtMs = 0;
       }
@@ -515,6 +563,15 @@ export function parseTranscriptText(conversationId, text, options = {}) {
           const trimmedOut = rawOut.slice(0, 1200);
           act.cliOutput = trimmedOut;
           tcRec.output = trimmedOut;
+        }
+
+        // Parse exact edit_file line deltas: "Applied 5 edits ... in d:\...\File.kt (+117/-5 lines)."
+        const editDeltaMatch = rawOut.match(/(?:in|file)\s+([^\r\n(]+?)(?:\s+starting at line \d+)?\s*\(\+(\d+)\/-(\d+)\s+lines?\)/i);
+        if (editDeltaMatch) {
+          recordFileDelta(editDeltaMatch[1], Number(editDeltaMatch[2]), Number(editDeltaMatch[3]), 'MODIFIED');
+        } else if (dispatched.name === 'write_file' && entry.status !== 'RUNNING' && act.status === 'done') {
+          const addedLines = desc.lineCount || 1;
+          recordFileDelta(desc.detail, addedLines, 0, 'ADDED');
         }
 
         // Detect background task launch ("Tool is running as a background task with task id: ...")

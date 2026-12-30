@@ -232,6 +232,7 @@ data class ChatMessage(
     val artifactPath: String? = null,
     val artifactTitle: String? = null,
     val diffSummary: String? = null,
+    val changedFiles: List<PendingReviewFile> = emptyList(),
     val attachmentLabels: List<String> = emptyList(),
     val attachments: List<MessageAttachment> = emptyList()
 )

@@ -827,55 +827,15 @@ private fun MessageItemView(
                 )
             }
 
-            // Official Antigravity Desktop Review bar: "N files changed +add -del >   [Review]"
-            if (!message.diffSummary.isNullOrBlank() && !projectName.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(cs.surface)
-                        .border(1.dp, cs.outline, RoundedCornerShape(12.dp))
-                        .clickable(onClick = onOpenDiff)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val diffAnnotated = remember(message.diffSummary, cs.onSurface, cs.onSurfaceVariant) {
-                        buildAnnotatedString {
-                            val tokens = message.diffSummary.split(" ")
-                            tokens.forEachIndexed { idx, tok ->
-                                if (idx > 0) append(" ")
-                                when {
-                                    tok.startsWith("+") && tok.length > 1 && tok[1].isDigit() ->
-                                        withStyle(SpanStyle(color = AgyColors.DiffAddText, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)) { append(tok) }
-                                    tok.startsWith("-") && tok.length > 1 && tok[1].isDigit() ->
-                                        withStyle(SpanStyle(color = AgyColors.DiffDelText, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)) { append(tok) }
-                                    tok == ">" || tok == "›" ->
-                                        withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("›") }
-                                    else ->
-                                        withStyle(SpanStyle(color = cs.onSurface)) { append(tok) }
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        text = diffAnnotated,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(cs.surfaceVariant)
-                            .border(1.dp, cs.outline, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Outlined.Difference, null, tint = cs.onSurface, modifier = Modifier.size(14.dp))
-                        Text("Review", style = MaterialTheme.typography.labelSmall, color = cs.onSurface, fontWeight = FontWeight.Medium)
-                    }
-                }
+            // Official Antigravity Zin Review bar: "20 files changed  +1060  -139  ›       [📄 Review]"
+            // Tapping the summary expands per-file +add/-del list; tapping Review opens full Diff view!
+            if (!message.diffSummary.isNullOrBlank()) {
+                OfficialFilesChangedSummaryBar(
+                    diffSummary = message.diffSummary,
+                    changedFiles = message.changedFiles,
+                    canOpenFullReview = !projectName.isNullOrBlank(),
+                    onOpenDiff = onOpenDiff
+                )
             }
 
             // Official Antigravity Zin assistant action bar: "[Copy]  [Regenerate]  just now" (clean icon-only style)
@@ -1274,6 +1234,154 @@ private fun CliCommandTerminalCard(
                 )
             }
         }
+    }
+}
+
+/**
+ * Exact 1:1 reproduction of Antigravity Zin's horizontal "20 files changed +1060 -139 ›   [Review]" bar
+ * with top/bottom subtle dividers and expandable per-file +add/-del breakdown!
+ */
+@Composable
+private fun OfficialFilesChangedSummaryBar(
+    diffSummary: String,
+    changedFiles: List<PendingReviewFile>,
+    canOpenFullReview: Boolean,
+    onOpenDiff: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+
+    val diffAnnotated = remember(diffSummary, cs.onSurface, cs.onSurfaceVariant) {
+        buildAnnotatedString {
+            val tokens = diffSummary.split(" ")
+            tokens.forEachIndexed { idx, tok ->
+                if (idx > 0) append(" ")
+                when {
+                    tok.startsWith("+") && tok.length > 1 && tok[1].isDigit() ->
+                        withStyle(
+                            SpanStyle(
+                                color = AgyColors.DiffAddText,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        ) { append(tok) }
+                    tok.startsWith("-") && tok.length > 1 && tok[1].isDigit() ->
+                        withStyle(
+                            SpanStyle(
+                                color = AgyColors.DiffDelText,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        ) { append(tok) }
+                    tok == ">" || tok == "›" ->
+                        withStyle(SpanStyle(color = cs.onSurfaceVariant.copy(alpha = 0.7f))) { append("›") }
+                    else ->
+                        withStyle(SpanStyle(color = cs.onSurface.copy(alpha = 0.88f))) { append(tok) }
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(cs.outline.copy(alpha = 0.55f))
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (changedFiles.isNotEmpty()) expanded = !expanded
+                    else if (canOpenFullReview) onOpenDiff()
+                }
+                .padding(vertical = 8.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = diffAnnotated,
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(cs.surfaceVariant.copy(alpha = 0.85f))
+                    .border(1.dp, cs.outline.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
+                    .clickable {
+                        if (canOpenFullReview) onOpenDiff()
+                        else if (changedFiles.isNotEmpty()) expanded = !expanded
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Outlined.Difference, null, tint = cs.onSurface, modifier = Modifier.size(14.dp))
+                Text("Review", style = MaterialTheme.typography.labelSmall, color = cs.onSurface, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        if (expanded && changedFiles.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(cs.surface.copy(alpha = 0.72f))
+                    .border(1.dp, cs.outline.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                changedFiles.forEach { f ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = canOpenFullReview, onClick = onOpenDiff),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Text(
+                            text = "+${f.additions}",
+                            color = AgyColors.DiffAddText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "-${f.deletions}",
+                            color = AgyColors.DiffDelText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = f.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(cs.outline.copy(alpha = 0.55f))
+        )
     }
 }
 
