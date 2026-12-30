@@ -13,8 +13,8 @@ android {
         applicationId = "com.antigravity.control"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.22.1"
+        versionCode = 32
+        versionName = "1.23.0"
         buildConfigField("int", "PROTOCOL_VERSION", "19")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

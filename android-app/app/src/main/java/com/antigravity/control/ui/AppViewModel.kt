@@ -211,8 +211,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 .forEach { deleteIds.add(it.id) }
         }
 
+        val nowMs = System.currentTimeMillis()
+        val redactLock = settings.value.redactLockScreenNotifications
         val mergedList = sessions.map { incoming ->
             val existing = app.conversationStore.getById(incoming.id)
+            val prevLastAssistantId = existing?.messages?.lastOrNull { it.role == "assistant" }?.id
+            val newLastAssistant = incoming.messages.lastOrNull { it.role == "assistant" }
+
+            // Detect newly completed Antigravity Zin "Worked" turn -> fire rich summary notification!
+            if (newLastAssistant != null && newLastAssistant.text.isNotBlank()) {
+                val dedupeKey = "${incoming.id}::${newLastAssistant.id}"
+                val isFresh = (nowMs - newLastAssistant.timestampMs) <= 120_000L
+                val isNewAssistantTurn = existing != null && newLastAssistant.id != prevLastAssistantId
+                val justFinishedRun = existing?.status == "RUNNING" && incoming.status != "RUNNING"
+                val hasWorkedSignal = newLastAssistant.workedDurationMs > 0L ||
+                    newLastAssistant.toolCalls.isNotEmpty() ||
+                    newLastAssistant.stepsTotal > 0 ||
+                    justFinishedRun
+
+                if (existing == null && !isFresh) {
+                    // Historical message imported on startup: mark silently so it never spams
+                    NotificationHelper.markWorkedNotified(app, dedupeKey)
+                } else if ((isNewAssistantTurn || justFinishedRun || isFresh) && hasWorkedSignal) {
+                    NotificationHelper.notifyWorkedCompleted(
+                        context = app,
+                        threadId = incoming.id,
+                        messageId = newLastAssistant.id,
+                        projectName = incoming.projectName,
+                        threadTitle = incoming.title,
+                        rawMarkdown = newLastAssistant.text,
+                        workedDurationMs = newLastAssistant.workedDurationMs,
+                        stepsDone = newLastAssistant.stepsDone,
+                        stepsTotal = newLastAssistant.stepsTotal,
+                        toolSummaries = newLastAssistant.toolCalls.map { it.summary },
+                        redactOnLockScreen = redactLock
+                    )
+                }
+            }
+
             val usePcPin = hasSidebarSnapshot || incoming.sidebarOrder < 9999 || incoming.pinned
             incoming.copy(
                 pinned = if (usePcPin) incoming.pinned else (existing?.pinned ?: incoming.pinned),
@@ -1853,8 +1889,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     context = app,
                     threadId = thread.id,
                     title = thread.title,
-                    summary = result.finalText.take(140),
-                    redactOnLockScreen = settings.value.redactLockScreenNotifications
+                    summary = result.finalText,
+                    redactOnLockScreen = settings.value.redactLockScreenNotifications,
+                    projectName = thread.projectName,
+                    workedDurationMs = if (thread.runStartedAtMs > 0L) (System.currentTimeMillis() - thread.runStartedAtMs).coerceAtLeast(1000L) else 0L
                 )
             }.onFailure { err ->
                 val errMsg = ChatMessage(
@@ -1992,11 +2030,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (ev.type == "run_complete") {
                     val exitOk = (ev.exitCode ?: 0) == 0
+                    val fallbackEmpty = if (buffer.isBlank()) {
+                        if (exitOk) "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}."
+                        else "⚠️ Lệnh trên ${pc.name} kết thúc với mã lỗi ${ev.exitCode}."
+                    } else buffer.toString()
                     app.conversationStore.updateById(thread.id) { cur ->
-                        val fallbackEmpty = if (buffer.isBlank()) {
-                            if (exitOk) "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}."
-                            else "⚠️ Lệnh trên ${pc.name} kết thúc với mã lỗi ${ev.exitCode}."
-                        } else buffer.toString()
                         cur.copy(
                             status = "IDLE",
                             liveFocus = null,
@@ -2010,11 +2048,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     NotificationHelper.notifyFinished(
-                        app,
-                        thread.id,
-                        thread.title,
-                        "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}",
-                        settings.value.redactLockScreenNotifications
+                        context = app,
+                        threadId = thread.id,
+                        title = thread.title,
+                        summary = fallbackEmpty,
+                        redactOnLockScreen = settings.value.redactLockScreenNotifications,
+                        projectName = thread.projectName,
+                        workedDurationMs = if (thread.runStartedAtMs > 0L) (System.currentTimeMillis() - thread.runStartedAtMs).coerceAtLeast(1000L) else 0L
                     )
                 }
             },

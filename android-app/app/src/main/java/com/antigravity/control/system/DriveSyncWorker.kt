@@ -29,6 +29,31 @@ class DriveSyncWorker(
 
             if (s.isDriveSignedIn()) {
                 app.driveSyncManager.syncAll()
+                // Background 4G/Wi-Fi check: notify if a PC Worked turn finished while app was closed!
+                runCatching {
+                    val liveSessions = app.driveSyncManager.pullNativeLiveSessions()
+                    val now = System.currentTimeMillis()
+                    liveSessions.forEach { sess ->
+                        val lastAsst = sess.messages.lastOrNull { it.role == "assistant" } ?: return@forEach
+                        val recent = (now - lastAsst.timestampMs) <= 20 * 60_000L
+                        val hasWorked = lastAsst.workedDurationMs > 0L || lastAsst.toolCalls.isNotEmpty() || lastAsst.stepsTotal > 0
+                        if (recent && hasWorked && lastAsst.text.isNotBlank()) {
+                            NotificationHelper.notifyWorkedCompleted(
+                                context = applicationContext,
+                                threadId = sess.id,
+                                messageId = lastAsst.id,
+                                projectName = sess.projectName,
+                                threadTitle = sess.title,
+                                rawMarkdown = lastAsst.text,
+                                workedDurationMs = lastAsst.workedDurationMs,
+                                stepsDone = lastAsst.stepsDone,
+                                stepsTotal = lastAsst.stepsTotal,
+                                toolSummaries = lastAsst.toolCalls.map { it.summary },
+                                redactOnLockScreen = s.redactLockScreenNotifications
+                            )
+                        }
+                    }
+                }
             }
             runCatching {
                 app.appUpdateManager.cleanupObsoleteApkCache(com.antigravity.control.BuildConfig.VERSION_NAME)
