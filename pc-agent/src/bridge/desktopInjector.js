@@ -94,12 +94,22 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.lastWindow = null;
     this.lastInjectedAtMs = 0;
     this.lastDraft = '';
+    this.lastDraftCursorStart = 0;
+    this.lastDraftCursorEnd = 0;
     this.lastDraftSource = 'pc';
     this.lastDraftUpdatedAtMs = 0;
     this.lastDraftProject = null;
     this.lastModelText = '';
     this.lastPermissionText = '';
     this.lastConversationTitle = '';
+    this.queuedMessages = [];
+    this.lastQueuedSig = '';
+    this.liveTimerState = {
+      liveElapsedText: '',
+      liveElapsedMs: 0,
+      liveRunStartedAtMs: 0,
+      updatedAtMs: 0,
+    };
     this.pendingReviewState = {
       hasAcceptAll: false,
       hasRejectAll: false,
@@ -114,7 +124,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.disposed = false;
     this.pendingReplies = new Map();
     this.draftDebounceTimer = null;
-    this.pendingDraftText = null;
+    this.pendingDraftPayload = null;
     this.restartTimer = null;
     this.tempScriptPath = null;
   }
@@ -178,7 +188,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1181.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1210.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -259,16 +269,61 @@ export class AntigravityDesktopInjector extends EventEmitter {
       }
 
       const nextDraft = String(msg.draft ?? '');
-      if (nextDraft !== this.lastDraft) {
+      const nextCStart = Number.isFinite(Number(msg.draftCursorStart))
+        ? Math.max(0, Math.min(nextDraft.length, Number(msg.draftCursorStart)))
+        : nextDraft.length;
+      const nextCEnd = Number.isFinite(Number(msg.draftCursorEnd))
+        ? Math.max(nextCStart, Math.min(nextDraft.length, Number(msg.draftCursorEnd)))
+        : nextCStart;
+      if (
+        nextDraft !== this.lastDraft ||
+        nextCStart !== this.lastDraftCursorStart ||
+        nextCEnd !== this.lastDraftCursorEnd
+      ) {
         this.lastDraft = nextDraft;
+        this.lastDraftCursorStart = nextCStart;
+        this.lastDraftCursorEnd = nextCEnd;
         this.lastDraftSource = 'pc';
         this.lastDraftUpdatedAtMs = Number(msg.ts || Date.now());
         this.emit('pcDraftChanged', {
           text: nextDraft,
+          cursorStart: nextCStart,
+          cursorEnd: nextCEnd,
           source: 'pc',
           updatedAtMs: this.lastDraftUpdatedAtMs,
           conversationTitle: msg.conversationTitle || this.lastConversationTitle || null,
         });
+      }
+
+      if (Array.isArray(msg.queuedMessages)) {
+        const cleanQueued = msg.queuedMessages
+          .filter((q) => q && String(q.text || '').trim())
+          .map((q, idx) => ({
+            id: String(q.id || `pc-q-${idx}`),
+            text: String(q.text || '').trim(),
+            source: 'pc',
+          }));
+        const qSig = cleanQueued.map((q) => `${q.id}:${q.text}`).join('\n');
+        if (qSig !== this.lastQueuedSig) {
+          this.lastQueuedSig = qSig;
+          this.queuedMessages = cleanQueued;
+          this.emit('pcQueuedMessagesChanged', cleanQueued);
+        }
+      }
+
+      const nextElapsedText = String(msg.liveElapsedText || '').trim();
+      const nextElapsedMs = Number.isFinite(Number(msg.liveElapsedMs)) ? Math.max(0, Number(msg.liveElapsedMs)) : 0;
+      const tsNow = Number(msg.ts || Date.now());
+      const nextStartedAt = nextElapsedMs > 0 ? Math.round(tsNow - nextElapsedMs) : 0;
+      if (nextElapsedText !== this.liveTimerState.liveElapsedText ||
+          Math.abs(nextStartedAt - this.liveTimerState.liveRunStartedAtMs) > 2500) {
+        this.liveTimerState = {
+          liveElapsedText: nextElapsedText,
+          liveElapsedMs: nextElapsedMs,
+          liveRunStartedAtMs: nextStartedAt,
+          updatedAtMs: tsNow,
+        };
+        this.emit('pcLiveTimerChanged', this.liveTimerState);
       }
 
       const modelChanged = msg.modelText && msg.modelText !== this.lastModelText;
@@ -357,24 +412,39 @@ export class AntigravityDesktopInjector extends EventEmitter {
   }
 
   /**
-   * Real-time Android -> PC live typing mirror into Antigravity IDE's `Message input` box!
+   * Real-time Android -> PC live typing & exact text cursor mirror into Antigravity IDE's `Message input` box!
    */
-  setLiveDraft({ text = '', project = null, updatedAtMs = Date.now(), pushToNative = true } = {}) {
+  setLiveDraft({ text = '', cursorStart = -1, cursorEnd = -1, project = null, updatedAtMs = Date.now(), pushToNative = true } = {}) {
     const clean = String(text || '').slice(0, 8000);
+    const cStart = Number.isFinite(Number(cursorStart)) && Number(cursorStart) >= 0
+      ? Math.max(0, Math.min(clean.length, Math.round(Number(cursorStart))))
+      : clean.length;
+    const cEnd = Number.isFinite(Number(cursorEnd)) && Number(cursorEnd) >= cStart
+      ? Math.max(cStart, Math.min(clean.length, Math.round(Number(cursorEnd))))
+      : cStart;
+
     this.lastDraft = clean;
+    this.lastDraftCursorStart = cStart;
+    this.lastDraftCursorEnd = cEnd;
     this.lastDraftSource = 'android';
     this.lastDraftProject = project || null;
     this.lastDraftUpdatedAtMs = Math.round(Number(updatedAtMs) || Date.now());
 
     if (!pushToNative || !this.isDirectInjectEnabled() || process.platform !== 'win32') return;
-    this.pendingDraftText = clean;
+    this.pendingDraftPayload = { text: clean, cursorStart: cStart, cursorEnd: cEnd };
     if (this.draftDebounceTimer) clearTimeout(this.draftDebounceTimer);
     this.draftDebounceTimer = setTimeout(() => {
       this.draftDebounceTimer = null;
-      const toWrite = this.pendingDraftText;
-      if (toWrite === null) return;
-      this.sendWorkerOp({ op: 'set_draft', text: toWrite }, 4000).catch(() => {});
-    }, 140);
+      const toWrite = this.pendingDraftPayload;
+      if (!toWrite) return;
+      this.sendWorkerOp({ op: 'set_draft', text: toWrite.text, cursorStart: toWrite.cursorStart, cursorEnd: toWrite.cursorEnd }, 4000).catch(() => {});
+    }, 110);
+  }
+
+  async invokeQueuedMessageAction(action = 'delete', index = 0) {
+    if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
+    const cleanAction = ['send_now', 'edit', 'delete'].includes(action) ? action : 'delete';
+    return this.sendWorkerOp({ op: 'queued_message_action', action: cleanAction, index: Math.max(0, Number(index) || 0) }, 5000);
   }
 
   async callConversationService(method, body = {}) {
@@ -426,9 +496,13 @@ export class AntigravityDesktopInjector extends EventEmitter {
       workerReady: this.ready,
       lastInjectedAtMs: this.lastInjectedAtMs,
       lastDraft: this.lastDraft,
+      lastDraftCursorStart: this.lastDraftCursorStart,
+      lastDraftCursorEnd: this.lastDraftCursorEnd,
       lastDraftSource: this.lastDraftSource,
       lastDraftUpdatedAtMs: this.lastDraftUpdatedAtMs,
       lastDraftProject: this.lastDraftProject,
+      queuedMessages: this.queuedMessages,
+      liveTimerState: this.liveTimerState,
       pendingReviewState: this.pendingReviewState,
       sidebarCount: this.sidebarItems.length,
     };

@@ -76,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,8 +107,8 @@ fun HomeScreen(
     ui: UiState,
     settings: AppSettings,
     threads: List<ConversationThread>,
-    composerText: String,
-    onComposerTextChange: (String) -> Unit,
+    composerValue: TextFieldValue,
+    onComposerValueChange: (TextFieldValue) -> Unit,
     modelCatalog: ModelCatalogSnapshot,
     selectedModel: String,
     selectedEffort: String,
@@ -888,8 +889,8 @@ fun HomeScreen(
 
         // Full-width Official Antigravity Desktop Composer Box
         ComposerBar(
-            text = composerText,
-            onTextChange = onComposerTextChange,
+            value = composerValue,
+            onValueChange = onComposerValueChange,
             placeholder = "Hỏi bất cứ điều gì, @tệp, /lệnh…",
             isRunning = false,
             projects = ui.projects,

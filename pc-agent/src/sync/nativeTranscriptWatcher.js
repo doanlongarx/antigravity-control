@@ -444,6 +444,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
     archived: false,
     updatedAtMs: Math.round(latestTsMs),
     runStartedAtMs: isRunning ? Math.round(runStartedAtMs || latestTsMs) : 0,
+    serverNowMs: Date.now(),
     liveFocus: isRunning ? liveFocus : null,
     isLiveNative: true,
     sourceKind: 'pc_native',

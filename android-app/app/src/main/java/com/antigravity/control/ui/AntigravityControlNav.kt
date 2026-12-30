@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.antigravity.control.data.model.AppThemeMode
@@ -97,7 +99,10 @@ fun AntigravityControlRoot(
             }
         )
     }
-    var composerText by remember { mutableStateOf("") }
+    var composerValue by remember { mutableStateOf(TextFieldValue("")) }
+    val setComposerPlainText: (String) -> Unit = { txt ->
+        composerValue = TextFieldValue(text = txt, selection = TextRange(txt.length))
+    }
     var selectedModel by remember(settings.defaultModel) { mutableStateOf(settings.defaultModel) }
     var selectedEffort by remember(settings.defaultEffort) { mutableStateOf(settings.defaultEffort) }
     var permissionPreset by remember(settings.defaultPermission) {
@@ -125,17 +130,20 @@ fun AntigravityControlRoot(
 
     LaunchedEffect(ui.prefilledPrompt) {
         if (ui.prefilledPrompt.isNotBlank()) {
-            composerText = ui.prefilledPrompt
+            setComposerPlainText(ui.prefilledPrompt)
             viewModel.setPrefilledPrompt("")
         }
     }
 
-    // Real-time 2-way typing mirror: PC Antigravity zin -> Android ComposerBar!
+    // Real-time 2-way typing + exact text cursor mirror: PC Antigravity zin -> Android ComposerBar!
     LaunchedEffect(ui.remoteLiveDraftSeq) {
         if (ui.remoteLiveDraftSeq > 0L) {
             val remote = ui.remoteLiveDraft ?: ""
-            if (composerText != remote) {
-                composerText = remote
+            val cStart = ui.remoteLiveDraftCursorStart.coerceIn(0, remote.length)
+            val cEnd = ui.remoteLiveDraftCursorEnd.coerceIn(cStart, remote.length)
+            val nextRange = TextRange(cStart, cEnd)
+            if (composerValue.text != remote || composerValue.selection != nextRange) {
+                composerValue = TextFieldValue(text = remote, selection = nextRange)
             }
         }
     }
@@ -155,7 +163,9 @@ fun AntigravityControlRoot(
         if (res.resultCode == Activity.RESULT_OK) {
             val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                composerText = if (composerText.isBlank()) spoken else "$composerText $spoken"
+                val next = if (composerValue.text.isBlank()) spoken else "${composerValue.text} $spoken"
+                setComposerPlainText(next)
+                viewModel.broadcastLiveDraft(next, next.length, next.length)
             }
         }
     }
@@ -219,7 +229,7 @@ fun AntigravityControlRoot(
         }
     }
 
-    AntigravityTheme(mode = themeMode) {
+    AntigravityTheme(mode = themeMode, fontScale = settings.fontScale) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background
@@ -243,8 +253,11 @@ fun AntigravityControlRoot(
                                 ui = ui,
                                 settings = settings,
                                 threads = threads,
-                                composerText = if (route is ActiveRoute.Home) composerText else "",
-                                onComposerTextChange = { composerText = it; viewModel.broadcastLiveDraft(it) },
+                                composerValue = if (route is ActiveRoute.Home) composerValue else TextFieldValue(""),
+                                onComposerValueChange = { next ->
+                                    composerValue = next
+                                    viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
+                                },
                                 modelCatalog = modelCatalog,
                                 selectedModel = selectedModel,
                                 selectedEffort = selectedEffort,
@@ -292,18 +305,18 @@ fun AntigravityControlRoot(
                                 },
                                 onNewConversation = {
                                     viewModel.startNewNativeConversation()
-                                    composerText = ""
+                                    setComposerPlainText("")
                                 },
                                 onVoiceInput = startVoiceDictation,
                                 onSendNewRun = {
                                     val id = viewModel.startNewThreadAndSend(
-                                        composerText,
+                                        composerValue.text,
                                         ui.selectedProjectName,
                                         selectedModel,
                                         selectedEffort,
                                         permissionPreset
                                     )
-                                    composerText = ""
+                                    setComposerPlainText("")
                                     route = ActiveRoute.Thread(id)
                                 },
                                 updateState = updateState,
@@ -344,8 +357,11 @@ fun AntigravityControlRoot(
                                 threads = threads,
                                 activeProjectName = activeProjectName,
                                 mentionableFiles = mentionableFiles,
-                                composerText = composerText,
-                                onComposerTextChange = { composerText = it; viewModel.broadcastLiveDraft(it) },
+                                composerValue = composerValue,
+                                onComposerValueChange = { next ->
+                                    composerValue = next
+                                    viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
+                                },
                                 onNavigate = { route = it },
                                 onVoiceInput = startVoiceDictation,
                                 onPickAttachment = openAttachmentPicker,
@@ -364,8 +380,11 @@ fun AntigravityControlRoot(
                             ui = ui,
                             settings = settings,
                             threads = threads,
-                            composerText = composerText,
-                            onComposerTextChange = { composerText = it; viewModel.broadcastLiveDraft(it) },
+                            composerValue = composerValue,
+                            onComposerValueChange = { next ->
+                                composerValue = next
+                                viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
+                            },
                             modelCatalog = modelCatalog,
                             selectedModel = selectedModel,
                             selectedEffort = selectedEffort,
@@ -413,18 +432,18 @@ fun AntigravityControlRoot(
                             },
                             onNewConversation = {
                                 viewModel.startNewNativeConversation()
-                                composerText = ""
+                                setComposerPlainText("")
                             },
                             onVoiceInput = startVoiceDictation,
                             onSendNewRun = {
                                 val id = viewModel.startNewThreadAndSend(
-                                    composerText,
+                                    composerValue.text,
                                     ui.selectedProjectName,
                                     selectedModel,
                                     selectedEffort,
                                     permissionPreset
                                 )
-                                composerText = ""
+                                setComposerPlainText("")
                                 route = ActiveRoute.Thread(id)
                             },
                             updateState = updateState,
@@ -516,8 +535,11 @@ fun AntigravityControlRoot(
                             threads = threads,
                             activeProjectName = activeProjectName,
                             mentionableFiles = mentionableFiles,
-                            composerText = composerText,
-                            onComposerTextChange = { composerText = it; viewModel.broadcastLiveDraft(it) },
+                            composerValue = composerValue,
+                            onComposerValueChange = { next ->
+                                composerValue = next
+                                viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
+                            },
                             onNavigate = { route = it },
                             onVoiceInput = startVoiceDictation,
                             onPickAttachment = openAttachmentPicker,
@@ -577,8 +599,8 @@ private fun SecondaryPaneContent(
     threads: List<com.antigravity.control.data.model.ConversationThread>,
     activeProjectName: String,
     mentionableFiles: List<String>,
-    composerText: String,
-    onComposerTextChange: (String) -> Unit,
+    composerValue: TextFieldValue,
+    onComposerValueChange: (TextFieldValue) -> Unit,
     onNavigate: (ActiveRoute) -> Unit,
     onVoiceInput: () -> Unit,
     onPickAttachment: () -> Unit = {},
@@ -616,8 +638,8 @@ private fun SecondaryPaneContent(
                     onOpenBrowser = onOpenBrowser,
                     onViewUsage = { onNavigate(ActiveRoute.Quota) },
                     quotaAccounts = quotaAccounts,
-                    composerText = composerText,
-                    onComposerTextChange = onComposerTextChange,
+                    composerValue = composerValue,
+                    onComposerValueChange = onComposerValueChange,
                     onBack = onBack,
                     onOpenFiles = { proj -> onNavigate(ActiveRoute.Files(proj)) },
                     onOpenDiff = { proj -> onNavigate(ActiveRoute.Diff(proj)) },
@@ -634,7 +656,9 @@ private fun SecondaryPaneContent(
                     onResolveApproval = { dec -> viewModel.resolveApproval(thread.id, dec) },
                     onUndoToMessage = { msgId ->
                         val restored = viewModel.undoThreadToMessage(thread.id, msgId)
-                        if (restored != null) onComposerTextChange(restored)
+                        if (restored != null) {
+                            onComposerValueChange(TextFieldValue(text = restored, selection = TextRange(restored.length)))
+                        }
                     },
                     onRegenerateMessage = { msgId ->
                         viewModel.regenerateAssistantMessage(thread.id, msgId)
@@ -642,14 +666,22 @@ private fun SecondaryPaneContent(
                     onCopiedMessage = { msg -> viewModel.showMessage(msg) },
                     onVoiceInput = onVoiceInput,
                     onSend = {
-                        val txt = composerText
-                        onComposerTextChange("")
+                        val txt = composerValue.text
+                        onComposerValueChange(TextFieldValue(""))
                         viewModel.sendMessageInThread(thread.id, txt)
                     },
                     onStop = { viewModel.stopThread(thread.id) },
                     onUpdateThreadScope = { proj, model, eff, preset ->
                         viewModel.updateThreadScope(thread.id, proj, model, eff, preset)
                     },
+                    queuedMessages = ui.queuedMessages,
+                    onQueuedMessageAction = { action, index, item ->
+                        viewModel.handleQueuedMessageAction(action, index, item) { restored ->
+                            onComposerValueChange(TextFieldValue(text = restored, selection = TextRange(restored.length)))
+                        }
+                    },
+                    liveTimerState = ui.liveTimerState,
+                    serverClockOffsetMs = ui.serverClockOffsetMs,
                     pendingReviewChanges = ui.pendingReviewChanges,
                     localProjectDiffs = if (!thread.projectName.isNullOrBlank()) ui.currentDiffs else emptyList(),
                     onAcceptAllChanges = {

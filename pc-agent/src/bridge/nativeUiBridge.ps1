@@ -125,19 +125,164 @@ function Refresh-AgentHandles([bool]$force = $false) {
   }
 }
 
-function Read-MessageInputValue {
+function Read-MessageInputState {
   if ($script:msgInput -eq $null) { return $null }
   try {
     $vp = $null
+    $val = ""
     if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-      $val = [string]$vp.Current.Value
-      if ($val -eq $null) { return "" }
-      return $val
+      $raw = $vp.Current.Value
+      if ($null -ne $raw) { $val = [string]$raw }
+    } else {
+      return $null
     }
+    $len = $val.Length
+    $cStart = $len
+    $cEnd = $len
+    # Only query TextPattern when text is non-empty (avoids Chromium UIA empty-range errors; NEVER calls GetText(-1))
+    if ($len -gt 0) {
+      try {
+        $tp = $null
+        if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) {
+          $sels = $tp.GetSelection()
+          if ($null -ne $sels -and $sels.Length -gt 0) {
+            $sel = $sels[0]
+            $docStart = $tp.DocumentRange.Clone()
+            $docStart.MoveEndpointByRange(
+              [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,
+              $docStart,
+              [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+            )
+            if ($sel.CompareEndpoints(
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                $docStart,
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+              ) -le 0) {
+              $cStart = 0
+            } else {
+              $pStart = $sel.Clone()
+              $pStart.MoveEndpointByRange(
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,
+                $pStart,
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+              )
+              $movedStart = [int]$pStart.Move([System.Windows.Automation.Text.TextUnit]::Character, -100000)
+              $cStart = [Math]::Max(0, [Math]::Min($len, -$movedStart))
+            }
+
+            if ($sel.CompareEndpoints(
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,
+                $sel,
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+              ) -eq 0) {
+              $cEnd = $cStart
+            } else {
+              $pEnd = $sel.Clone()
+              $pEnd.MoveEndpointByRange(
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                $pEnd,
+                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+              )
+              $movedEnd = [int]$pEnd.Move([System.Windows.Automation.Text.TextUnit]::Character, -100000)
+              $cEnd = [Math]::Max($cStart, [Math]::Min($len, -$movedEnd))
+            }
+          }
+        }
+      } catch {
+        # Fallback safely to end-of-text cursor
+        $cStart = $len
+        $cEnd = $len
+      }
+    } else {
+      $cStart = 0
+      $cEnd = 0
+    }
+    return @{ text = $val; cursorStart = $cStart; cursorEnd = $cEnd }
   } catch {
     $script:msgInput = $null
   }
   return $null
+}
+
+function Parse-DurationTextMs([string]$txt) {
+  if (-not $txt) { return 0 }
+  $clean = $txt.Trim()
+  $totalSec = 0
+  if ($clean -match '(\d+)\s*h') { $totalSec += ([int]$Matches[1]) * 3600 }
+  if ($clean -match '(\d+)\s*m(?!s)') { $totalSec += ([int]$Matches[1]) * 60 }
+  if ($clean -match '(\d+)\s*s') { $totalSec += ([int]$Matches[1]) }
+  return $totalSec * 1000
+}
+
+function Read-RightPaneLiveExtras {
+  $queued = @()
+  $elapsedText = ""
+  $elapsedMs = 0
+  if ($script:agentDoc -eq $null) {
+    return @{ queuedMessages = $queued; liveElapsedText = $elapsedText; liveElapsedMs = $elapsedMs }
+  }
+  try {
+    $docRect = $script:agentDoc.Current.BoundingRectangle
+    $minX = if ($docRect.Width -gt 0) { $docRect.Left + 400 } else { 400 }
+    $composerTop = if ($script:msgInput -ne $null) {
+      try { [int][Math]::Round($script:msgInput.Current.BoundingRectangle.Top) } catch { 99999 }
+    } else { 99999 }
+
+    $txtCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Text
+    )
+    $txts = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $txtCond)
+    $queuedHeaderY = -1
+    $queuedCandidates = @()
+    $bestTimerY = -1
+
+    foreach ($t in $txts) {
+      $tr = $t.Current.BoundingRectangle
+      if ($tr.Width -le 0 -or $tr.Height -le 0 -or $tr.Left -lt $minX) { continue }
+      $y = [int][Math]::Round($tr.Top)
+      $nm = ([string]$t.Current.Name).Trim()
+      if (-not $nm) { continue }
+
+      if ($nm -ieq "Queued Messages" -or $nm -match '^Sends after agent finishes working') {
+        if ($queuedHeaderY -lt 0 -or $y -lt $queuedHeaderY) { $queuedHeaderY = $y }
+        continue
+      }
+
+      # Live elapsed timer displayed next to active focus line (e.g. "2m 48s", "45s", "1h 2m")
+      if ($y -lt $composerTop -and $nm -match '^(\d+h\s*\d+m|\d+m\s*\d+s|\d+m|\d+s)(\s*[›>])?$') {
+        $ms = Parse-DurationTextMs $nm
+        if ($ms -gt 0 -and $y -gt $bestTimerY) {
+          $bestTimerY = $y
+          $elapsedText = ($nm -replace '\s*[›>]$', '').Trim()
+          $elapsedMs = $ms
+        }
+        continue
+      }
+
+      if ($y -lt $composerTop) {
+        $queuedCandidates += [PSCustomObject]@{ y = $y; text = $nm }
+      }
+    }
+
+    if ($queuedHeaderY -gt 0) {
+      $idx = 0
+      $sortedQ = $queuedCandidates | Where-Object {
+        $_.y -gt ($queuedHeaderY + 12) -and
+        $_.y -lt ($composerTop - 10) -and
+        ($_.text -notmatch '^(\d+|Queued Messages|Sends after agent finishes working|This conversation is in a different workspace\.?)$')
+      } | Sort-Object -Property y
+      foreach ($qItem in $sortedQ) {
+        $queued += @{
+          id = "pc-q-$idx"
+          text = $qItem.text
+          source = "pc"
+        }
+        $idx++
+      }
+    }
+  } catch {}
+  return @{ queuedMessages = $queued; liveElapsedText = $elapsedText; liveElapsedMs = $elapsedMs }
 }
 
 function Read-SidebarItems([string]$activeConvTitle = "") {
@@ -249,21 +394,29 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
       windowTitle = ""
       pid = 0
       draft = ""
+      draftCursorStart = 0
+      draftCursorEnd = 0
       modelText = ""
       permissionText = ""
       conversationTitle = ""
       hasAcceptAll = $false
       hasRejectAll = $false
       pendingFilesHeader = ""
+      queuedMessages = @()
+      liveElapsedText = ""
+      liveElapsedMs = 0
       sidebarItems = $null
     }
   }
-  $draft = Read-MessageInputValue
-  if ($null -eq $draft) {
+  $inputState = Read-MessageInputState
+  if ($null -eq $inputState) {
     Refresh-AgentHandles $true | Out-Null
-    $draft = Read-MessageInputValue
-    if ($null -eq $draft) { $draft = "" }
+    $inputState = Read-MessageInputState
+    if ($null -eq $inputState) { $inputState = @{ text = ""; cursorStart = 0; cursorEnd = 0 } }
   }
+  $draft = [string]$inputState.text
+  $draftCursorStart = [int]$inputState.cursorStart
+  $draftCursorEnd = [int]$inputState.cursorEnd
 
   $modelText = ""
   $permText = ""
@@ -298,6 +451,8 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
     }
   } catch {}
 
+  $extras = Read-RightPaneLiveExtras
+
   $sidebarItems = $null
   if ($includeSidebar) {
     $sidebarItems = Read-SidebarItems $convTitle
@@ -308,19 +463,70 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
     windowTitle = $script:cachedTitle
     pid = $script:cachedPid
     draft = $draft
+    draftCursorStart = $draftCursorStart
+    draftCursorEnd = $draftCursorEnd
     modelText = $modelText
     permissionText = $permText
     conversationTitle = $convTitle
     hasAcceptAll = $hasAcceptAll
     hasRejectAll = $hasRejectAll
     pendingFilesHeader = $pendingFilesHeader
+    queuedMessages = $extras.queuedMessages
+    liveElapsedText = $extras.liveElapsedText
+    liveElapsedMs = $extras.liveElapsedMs
     sidebarItems = $sidebarItems
   }
 }
 
-function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true) {
+function Set-ComposerCursor([int]$cursorStart, [int]$cursorEnd, [int]$textLen) {
+  if ($script:msgInput -eq $null -or $cursorStart -lt 0) { return $false }
+  try {
+    $tp = $null
+    if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) {
+      $s = [Math]::Max(0, [Math]::Min($textLen, $cursorStart))
+      $e = [Math]::Max($s, [Math]::Min($textLen, $cursorEnd))
+      $r = $tp.DocumentRange.Clone()
+      $r.MoveEndpointByRange(
+        [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,
+        $r,
+        [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+      )
+      if ($s -gt 0) {
+        $null = $r.Move([System.Windows.Automation.Text.TextUnit]::Character, $s)
+      }
+      if ($e -gt $s) {
+        $null = $r.MoveEndpointByUnit(
+          [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,
+          [System.Windows.Automation.Text.TextUnit]::Character,
+          ($e - $s)
+        )
+      }
+      $r.Select()
+      return $true
+    }
+  } catch {}
+  return $false
+}
+
+function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, [int]$cursorStart = -1, [int]$cursorEnd = -1) {
   if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
   if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+
+  # 0. Fast-path: if text is already identical and only cursor moved, move caret without rewriting text!
+  try {
+    $vpCheck = $null
+    if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpCheck)) {
+      $curVal = [string]$vpCheck.Current.Value
+      if ($curVal -eq $text) {
+        if ($cursorStart -ge 0) {
+          $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
+          $moved = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+          return @{ ok = $true; method = "uia_cursor_only"; cursorApplied = $moved }
+        }
+        return @{ ok = $true; method = "noop_same_text" }
+      }
+    }
+  } catch {}
 
   # 1. Try silent direct ValuePattern.SetValue (zero focus steal, < 20ms)
   try {
@@ -331,6 +537,10 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true) 
         Start-Sleep -Milliseconds 35
         $verify = [string]$vp.Current.Value
         if ($verify -eq $text) {
+          if ($cursorStart -ge 0) {
+            $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
+            $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+          }
           return @{ ok = $true; method = "uia_value_pattern" }
         }
       }
@@ -366,6 +576,10 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true) 
     }
     Start-Sleep -Milliseconds 70
     try { if ($null -ne $prevClip) { [System.Windows.Forms.Clipboard]::SetText($prevClip) } } catch {}
+    if ($cursorStart -ge 0 -and $text.Length -gt 0) {
+      $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
+      $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+    }
     return @{ ok = $true; method = "uia_focus_paste" }
   } catch {
     return @{ ok = $false; error = $_.Exception.Message }
@@ -607,12 +821,56 @@ function Invoke-ReviewChangesButton([string]$action) {
   return @{ ok = $false; error = "button_not_found:$action" }
 }
 
+function Invoke-QueuedMessageAction([string]$action, [int]$index = 0) {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  $pattern = switch ($action) {
+    "send_now" { 'Send now|Send immediately|Send queued|Steer' }
+    "edit" { 'Edit queued|Edit message|^Edit$' }
+    "delete" { 'Delete queued|Remove queued|Delete message|^Delete$|^Remove$' }
+    default { 'Delete queued|Remove queued' }
+  }
+  try {
+    $docRect = $script:agentDoc.Current.BoundingRectangle
+    $minX = if ($docRect.Width -gt 0) { $docRect.Left + 400 } else { 400 }
+    $composerTop = if ($script:msgInput -ne $null) {
+      try { [int][Math]::Round($script:msgInput.Current.BoundingRectangle.Top) } catch { 99999 }
+    } else { 99999 }
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $matches = @()
+    foreach ($b in $btns) {
+      $br = $b.Current.BoundingRectangle
+      if ($br.Width -le 0 -or $br.Left -lt $minX -or $br.Top -ge $composerTop) { continue }
+      $nm = ([string]$b.Current.Name).Trim()
+      if ($nm -match $pattern) {
+        $matches += [PSCustomObject]@{ el = $b; y = [int]$br.Top; name = $nm }
+      }
+    }
+    $sorted = $matches | Sort-Object -Property y
+    if ($sorted.Count -gt 0) {
+      $pick = $sorted[[Math]::Min($index, $sorted.Count - 1)]
+      $inv = $null
+      if ($pick.el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+        $inv.Invoke()
+        return @{ ok = $true; invoked = $pick.name }
+      }
+    }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+  return @{ ok = $false; error = "queued_action_not_found:$action" }
+}
+
 # True non-blocking background C# stdin reader thread (avoids .NET 4.8 SyncTextReader blocking!)
 [AgyBridgeWin32]::StartStdinReader()
 $lastSig = ""
 $lastSidebarSig = ""
 $lastSidebarPollMs = 0
 $lastInjectedDraft = $null
+$lastInjectedCursor = ""
 $suppressPcDraftUntilMs = 0
 $lastPollMs = 0
 
@@ -631,15 +889,23 @@ while ($running) {
       switch ($cmd.op) {
         "set_draft" {
           $txt = [string]($cmd.text)
+          $cStart = if ($null -ne $cmd.cursorStart) { [int]$cmd.cursorStart } else { -1 }
+          $cEnd = if ($null -ne $cmd.cursorEnd) { [int]$cmd.cursorEnd } else { $cStart }
           $lastInjectedDraft = $txt
+          $lastInjectedCursor = "$cStart`:$cEnd"
           $suppressPcDraftUntilMs = (Get-NowMs) + 1200
-          $res = Set-ComposerText $txt $true
+          $res = Set-ComposerText $txt $true $cStart $cEnd
         }
         "submit_prompt" {
           $txt = [string]($cmd.text)
           $lastInjectedDraft = ""
+          $lastInjectedCursor = "0:0"
           $suppressPcDraftUntilMs = (Get-NowMs) + 1500
           $res = Submit-ComposerPrompt $txt
+        }
+        "queued_message_action" {
+          $qIdx = if ($null -ne $cmd.index) { [int]$cmd.index } else { 0 }
+          $res = Invoke-QueuedMessageAction ([string]$cmd.action) $qIdx
         }
         "select_conversation" {
           $res = Select-ConversationInSidebar ([string]$cmd.title) ([string]$cmd.conversationId)
@@ -692,11 +958,15 @@ while ($running) {
       }
     }
 
-    # Avoid bouncing back Android's own injected draft during suppression window
-    if (-not $sidebarChanged -and $now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft) {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$lastInjectedDraft"
+    # Avoid bouncing back Android's own injected draft/cursor during suppression window
+    $qSig = if ($null -ne $snap.queuedMessages -and $snap.queuedMessages.Count -gt 0) {
+      ($snap.queuedMessages | ForEach-Object { $_.text }) -join "`n"
+    } else { "" }
+    $curKey = "$($snap.draftCursorStart):$($snap.draftCursorEnd)"
+    if (-not $sidebarChanged -and $now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft -and ($lastInjectedCursor -eq "" -or $curKey -eq $lastInjectedCursor)) {
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$lastInjectedDraft|$curKey"
     } else {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$($snap.draft)"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$($snap.draft)|$curKey"
       if ($sig -ne $lastSig -or $sidebarChanged) {
         $lastSig = $sig
         $payload = @{
@@ -706,12 +976,17 @@ while ($running) {
           windowTitle = $snap.windowTitle
           pid = $snap.pid
           draft = $snap.draft
+          draftCursorStart = $snap.draftCursorStart
+          draftCursorEnd = $snap.draftCursorEnd
           modelText = $snap.modelText
           permissionText = $snap.permissionText
           conversationTitle = $snap.conversationTitle
           hasAcceptAll = $snap.hasAcceptAll
           hasRejectAll = $snap.hasRejectAll
           pendingFilesHeader = $snap.pendingFilesHeader
+          queuedMessages = $snap.queuedMessages
+          liveElapsedText = $snap.liveElapsedText
+          liveElapsedMs = $snap.liveElapsedMs
         }
         if ($null -ne $emitSidebar) {
           $payload.sidebarItems = $emitSidebar

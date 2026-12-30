@@ -3,9 +3,11 @@ package com.antigravity.control.data.bridge
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.LiveSyncedPrefs
+import com.antigravity.control.data.model.LiveTimerState
 import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PendingReviewChanges
+import com.antigravity.control.data.model.QueuedMessageItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -259,7 +261,10 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onSnapshot: (List<ConversationThread>) -> Unit,
         onSessionUpdate: (ConversationThread) -> Unit,
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
-        onLiveDraftUpdate: (text: String, source: String) -> Unit = { _, _ -> },
+        onLiveDraftUpdate: (text: String, cursorStart: Int, cursorEnd: Int, source: String) -> Unit = { _, _, _, _ -> },
+        onQueuedMessagesUpdate: (List<QueuedMessageItem>) -> Unit = {},
+        onLiveTimerUpdate: (LiveTimerState, serverNowMs: Long) -> Unit = { _, _ -> },
+        onServerClockSample: (Long) -> Unit = {},
         onPendingChangesUpdate: (PendingReviewChanges) -> Unit = {},
         onQuotaUpdate: (String) -> Unit = {},
         onClosed: () -> Unit
@@ -275,6 +280,9 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {
                     val obj = json.parseToJsonElement(text).jsonObject
+                    val serverNow = obj["serverNowMs"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                    if (serverNow > 0L) onServerClockSample(serverNow)
+
                     when (obj["type"]?.jsonPrimitive?.content) {
                         "native_sessions_snapshot" -> {
                             val arr = obj["sessions"]?.jsonArray
@@ -290,8 +298,24 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                                     .getOrNull()?.let(onPrefsUpdate)
                             }
                             val draft = obj["liveDraft"]?.jsonPrimitive?.content
-                            if (!draft.isNullOrEmpty()) {
-                                onLiveDraftUpdate(draft, "pc")
+                            if (draft != null) {
+                                val cStart = obj["liveDraftCursorStart"]?.jsonPrimitive?.intOrNull ?: draft.length
+                                val cEnd = obj["liveDraftCursorEnd"]?.jsonPrimitive?.intOrNull ?: cStart
+                                if (draft.isNotEmpty() || cStart > 0) {
+                                    onLiveDraftUpdate(draft, cStart, cEnd, "pc")
+                                }
+                            }
+                            val qArr = obj["queuedMessages"]?.jsonArray
+                            if (qArr != null) {
+                                val qList = qArr.mapNotNull { elem ->
+                                    runCatching { json.decodeFromJsonElement<QueuedMessageItem>(elem) }.getOrNull()
+                                }
+                                onQueuedMessagesUpdate(qList)
+                            }
+                            val lt = obj["liveTimer"]
+                            if (lt != null && lt.toString() != "null") {
+                                runCatching { json.decodeFromJsonElement<LiveTimerState>(lt) }
+                                    .getOrNull()?.let { onLiveTimerUpdate(it, if (serverNow > 0L) serverNow else System.currentTimeMillis()) }
                             }
                             val pcPending = obj["pendingChanges"]
                             if (pcPending != null) {
@@ -312,7 +336,10 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                         "native_session_update" -> {
                             val elem = obj["session"] ?: return
                             val session = runCatching { json.decodeFromJsonElement<ConversationThread>(elem) }.getOrNull()
-                            if (session != null) onSessionUpdate(session)
+                            if (session != null) {
+                                if (session.serverNowMs > 0L) onServerClockSample(session.serverNowMs)
+                                onSessionUpdate(session)
+                            }
                         }
                         "live_prefs_update" -> {
                             val elem = obj["prefs"] ?: return
@@ -321,8 +348,24 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                         }
                         "live_draft_update" -> {
                             val draftText = obj["text"]?.jsonPrimitive?.content ?: ""
+                            val cStart = obj["cursorStart"]?.jsonPrimitive?.intOrNull ?: draftText.length
+                            val cEnd = obj["cursorEnd"]?.jsonPrimitive?.intOrNull ?: cStart
                             val src = obj["source"]?.jsonPrimitive?.content ?: "pc"
-                            onLiveDraftUpdate(draftText, src)
+                            onLiveDraftUpdate(draftText, cStart, cEnd, src)
+                        }
+                        "queued_messages_update" -> {
+                            val qArr = obj["queuedMessages"]?.jsonArray
+                            val qList = qArr?.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<QueuedMessageItem>(elem) }.getOrNull()
+                            }.orEmpty()
+                            onQueuedMessagesUpdate(qList)
+                        }
+                        "live_timer_update" -> {
+                            val lt = obj["liveTimer"]
+                            if (lt != null && lt.toString() != "null") {
+                                runCatching { json.decodeFromJsonElement<LiveTimerState>(lt) }
+                                    .getOrNull()?.let { onLiveTimerUpdate(it, if (serverNow > 0L) serverNow else System.currentTimeMillis()) }
+                            }
                         }
                         "pending_changes_update", "review_changes_ack" -> {
                             val pcPending = obj["pendingChanges"] ?: return
@@ -348,10 +391,18 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         put("prefs", json.parseToJsonElement(json.encodeToString(prefs)))
     }.toString()
 
-    fun buildLiveDraftWsPayload(text: String, project: String?): String = buildJsonObject {
+    fun buildLiveDraftWsPayload(text: String, cursorStart: Int = -1, cursorEnd: Int = -1, project: String? = null): String = buildJsonObject {
         put("type", "live_draft")
         put("text", text.take(8000))
+        if (cursorStart >= 0) put("cursorStart", cursorStart)
+        if (cursorEnd >= 0) put("cursorEnd", cursorEnd)
         if (!project.isNullOrBlank()) put("project", project)
+    }.toString()
+
+    fun buildQueuedMessageActionWsPayload(action: String, index: Int): String = buildJsonObject {
+        put("type", "queued_message_action")
+        put("action", action)
+        put("index", index.coerceAtLeast(0))
     }.toString()
 
     fun buildFocusConversationWsPayload(conversationId: String?, title: String?, project: String?): String = buildJsonObject {

@@ -36,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -428,6 +429,49 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                val fontPct = (settings.fontScale * 100f).toInt()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Kích thước font chữ", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                    Text(
+                        text = "$fontPct%" + if (fontPct == 88) " · Mặc định" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Slider(
+                    value = settings.fontScale.coerceIn(0.75f, 1.30f),
+                    onValueChange = { v ->
+                        val snapped = (kotlin.math.round(v * 20f) / 20f).coerceIn(0.75f, 1.30f)
+                        onUpdateSettings { it.copy(fontScale = snapped) }
+                    },
+                    valueRange = 0.75f..1.30f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        0.80f to "Nhỏ",
+                        0.88f to "Mặc định",
+                        1.00f to "Vừa",
+                        1.15f to "Lớn"
+                    ).forEach { (sc, label) ->
+                        FilterChip(
+                            selected = kotlin.math.abs(settings.fontScale - sc) < 0.025f,
+                            onClick = { onUpdateSettings { it.copy(fontScale = sc) } },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Xem trước: Giao diện bao quát gọn gàng giống Antigravity Zin (${fontPct}%).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
 
                 Text("Biểu tượng Antigravity", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

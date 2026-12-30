@@ -363,8 +363,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.20.0',
-        protocolVersion: 17,
+        appVersion: '1.21.0',
+        protocolVersion: 18,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -386,7 +386,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.20.0',
+        appVersion: '1.21.0',
       });
       return;
     }
@@ -524,8 +524,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.20.0',
-          protocolVersion: 17,
+          appVersion: '1.21.0',
+          protocolVersion: 18,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -807,7 +807,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.20.0',
+          appVersion: '1.21.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -886,14 +886,20 @@ export class DesktopBridgeServer {
       const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions({ compact: true }) : [];
       const androidSessions = this.syncEngine?.androidConversations || [];
       const pendingChanges = await this.buildPendingChangesPayload();
+      const injStatus = this.desktopInjector?.getStatusSync?.() || {};
       send({
         type: 'native_sessions_snapshot',
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
+        serverNowMs: Date.now(),
         sessions,
         androidSessions,
         livePrefs: this.getLivePrefs(),
-        liveDraft: this.desktopInjector?.getStatusSync?.().lastDraft || '',
+        liveDraft: injStatus.lastDraft || '',
+        liveDraftCursorStart: Number.isFinite(Number(injStatus.lastDraftCursorStart)) ? Number(injStatus.lastDraftCursorStart) : (injStatus.lastDraft || '').length,
+        liveDraftCursorEnd: Number.isFinite(Number(injStatus.lastDraftCursorEnd)) ? Number(injStatus.lastDraftCursorEnd) : (injStatus.lastDraft || '').length,
+        queuedMessages: Array.isArray(injStatus.queuedMessages) ? injStatus.queuedMessages : [],
+        liveTimer: injStatus.liveTimerState || null,
         pendingChanges,
         quota: this.quotaStore ? this.quotaStore.getSnapshot() : null,
       });
@@ -943,10 +949,22 @@ export class DesktopBridgeServer {
       return;
     }
 
+    if (msg.type === 'queued_message_action') {
+      const action = String(msg.action || 'delete');
+      const index = Number.isFinite(Number(msg.index)) ? Number(msg.index) : 0;
+      const res = await this.desktopInjector?.invokeQueuedMessageAction?.(action, index);
+      send({ type: 'queued_message_ack', action, index, ok: Boolean(res?.ok), error: res?.error || null });
+      return;
+    }
+
     if (msg.type === 'live_draft') {
       const draftText = String(msg.text ?? '');
+      const cStart = Number.isFinite(Number(msg.cursorStart)) ? Number(msg.cursorStart) : -1;
+      const cEnd = Number.isFinite(Number(msg.cursorEnd)) ? Number(msg.cursorEnd) : cStart;
       this.desktopInjector?.setLiveDraft?.({
         text: draftText,
+        cursorStart: cStart,
+        cursorEnd: cEnd,
         project: msg.project || null,
         updatedAtMs: Date.now(),
         pushToNative: true,
@@ -954,6 +972,8 @@ export class DesktopBridgeServer {
       const payload = JSON.stringify({
         type: 'live_draft_update',
         text: draftText,
+        cursorStart: cStart >= 0 ? cStart : draftText.length,
+        cursorEnd: cEnd >= 0 ? cEnd : draftText.length,
         project: msg.project || null,
         source: 'android',
         updatedAtMs: Date.now(),
@@ -1124,14 +1144,33 @@ export class DesktopBridgeServer {
     if (this.desktopInjector && !this._injectorBound) {
       this._injectorBound = true;
       this.desktopInjector.on('pcDraftChanged', (ev) => {
+        const txt = ev.text || '';
+        const cStart = Number.isFinite(Number(ev.cursorStart)) ? Number(ev.cursorStart) : txt.length;
+        const cEnd = Number.isFinite(Number(ev.cursorEnd)) ? Number(ev.cursorEnd) : cStart;
         this.broadcast({
           type: 'live_draft_update',
-          text: ev.text || '',
+          text: txt,
+          cursorStart: cStart,
+          cursorEnd: cEnd,
           source: 'pc',
           conversationTitle: ev.conversationTitle || null,
           updatedAtMs: ev.updatedAtMs || Date.now(),
         });
         this.duoRelay?.publishLiveDraft?.(ev);
+      });
+      this.desktopInjector.on('pcQueuedMessagesChanged', (items) => {
+        this.broadcast({
+          type: 'queued_messages_update',
+          queuedMessages: Array.isArray(items) ? items : [],
+          serverNowMs: Date.now(),
+        });
+      });
+      this.desktopInjector.on('pcLiveTimerChanged', (timer) => {
+        this.broadcast({
+          type: 'live_timer_update',
+          liveTimer: timer || null,
+          serverNowMs: Date.now(),
+        });
       });
       this.desktopInjector.on('pcPrefsChanged', (patch) => {
         this.applyLivePrefsUpdate(patch, { publishDrive: true });

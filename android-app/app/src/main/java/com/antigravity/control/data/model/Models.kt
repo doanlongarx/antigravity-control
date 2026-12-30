@@ -243,6 +243,7 @@ data class ConversationThread(
     val archived: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
     val runStartedAtMs: Long = 0L,
+    val serverNowMs: Long = 0L,
     val liveFocus: String? = null,
     val isLiveNative: Boolean = false,
     val nativeConversationId: String? = null,
@@ -258,6 +259,21 @@ data class ConversationThread(
 ) {
     fun statusEnum(): ThreadStatus = runCatching { ThreadStatus.valueOf(status) }.getOrDefault(ThreadStatus.IDLE)
 }
+
+@Serializable
+data class QueuedMessageItem(
+    val id: String,
+    val text: String,
+    val source: String = "pc" // "pc" or "android"
+)
+
+@Serializable
+data class LiveTimerState(
+    val liveElapsedText: String = "",
+    val liveElapsedMs: Long = 0L,
+    val liveRunStartedAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
 
 @Serializable
 data class PendingReviewFile(
@@ -399,6 +415,7 @@ data class AppSettings(
     val autoSyncOnWifi: Boolean = true,
     val themeMode: String = "DARK",
     val logoStyle: String = "FULL_COLOR",
+    val fontScale: Float = 0.88f,
     val pairedComputers: List<PairedComputer> = emptyList(),
     val githubRepo: String = "doanlongarx/antigravity-control",
     val githubToken: String = "",

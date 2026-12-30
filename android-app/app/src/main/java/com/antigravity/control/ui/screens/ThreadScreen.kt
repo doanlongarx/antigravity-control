@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Difference
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Image
@@ -90,6 +92,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -101,6 +104,7 @@ import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.LiveTimerState
 import com.antigravity.control.data.model.MessageAttachment
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PendingApproval
@@ -108,6 +112,7 @@ import com.antigravity.control.data.model.PendingReviewChanges
 import com.antigravity.control.data.model.PendingReviewFile
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.ThreadStatus
@@ -134,8 +139,8 @@ fun ThreadScreen(
     onOpenBrowser: () -> Unit = {},
     onViewUsage: () -> Unit = {},
     quotaAccounts: List<QuotaAccount> = emptyList(),
-    composerText: String,
-    onComposerTextChange: (String) -> Unit,
+    composerValue: TextFieldValue,
+    onComposerValueChange: (TextFieldValue) -> Unit,
     onBack: () -> Unit,
     onOpenFiles: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
@@ -152,6 +157,10 @@ fun ThreadScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onUpdateThreadScope: (project: String?, model: String, effort: String, preset: PermissionPreset) -> Unit,
+    queuedMessages: List<QueuedMessageItem> = emptyList(),
+    onQueuedMessageAction: (action: String, index: Int, item: QueuedMessageItem) -> Unit = { _, _, _ -> },
+    liveTimerState: LiveTimerState = LiveTimerState(),
+    serverClockOffsetMs: Long = 0L,
     pendingReviewChanges: PendingReviewChanges = PendingReviewChanges(),
     localProjectDiffs: List<DiffFile> = emptyList(),
     onAcceptAllChanges: () -> Unit = {},
@@ -337,11 +346,23 @@ fun ThreadScreen(
 
             if (hasStepsToShow || hasActivitiesToShow || hasFocusToShow) {
                 item(key = "live_official_progress") {
+                    val syncedRunStartedAtMs = remember(
+                        thread.isLiveNative,
+                        thread.runStartedAtMs,
+                        liveTimerState.liveRunStartedAtMs,
+                        liveTimerState.updatedAtMs
+                    ) {
+                        val timerFresh = thread.isLiveNative &&
+                            liveTimerState.liveRunStartedAtMs > 0L &&
+                            (System.currentTimeMillis() + serverClockOffsetMs - liveTimerState.updatedAtMs) < 30_000L
+                        if (timerFresh) liveTimerState.liveRunStartedAtMs else thread.runStartedAtMs
+                    }
                     OfficialAntigravityProgressBlock(
                         steps = if (hasStepsToShow) thread.steps else emptyList(),
                         activities = thread.activities,
                         liveFocus = if (isThreadRunning) thread.liveFocus else null,
-                        runStartedAtMs = thread.runStartedAtMs,
+                        runStartedAtMs = syncedRunStartedAtMs,
+                        serverClockOffsetMs = if (thread.isLiveNative) serverClockOffsetMs else 0L,
                         isRunning = isThreadRunning
                     )
                 }
@@ -394,9 +415,19 @@ fun ThreadScreen(
             )
         }
 
+        // Official Antigravity Desktop "Queued Messages [N] Sends after agent finishes working" card!
+        if (queuedMessages.isNotEmpty()) {
+            OfficialQueuedMessagesCard(
+                queuedMessages = queuedMessages,
+                onSendNow = { idx, item -> onQueuedMessageAction("send_now", idx, item) },
+                onEdit = { idx, item -> onQueuedMessageAction("edit", idx, item) },
+                onDelete = { idx, item -> onQueuedMessageAction("delete", idx, item) }
+            )
+        }
+
         ComposerBar(
-            text = composerText,
-            onTextChange = onComposerTextChange,
+            value = composerValue,
+            onValueChange = onComposerValueChange,
             placeholder = "Hỏi bất cứ điều gì, @tệp, /lệnh…",
             isRunning = thread.statusEnum() == ThreadStatus.RUNNING,
             projects = projects,
@@ -756,13 +787,9 @@ private fun MessageItemView(
                 }
             }
         } else {
-            // Tool Execution Summary Cards
+            // Grouped Tool Execution Summary — matches Antigravity Zin ("Explored files, ran commands ›")
             if (message.toolCalls.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    message.toolCalls.forEach { tc ->
-                        ToolCallRow(tc)
-                    }
-                }
+                GroupedToolCallsRow(toolCalls = message.toolCalls)
             }
 
             // Selectable Markdown reply (supports finger long-press word-by-word copy!)
@@ -894,6 +921,7 @@ private fun OfficialAntigravityProgressBlock(
     activities: List<ActivityItem>,
     liveFocus: String?,
     runStartedAtMs: Long,
+    serverClockOffsetMs: Long = 0L,
     isRunning: Boolean
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1087,6 +1115,7 @@ private fun OfficialAntigravityProgressBlock(
                 )
                 LiveElapsedClock(
                     runStartedAtMs = runStartedAtMs,
+                    serverClockOffsetMs = serverClockOffsetMs,
                     isRunning = isRunning
                 )
             }
@@ -1095,20 +1124,23 @@ private fun OfficialAntigravityProgressBlock(
 }
 
 /**
- * Isolated leaf composable for the 1-second elapsed timer so ticking once per second
- * NEVER recomposes the surrounding steps, activities, or shimmer text!
+ * Isolated leaf composable for the 1-second elapsed timer synced to PC Antigravity Zin's clock
+ * via `serverClockOffsetMs`, so ticking NEVER recomposes steps/activities/shimmer!
  */
 @Composable
 private fun LiveElapsedClock(
     runStartedAtMs: Long,
+    serverClockOffsetMs: Long = 0L,
     isRunning: Boolean
 ) {
     if (!isRunning || runStartedAtMs <= 0L) return
     val cs = MaterialTheme.colorScheme
-    var nowMs by remember(runStartedAtMs) { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(isRunning, runStartedAtMs) {
+    var nowMs by remember(runStartedAtMs, serverClockOffsetMs) {
+        mutableStateOf(System.currentTimeMillis() + serverClockOffsetMs)
+    }
+    LaunchedEffect(isRunning, runStartedAtMs, serverClockOffsetMs) {
         while (true) {
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis() + serverClockOffsetMs
             delay(1000L)
         }
     }
@@ -1119,6 +1151,241 @@ private fun LiveElapsedClock(
             fontSize = 12.5.sp,
             color = cs.onSurfaceVariant.copy(alpha = 0.70f)
         )
+    }
+}
+
+/**
+ * Exact 1:1 reproduction of Antigravity Zin's "Queued Messages [N]  Sends after agent finishes working" card
+ * displayed directly above the Composer bar while the agent is busy!
+ */
+@Composable
+private fun OfficialQueuedMessagesCard(
+    queuedMessages: List<QueuedMessageItem>,
+    onSendNow: (index: Int, item: QueuedMessageItem) -> Unit,
+    onEdit: (index: Int, item: QueuedMessageItem) -> Unit,
+    onDelete: (index: Int, item: QueuedMessageItem) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(true) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(cs.surface)
+            .border(1.dp, cs.outline.copy(alpha = 0.85f), RoundedCornerShape(13.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Text(
+                text = "Queued Messages",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface.copy(alpha = 0.9f)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(cs.surfaceVariant)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${queuedMessages.size}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Sends after agent finishes working",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                queuedMessages.forEachIndexed { idx, item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { onSendNow(idx, item) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = "Gửi ngay",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onEdit(idx, item) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Edit,
+                                contentDescription = "Chỉnh sửa",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDelete(idx, item) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = "Xóa khỏi hàng đợi",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Groups completed tool calls into a single clean, borderless Antigravity-Zin-style collapsible line
+ * (e.g. "Explored files, ran commands ›") instead of noisy individual green-checkmark pills!
+ */
+@Composable
+private fun GroupedToolCallsRow(toolCalls: List<ToolCallRecord>) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+
+    val summaryLabel = remember(toolCalls) {
+        if (toolCalls.size == 1) {
+            toolCalls.first().summary
+        } else {
+            val hasRead = toolCalls.any { it.name.contains("read", true) || it.summary.startsWith("Analyzed", true) }
+            val hasEdit = toolCalls.any { it.name.contains("edit", true) || it.name.contains("write", true) || it.summary.startsWith("Edited", true) || it.summary.startsWith("Created", true) }
+            val hasCmd = toolCalls.any { it.name.contains("command", true) || it.name.contains("shell", true) || it.summary.startsWith("Ran ", true) }
+            val parts = mutableListOf<String>()
+            if (hasRead) parts.add("Explored files")
+            if (hasEdit) parts.add("edited files")
+            if (hasCmd) parts.add("ran commands")
+            val base = if (parts.isNotEmpty()) {
+                parts.joinToString(", ").replaceFirstChar { it.uppercase() }
+            } else {
+                toolCalls.last().summary
+            }
+            "$base (${toolCalls.size})"
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 2.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = summaryLabel,
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 13.sp,
+                color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(cs.surface.copy(alpha = 0.72f))
+                    .border(1.dp, cs.outline.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                toolCalls.forEach { tc ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (tc.status == "done") Icons.Outlined.CheckCircle else Icons.Outlined.Build,
+                                contentDescription = null,
+                                tint = when (tc.status) {
+                                    "done" -> cs.onSurfaceVariant.copy(alpha = 0.65f)
+                                    "denied" -> AgyColors.NeedsYouOrange
+                                    else -> cs.primary
+                                },
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = tc.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (tc.output.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    text = tc.output.take(400),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                    color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.padding(start = 18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

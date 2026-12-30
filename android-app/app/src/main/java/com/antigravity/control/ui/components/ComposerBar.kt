@@ -57,8 +57,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -91,8 +93,8 @@ private val SLASH_COMMANDS = listOf(
  */
 @Composable
 fun ComposerBar(
-    text: String,
-    onTextChange: (String) -> Unit,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
     placeholder: String,
     isRunning: Boolean,
     projects: List<ProjectInfo>,
@@ -134,9 +136,14 @@ fun ComposerBar(
     val modelProvider = matchedModel?.provider ?: if (selectedModel.contains("claude", true)) "claude" else "gemini"
     val effortLabel = ModelCatalogManager.effortLabel(selectedEffort)
 
+    val text = value.text
     val lastWord = text.substringAfterLast(' ').substringAfterLast('\n')
     val showSlashSuggestions = lastWord.startsWith("/") && lastWord.length <= 14
     val showAtSuggestions = lastWord.startsWith("@") && mentionableFiles.isNotEmpty()
+
+    val updateTextToEnd: (String) -> Unit = { next ->
+        onValueChange(TextFieldValue(text = next, selection = TextRange(next.length)))
+    }
 
     Column(
         modifier = modifier
@@ -164,7 +171,7 @@ fun ComposerBar(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     val prefix = text.dropLast(lastWord.length)
-                                    onTextChange("$prefix$cmd ")
+                                    updateTextToEnd("$prefix$cmd ")
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -197,7 +204,7 @@ fun ComposerBar(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     val prefix = text.dropLast(lastWord.length)
-                                    onTextChange("$prefix@$path ")
+                                    updateTextToEnd("$prefix@$path ")
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -303,8 +310,8 @@ fun ComposerBar(
                     )
                 }
                 BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
+                    value = value,
+                    onValueChange = onValueChange,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = cs.onSurface,
                         lineHeight = 21.sp
@@ -366,7 +373,7 @@ fun ComposerBar(
                             onClick = {
                                 showAddContextMenu = false
                                 val sep = if (text.isNotEmpty() && !text.endsWith(" ") && !text.endsWith("\n")) " " else ""
-                                onTextChange("$text$sep@")
+                                updateTextToEnd("$text$sep@")
                             }
                         )
                         DropdownMenuItem(
@@ -375,7 +382,7 @@ fun ComposerBar(
                             onClick = {
                                 showAddContextMenu = false
                                 val sep = if (text.isNotEmpty() && !text.endsWith(" ") && !text.endsWith("\n")) " " else ""
-                                onTextChange("$text$sep/")
+                                updateTextToEnd("$text$sep/")
                             }
                         )
                         DropdownMenuItem(
@@ -494,8 +501,27 @@ fun ComposerBar(
 
                 Spacer(Modifier.width(3.dp))
 
-                // Blue circular ArrowForward Send button (34dp crisp circle nested cleanly inside card!)
+                // Blue circular ArrowForward Send/Queue button + Red Stop button when running
+                val canSend = text.isNotBlank() || attachments.isNotEmpty()
                 if (isRunning) {
+                    if (canSend) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary)
+                                .clickable(onClick = onSend),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = "Xếp hàng gửi sau khi xong",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
+                    }
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -507,7 +533,6 @@ fun ComposerBar(
                         Icon(Icons.Outlined.Stop, contentDescription = "Dừng", tint = Color.White, modifier = Modifier.size(17.dp))
                     }
                 } else {
-                    val canSend = text.isNotBlank() || attachments.isNotEmpty()
                     Box(
                         modifier = Modifier
                             .size(34.dp)

@@ -21,6 +21,7 @@ import com.antigravity.control.data.model.GitHubReleaseSummary
 import com.antigravity.control.data.model.GitHubWorkflowRun
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.LiveSyncedPrefs
+import com.antigravity.control.data.model.LiveTimerState
 import com.antigravity.control.data.model.MessageAttachment
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PairedComputer
@@ -28,6 +29,7 @@ import com.antigravity.control.data.model.PendingReviewChanges
 import com.antigravity.control.data.model.PendingReviewFile
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.StorageStats
@@ -89,7 +91,12 @@ data class UiState(
     val isCleaningCache: Boolean = false,
     val pendingAttachments: List<ComposerAttachment> = emptyList(),
     val remoteLiveDraft: String? = null,
+    val remoteLiveDraftCursorStart: Int = 0,
+    val remoteLiveDraftCursorEnd: Int = 0,
     val remoteLiveDraftSeq: Long = 0L,
+    val queuedMessages: List<QueuedMessageItem> = emptyList(),
+    val liveTimerState: LiveTimerState = LiveTimerState(),
+    val serverClockOffsetMs: Long = 0L,
     val pendingReviewChanges: PendingReviewChanges = PendingReviewChanges(),
     val isSendingLogsTelegram: Boolean = false,
     val lastTelegramLogStatus: String? = null
@@ -119,6 +126,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastLiveMirrorPacketMs = 0L
     private var lastSyncedPrefsMs = 0L
     private var lastSentDraftText: String? = null
+    private var lastSentDraftCursorStart: Int = -1
+    private var lastSentDraftCursorEnd: Int = -1
     private var lastSentDraftMs = 0L
     private var draftSendJob: Job? = null
     private var liveDrivePollerJob: Job? = null
@@ -263,9 +272,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
                 applyRemoteLivePrefs(remotePrefs)
             },
-            onLiveDraftUpdate = { draftText, source ->
+            onLiveDraftUpdate = { draftText, cStart, cEnd, source ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
-                applyRemoteLiveDraft(draftText, source)
+                applyRemoteLiveDraft(draftText, cStart, cEnd, source)
+            },
+            onQueuedMessagesUpdate = { queued ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
+                _ui.update { it.copy(queuedMessages = queued) }
+            },
+            onLiveTimerUpdate = { timer, serverNow ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
+                val offset = if (serverNow > 0L) serverNow - System.currentTimeMillis() else _ui.value.serverClockOffsetMs
+                _ui.update { it.copy(liveTimerState = timer, serverClockOffsetMs = offset) }
+            },
+            onServerClockSample = { serverNow ->
+                if (serverNow > 0L) {
+                    _ui.update { it.copy(serverClockOffsetMs = serverNow - System.currentTimeMillis()) }
+                }
             },
             onPendingChangesUpdate = { pending ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
@@ -397,14 +420,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyRemoteLiveDraft(text: String, source: String) {
+    private fun applyRemoteLiveDraft(text: String, cursorStart: Int, cursorEnd: Int, source: String) {
         if (source == "android") return
         val now = System.currentTimeMillis()
-        // Suppress echo bounce right after Android pushed the exact same text
-        if (text == lastSentDraftText && (now - lastSentDraftMs) < 1600L) return
+        val cStart = cursorStart.coerceIn(0, text.length)
+        val cEnd = cursorEnd.coerceIn(cStart, text.length)
+        // Suppress echo bounce right after Android pushed the exact same text & cursor
+        if (text == lastSentDraftText &&
+            cStart == lastSentDraftCursorStart &&
+            cEnd == lastSentDraftCursorEnd &&
+            (now - lastSentDraftMs) < 1600L
+        ) return
         _ui.update { cur ->
-            if (cur.remoteLiveDraft == text) cur
-            else cur.copy(remoteLiveDraft = text, remoteLiveDraftSeq = cur.remoteLiveDraftSeq + 1L)
+            if (cur.remoteLiveDraft == text &&
+                cur.remoteLiveDraftCursorStart == cStart &&
+                cur.remoteLiveDraftCursorEnd == cEnd
+            ) cur
+            else cur.copy(
+                remoteLiveDraft = text,
+                remoteLiveDraftCursorStart = cStart,
+                remoteLiveDraftCursorEnd = cEnd,
+                remoteLiveDraftSeq = cur.remoteLiveDraftSeq + 1L
+            )
+        }
+    }
+
+    fun handleQueuedMessageAction(action: String, index: Int, item: QueuedMessageItem, onEditRestore: (String) -> Unit = {}) {
+        if (action == "edit") {
+            onEditRestore(item.text)
+        }
+        // Optimistic update on Android UI
+        if (action == "delete" || action == "edit" || action == "send_now") {
+            _ui.update { cur -> cur.copy(queuedMessages = cur.queuedMessages.filterIndexed { i, _ -> i != index }) }
+        }
+        val ws = liveMirrorSocket
+        if (ws != null && item.source == "pc") {
+            ws.send(app.desktopBridgeClient.buildQueuedMessageActionWsPayload(action, index))
         }
     }
 
@@ -453,13 +504,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun broadcastLiveDraft(text: String, project: String? = _ui.value.selectedProjectName) {
-        if (text == _ui.value.remoteLiveDraft && (System.currentTimeMillis() - lastSentDraftMs) < 400L) return
+    fun broadcastLiveDraft(
+        text: String,
+        cursorStart: Int = text.length,
+        cursorEnd: Int = cursorStart,
+        project: String? = _ui.value.selectedProjectName
+    ) {
+        val cStart = cursorStart.coerceIn(0, text.length)
+        val cEnd = cursorEnd.coerceIn(cStart, text.length)
+        if (text == _ui.value.remoteLiveDraft &&
+            cStart == _ui.value.remoteLiveDraftCursorStart &&
+            cEnd == _ui.value.remoteLiveDraftCursorEnd &&
+            (System.currentTimeMillis() - lastSentDraftMs) < 400L
+        ) return
         lastSentDraftText = text
+        lastSentDraftCursorStart = cStart
+        lastSentDraftCursorEnd = cEnd
         lastSentDraftMs = System.currentTimeMillis()
         val ws = liveMirrorSocket
         if (ws != null) {
-            ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(text, project))
+            ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(text, cStart, cEnd, project))
             return
         }
         // Fallback over DUO encrypted Internet Relay when off LAN (debounced 450ms)
@@ -472,6 +536,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 buildJsonObject {
                     put("type", "live_draft")
                     put("text", text.take(8000))
+                    put("cursorStart", cStart)
+                    put("cursorEnd", cEnd)
                     if (!project.isNullOrBlank()) put("project", project)
                 },
                 timeoutMs = 3500L
@@ -1309,6 +1375,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val current = app.conversationStore.getById(threadId) ?: return
+        val wasAlreadyRunning = current.status == "RUNNING" && current.isLiveNative
         val retainedAttachments = attachments.map { a ->
             val keptPath = app.mediaCacheManager.retainSentLocalFile(a.localPath, a.name)
             MessageAttachment(
@@ -1318,6 +1385,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isImage = a.isImage
             )
         }
+        if (wasAlreadyRunning && trimmed.isNotBlank()) {
+            // Mirror Antigravity Zin's "Queued Messages · Sends after agent finishes working" immediately!
+            _ui.update { cur ->
+                val qItem = QueuedMessageItem(id = "android-q-${System.currentTimeMillis()}", text = trimmed, source = "pc")
+                cur.copy(queuedMessages = cur.queuedMessages + qItem)
+            }
+        }
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = "user",
@@ -1325,14 +1399,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             attachmentLabels = attachments.map { it.name },
             attachments = retainedAttachments
         )
-        val updated = current.copy(
-            messages = current.messages + userMsg,
-            status = "RUNNING",
-            updatedAtMs = System.currentTimeMillis(),
-            runStartedAtMs = System.currentTimeMillis(),
-            liveFocus = if (current.isLiveNative) "Đang gửi lệnh về Antigravity PC…" else "Đang phân tích yêu cầu…",
-            pendingApproval = null
-        )
+        val updated = if (wasAlreadyRunning) {
+            current.copy(updatedAtMs = System.currentTimeMillis())
+        } else {
+            current.copy(
+                messages = current.messages + userMsg,
+                status = "RUNNING",
+                updatedAtMs = System.currentTimeMillis(),
+                runStartedAtMs = System.currentTimeMillis(),
+                liveFocus = if (current.isLiveNative) "Đang gửi lệnh về Antigravity PC…" else "Đang phân tích yêu cầu…",
+                pendingApproval = null
+            )
+        }
         app.conversationStore.upsert(updated)
         clearAttachments()
 
