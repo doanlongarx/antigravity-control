@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.14.2",
-  "androidVersionCode": 19,
-  "protocolVersion": 11,
+  "appVersion": "1.15.0",
+  "androidVersionCode": 20,
+  "protocolVersion": 12,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -61,6 +61,10 @@
     "remote_2way_interactive_approvals",
     "two_way_live_prefs_sync",
     "desktop_exact_markdown_renderer",
-    "agy_windows_trajectory_recovery"
+    "agy_windows_trajectory_recovery",
+    "direct_native_desktop_injection",
+    "duo_encrypted_mqtt_internet_relay",
+    "online_first_priority_routing",
+    "support_always_hidden_tray"
   ]
 }

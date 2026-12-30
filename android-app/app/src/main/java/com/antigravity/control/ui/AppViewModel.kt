@@ -45,6 +45,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.WebSocket
 import java.util.UUID
 
@@ -236,7 +240,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         model: String = settings.value.defaultModel,
         effort: String = settings.value.defaultEffort,
         permission: String = settings.value.defaultPermission,
-        project: String? = _ui.value.selectedProjectName
+        project: String? = _ui.value.selectedProjectName,
+        conversationId: String? = _ui.value.activeThreadId,
+        conversationTitle: String? = _ui.value.activeThreadId?.let { app.conversationStore.getById(it)?.title }
     ) {
         val now = System.currentTimeMillis()
         lastSyncedPrefsMs = now
@@ -245,6 +251,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             defaultEffort = effort,
             permissionPreset = permission,
             selectedProject = project,
+            activeConversationId = conversationId,
+            activeConversationTitle = conversationTitle,
             updatedAtMs = now,
             updatedBy = "android"
         )
@@ -252,12 +260,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
             if (onlinePc != null && liveMirrorSocket == null) {
-                app.desktopBridgeClient.postLivePrefs(onlinePc, payload)
+                if (!onlinePc.isDuoRelayActive) {
+                    app.desktopBridgeClient.postLivePrefs(onlinePc, payload)
+                } else {
+                    app.duoRelayClient.sendEncryptedCommand(
+                        onlinePc,
+                        buildJsonObject {
+                            put("type", "live_prefs")
+                            put("prefs", buildJsonObject {
+                                put("defaultModel", payload.defaultModel)
+                                put("defaultEffort", payload.defaultEffort)
+                                put("permissionPreset", payload.permissionPreset)
+                                if (!payload.selectedProject.isNullOrBlank()) put("selectedProject", payload.selectedProject)
+                                if (!payload.activeConversationId.isNullOrBlank()) put("activeConversationId", payload.activeConversationId)
+                                if (!payload.activeConversationTitle.isNullOrBlank()) put("activeConversationTitle", payload.activeConversationTitle)
+                                put("updatedAtMs", payload.updatedAtMs)
+                                put("updatedBy", "android")
+                            })
+                        },
+                        timeoutMs = 5000L
+                    )
+                }
             }
             if (settings.value.isDriveSignedIn()) {
                 app.driveSyncManager.pushLivePrefs(payload)
             }
         }
+    }
+
+    fun broadcastLiveDraft(text: String, project: String? = _ui.value.selectedProjectName) {
+        val ws = liveMirrorSocket ?: return
+        ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(text, project))
     }
 
     private fun startLiveMirrorPoller() {
@@ -341,8 +374,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setActiveThread(id: String?) {
         _ui.update { it.copy(activeThreadId = id) }
         if (id != null) {
+            val target = app.conversationStore.getById(id)
             app.conversationStore.updateById(id) { t ->
                 if (t.status == "UNREAD") t.copy(status = "IDLE") else t
+            }
+            if (target != null) {
+                liveMirrorSocket?.send(
+                    app.desktopBridgeClient.buildFocusConversationWsPayload(
+                        conversationId = target.nativeConversationId ?: target.id,
+                        title = target.title,
+                        project = target.projectName
+                    )
+                )
+                broadcastLocalPrefsChange(
+                    project = target.projectName ?: _ui.value.selectedProjectName,
+                    conversationId = target.nativeConversationId ?: target.id,
+                    conversationTitle = target.title
+                )
             }
         }
     }
@@ -630,18 +678,41 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (pcs.isEmpty()) return@launch
             val updated = pcs.map { pc ->
                 val health = app.desktopBridgeClient.checkHealth(pc)
-                pc.copy(
-                    isOnline = health.online,
-                    isTailscaleActive = health.viaTailscale,
-                    isInternetTunnelActive = health.viaInternetTunnel,
-                    tunnelUrl = health.tunnelUrl ?: pc.tunnelUrl,
-                    agyVersion = health.agyVersion ?: pc.agyVersion,
-                    windowsAppVersion = health.windowsAppVersion ?: pc.windowsAppVersion,
-                    protocolVersion = if (health.online) health.protocolVersion else pc.protocolVersion
-                )
+                if (health.online) {
+                    pc.copy(
+                        isOnline = true,
+                        isTailscaleActive = health.viaTailscale,
+                        isInternetTunnelActive = health.viaInternetTunnel,
+                        isDuoRelayActive = false,
+                        duoRelayReady = health.duoRelayReady || pc.duoRelayReady,
+                        nativeWindowOpen = health.nativeWindowOpen || pc.nativeWindowOpen,
+                        tunnelUrl = health.tunnelUrl ?: pc.tunnelUrl,
+                        agyVersion = health.agyVersion ?: pc.agyVersion,
+                        windowsAppVersion = health.windowsAppVersion ?: pc.windowsAppVersion,
+                        protocolVersion = health.protocolVersion
+                    )
+                } else {
+                    // Priority 2 fallback: check DUO encrypted MQTT rendezvous over Internet (immune to Cloudflare 429!)
+                    val beacon = runCatching { app.duoRelayClient.fetchBeacon(pc, timeoutMs = 2800L) }.getOrNull()
+                    if (beacon != null) {
+                        val freshTunnel = beacon["tunnelUrl"]?.jsonPrimitive?.content?.takeIf { it.startsWith("http", true) }
+                        pc.copy(
+                            isOnline = true,
+                            isTailscaleActive = false,
+                            isInternetTunnelActive = false,
+                            isDuoRelayActive = true,
+                            duoRelayReady = true,
+                            nativeWindowOpen = beacon["nativeWindowOpen"]?.jsonPrimitive?.content == "true",
+                            tunnelUrl = freshTunnel ?: pc.tunnelUrl,
+                            windowsAppVersion = beacon["appVersion"]?.jsonPrimitive?.content ?: pc.windowsAppVersion
+                        )
+                    } else {
+                        pc.copy(isOnline = false, isTailscaleActive = false, isInternetTunnelActive = false, isDuoRelayActive = false)
+                    }
+                }
             }
             app.prefs.update { it.copy(pairedComputers = updated) }
-            val onlinePc = updated.firstOrNull { it.isOnline }
+            val onlinePc = updated.firstOrNull { it.isOnline && !it.isDuoRelayActive }
             if (onlinePc != null) {
                 connectLiveMirrorSocket(onlinePc)
                 refreshModelCatalog(silent = true)
@@ -1039,10 +1110,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (explicitPcTarget != null) {
             attachments.forEach { a -> runCatching { File(a.localPath).delete() } }
-            if (explicitPcTarget.isOnline) {
+            if (explicitPcTarget.isOnline && !explicitPcTarget.isDuoRelayActive) {
                 runViaDesktopBridge(updated, explicitPcTarget, trimmed)
+            } else if (explicitPcTarget.isOnline && explicitPcTarget.isDuoRelayActive) {
+                runViaDuoInternetRelay(updated, explicitPcTarget, trimmed)
             } else {
-                // Selected PC appears offline right now: probe LAN/Tailscale/Tunnel quickly first!
+                // Selected PC appears offline right now: probe LAN/VPN/Tunnel first, then DUO Internet Relay, then Drive 4G Queue!
                 viewModelScope.launch {
                     val health = app.desktopBridgeClient.checkHealth(explicitPcTarget)
                     if (health.online) {
@@ -1050,27 +1123,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             isOnline = true,
                             isTailscaleActive = health.viaTailscale,
                             isInternetTunnelActive = health.viaInternetTunnel,
+                            isDuoRelayActive = false,
                             tunnelUrl = health.tunnelUrl ?: explicitPcTarget.tunnelUrl
                         )
                         app.prefs.update { cur ->
                             cur.copy(pairedComputers = cur.pairedComputers.map { if (it.id == livePc.id) livePc else it })
                         }
                         runViaDesktopBridge(updated, livePc, trimmed)
-                    } else if (settings.value.isDriveSignedIn()) {
-                        // NEVER silently fall back to broken Free AI Studio API Key when user picked a PC!
-                        runAgyViaDriveQueue(updated, explicitPcTarget, trimmed)
                     } else {
-                        app.conversationStore.updateById(updated.id) { cur ->
-                            cur.copy(
-                                status = "IDLE",
-                                liveFocus = null,
-                                runStartedAtMs = 0L,
-                                messages = cur.messages + ChatMessage(
-                                    id = UUID.randomUUID().toString(),
-                                    role = "assistant",
-                                    text = "⚠️ Không thể kết nối trực tiếp tới **${explicitPcTarget.name}** (LAN / Tunnel đang ngoại tuyến) và chưa đăng nhập Google Drive.\n\nHãy mở **Antigravity Control Support** trên máy tính, hoặc chuyển sang **Cloud · Google Drive** ở góc trên trái."
+                        val duoBeacon = runCatching { app.duoRelayClient.fetchBeacon(explicitPcTarget, 2600L) }.getOrNull()
+                        if (duoBeacon != null) {
+                            val duoPc = explicitPcTarget.copy(isOnline = true, isDuoRelayActive = true, duoRelayReady = true)
+                            app.prefs.update { cur ->
+                                cur.copy(pairedComputers = cur.pairedComputers.map { if (it.id == duoPc.id) duoPc else it })
+                            }
+                            runViaDuoInternetRelay(updated, duoPc, trimmed)
+                        } else if (settings.value.isDriveSignedIn()) {
+                            runAgyViaDriveQueue(updated, explicitPcTarget, trimmed)
+                        } else {
+                            app.conversationStore.updateById(updated.id) { cur ->
+                                cur.copy(
+                                    status = "IDLE",
+                                    liveFocus = null,
+                                    runStartedAtMs = 0L,
+                                    messages = cur.messages + ChatMessage(
+                                        id = UUID.randomUUID().toString(),
+                                        role = "assistant",
+                                        text = "⚠️ Không thể kết nối trực tiếp tới **${explicitPcTarget.name}** (LAN / VPN / DUO Relay đều ngoại tuyến) và chưa đăng nhập Google Drive."
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -1170,6 +1252,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         sendMessageInThread(threadId, prompt)
+    }
+
+    private fun runViaDuoInternetRelay(
+        thread: ConversationThread,
+        pc: PairedComputer,
+        prompt: String
+    ) {
+        val streamMsgId = UUID.randomUUID().toString()
+        app.conversationStore.updateById(thread.id) { cur ->
+            cur.copy(
+                deviceLabel = "${pc.name} · DUO Internet",
+                liveFocus = "Đang gửi lệnh mã hóa AES-256-GCM về Antigravity zin trên ${pc.name}…",
+                steps = listOf(StepItem("Gửi lệnh qua DUO Internet Relay tới ${pc.name}", done = false, active = true, status = "in_progress")),
+                messages = cur.messages + ChatMessage(
+                    id = streamMsgId,
+                    role = "assistant",
+                    text = "Đang chuyển lệnh qua **DUO Internet Relay (AES-256-GCM)** tới **${pc.name}**…"
+                )
+            )
+        }
+        activeJobs[thread.id]?.cancel()
+        activeJobs[thread.id] = viewModelScope.launch {
+            val modelId = app.modelCatalogManager.resolveCliModelId(thread.model, thread.effort)
+            val res = app.duoRelayClient.sendEncryptedCommand(
+                pc = pc,
+                commandObj = buildJsonObject {
+                    put("type", "agy_run")
+                    if (!thread.projectName.isNullOrBlank()) put("project", thread.projectName)
+                    put("title", thread.title)
+                    put("prompt", prompt)
+                    put("model", modelId)
+                    put("effort", thread.effort)
+                    put("mode", runCatching { PermissionPreset.valueOf(thread.permissionPreset).cliMode }.getOrDefault("auto"))
+                },
+                timeoutMs = 30_000L
+            )
+            if (res != null && res["ok"]?.jsonPrimitive?.content == "true") {
+                val exitCode = res["exitCode"]?.jsonPrimitive?.intOrNull ?: 0
+                val out = res["output"]?.jsonPrimitive?.content.orEmpty()
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(
+                        status = "IDLE",
+                        liveFocus = null,
+                        runStartedAtMs = 0L,
+                        steps = listOf(StepItem("Hoàn tất qua DUO Internet Relay (${pc.name})", done = exitCode == 0, active = false, status = if (exitCode == 0) "done" else "error")),
+                        messages = cur.messages.map { m ->
+                            if (m.id == streamMsgId) m.copy(text = out.ifBlank { "✓ Đã chuyển lệnh tới ${pc.name} qua DUO Internet Relay." }) else m
+                        },
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                }
+            } else if (settings.value.isDriveSignedIn()) {
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(messages = cur.messages.filterNot { it.id == streamMsgId })
+                }
+                runAgyViaDriveQueue(thread, pc, prompt)
+            } else {
+                app.conversationStore.updateById(thread.id) { cur ->
+                    cur.copy(
+                        status = "IDLE",
+                        liveFocus = null,
+                        runStartedAtMs = 0L,
+                        steps = emptyList(),
+                        messages = cur.messages.map { m ->
+                            if (m.id == streamMsgId) m.copy(text = "⚠️ Không nhận được phản hồi từ ${pc.name} qua DUO Internet Relay.") else m
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private fun runAgyViaDriveQueue(

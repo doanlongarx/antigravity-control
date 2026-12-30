@@ -191,10 +191,18 @@ function renderInternetRemote(inet) {
   const kv = $('inetKvList');
   if (kv) {
     const rdp = inet.rdp || {};
+    const duo = inet.duoRelay || {};
+    const inj = inet.desktopInjector || {};
+    const injSw = $('toggleDirectInjectSwitch');
+    if (injSw) injSw.checked = inj.directDesktopInject !== false;
+    const duoSw = $('toggleDuoRelaySwitch');
+    if (duoSw) duoSw.checked = duo.enabled !== false;
     kv.innerHTML = `
-      <div class="kv"><span>Đường hầm toàn cầu (HTTPS/WSS)</span><code>${escapeHtml(inet.tunnelUrl || (inet.enabled ? 'Đang khởi tạo…' : 'Đang tắt'))}</code></div>
-      <div class="kv"><span>Trạng thái</span><code style="color:${inet.ready ? '#4ade80' : '#fb923c'}">${inet.ready ? '● Sẵn sàng Internet mọi nơi trên thế giới' : escapeHtml(inet.state || 'idle')}</code></div>
+      <div class="kv"><span>Antigravity zin (Nhập trực tiếp)</span><code style="color:${inj.nativeWindowOpen ? '#4ade80' : '#fb923c'}">${inj.nativeWindowOpen ? `● Đang mở: ${escapeHtml(inj.nativeWindowTitle || 'Antigravity IDE')}` : 'Chưa mở cửa sổ Antigravity IDE (dùng fallback agy.exe)'}</code></div>
+      <div class="kv"><span>⚡ DUO Relay (AES-256-GCM / MQTT)</span><code style="color:${duo.ready ? '#4ade80' : '#fb923c'}">${duo.ready ? `● Sẵn sàng Internet (${duo.brokersConnected}/${duo.totalBrokers} broker) — không phụ thuộc Cloudflare!` : 'Đang kết nối broker…'}</code></div>
+      <div class="kv"><span>Đường hầm toàn cầu (HTTPS/WSS)</span><code>${escapeHtml(inet.tunnelUrl || (inet.enabled ? (inet.state === 'rate_limited' ? 'Cloudflare tạm giới hạn 429 (đã có DUO Relay)' : 'Đang khởi tạo…') : 'Đang tắt'))}</code></div>
       <div class="kv"><span>Windows RDP (:3389)</span><code>${rdp.enabled ? `● Sẵn sàng (User: ${escapeHtml(rdp.username || 'ADMIN')})` : 'Chưa bật — bấm nút Tự động bật Windows RDP'}</code></div>
+      ${inj.lastDraft ? `<div class="kv"><span>Đang gõ trên Android (Live Draft)</span><code style="color:#78b0ff">${escapeHtml(inj.lastDraft.slice(0, 120))}</code></div>` : ''}
     `;
   }
 }
@@ -757,6 +765,22 @@ $('btnInstallUpdate').onclick = async () => {
 $('btnOpenGitHubReleases').onclick = () => {
   window.antigravityWin.openExternal('https://github.com/doanlongarx/antigravity-control/releases');
 };
+
+if ($('toggleDirectInjectSwitch')) {
+  $('toggleDirectInjectSwitch').onchange = async (e) => {
+    const next = await window.antigravityWin.toggleDirectDesktopInject(e.target.checked);
+    renderState(next);
+    showToast(e.target.checked ? 'Đã bật nhập trực tiếp vào Antigravity zin.' : 'Đã chuyển sang chạy qua agy.exe CLI.');
+  };
+}
+
+if ($('toggleDuoRelaySwitch')) {
+  $('toggleDuoRelaySwitch').onchange = async (e) => {
+    const next = await window.antigravityWin.toggleDuoRelay(e.target.checked);
+    renderState(next);
+    showToast(e.target.checked ? 'Đã bật DUO Encrypted Internet Relay.' : 'Đã tắt DUO Internet Relay.');
+  };
+}
 
 // Antigravity Quota tab handlers
 $('btnQuotaRefreshAll').onclick = async () => {

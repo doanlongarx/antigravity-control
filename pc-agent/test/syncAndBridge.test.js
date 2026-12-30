@@ -12,6 +12,14 @@ import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner, resolveAgyBinaryPath, isBenignAgyStderrWarning } from '../src/bridge/agyRunner.js';
 import { InternetTunnelManager, findExistingCloudflared, isCloudflareRateLimited } from '../src/bridge/internetTunnel.js';
+import { AntigravityDesktopInjector } from '../src/bridge/desktopInjector.js';
+import {
+  encryptDuoEnvelope,
+  decryptDuoEnvelope,
+  computeDuoTopicHash,
+  buildMqttPublishPacket,
+  parseMqttPackets,
+} from '../src/bridge/duoRelay.js';
 import { QuotaStore } from '../src/quota/quotaStore.js';
 import { NativeTranscriptWatcher, parseTranscriptText } from '../src/sync/nativeTranscriptWatcher.js';
 import { parseGithubRepoFromRemote } from '../src/bridge/gitService.js';
@@ -293,6 +301,62 @@ test('DesktopBridgeServer serves REST API, auth, file read/write, and WebSocket 
     watcher.stop();
     bridge.stop();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('DuoInternetRelay AES-256-GCM + MQTT 3.1.1 codec and AntigravityDesktopInjector ConversationService adapter', async () => {
+  // 1. DUO AES-256-GCM encrypt/decrypt round-trip + wrong-token rejection
+  const deviceId = 'dev-abc-123';
+  const token = 'secret-bridge-token';
+  const env = encryptDuoEnvelope(deviceId, token, { type: 'agy_run', prompt: 'Xin chào Antigravity zin!' });
+  const dec = decryptDuoEnvelope(deviceId, token, env);
+  assert.ok(dec);
+  assert.equal(dec.type, 'agy_run');
+  assert.equal(dec.prompt, 'Xin chào Antigravity zin!');
+  assert.equal(decryptDuoEnvelope(deviceId, 'wrong-token', env), null);
+  assert.equal(computeDuoTopicHash(deviceId).length, 32);
+
+  // 2. MQTT 3.1.1 PUBLISH packet encode/decode round-trip
+  const pkt = buildMqttPublishPacket('ag/r/v1/test/cmd', env, false);
+  const { packets, rest } = parseMqttPackets(pkt);
+  assert.equal(rest.length, 0);
+  assert.equal(packets.length, 1);
+  assert.equal(packets[0].type, 3);
+  assert.equal(packets[0].topic, 'ag/r/v1/test/cmd');
+  assert.equal(packets[0].payload.toString('utf8'), env);
+
+  // 3. AntigravityDesktopInjector liveDraft + documented ConversationService HTTP+JSON mock
+  const http = await import('node:http');
+  let receivedMethod = null;
+  let receivedCsrf = null;
+  const mockSrv = http.createServer((req, res) => {
+    receivedMethod = req.url;
+    receivedCsrf = req.headers['x-antigravity-csrf-token'];
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ conversation: { id: 'conv-native-999' } }));
+  });
+  await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+  try {
+    const port = mockSrv.address().port;
+    const injector = new AntigravityDesktopInjector(
+      { desktopControl: { directDesktopInject: true, autoSubmitPrompt: true } },
+      { lsAddress: `127.0.0.1:${port}`, csrfToken: 'csrf-test-xyz' }
+    );
+    injector.setLiveDraft({ text: 'Đang gõ trực tiếp...', project: 'Antigravity Remote' });
+    assert.equal(injector.getStatusSync().lastDraft, 'Đang gõ trực tiếp...');
+    assert.equal(injector.hasConversationServiceApi(), true);
+    const out = await injector.sendPromptToNative({
+      prompt: 'Chạy test',
+      conversationTitle: 'Remote Test',
+      createNewViaApi: true,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.method, 'conversation_api');
+    assert.equal(out.conversationId, 'conv-native-999');
+    assert.equal(receivedMethod, '/product.v1.ConversationService/CreateConversation');
+    assert.equal(receivedCsrf, 'csrf-test-xyz');
+  } finally {
+    mockSrv.close();
   }
 });
 
@@ -621,7 +685,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 11);
+  assert.equal(hb.protocolVersion, 12);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 
@@ -756,5 +820,61 @@ test('2-way real-time live prefs sync (REST + WS) and AgyRunner Windows sandbox 
     watcher.stop();
     bridge.stop();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('DuoInternetRelay AES-256-GCM + MQTT 3.1.1 codec and AntigravityDesktopInjector ConversationService adapter', async () => {
+  // 1. DUO AES-256-GCM encrypt/decrypt round-trip + wrong-token rejection
+  const deviceId = 'dev-abc-123';
+  const token = 'secret-bridge-token';
+  const env = encryptDuoEnvelope(deviceId, token, { type: 'agy_run', prompt: 'Xin chào Antigravity zin!' });
+  const dec = decryptDuoEnvelope(deviceId, token, env);
+  assert.ok(dec);
+  assert.equal(dec.type, 'agy_run');
+  assert.equal(dec.prompt, 'Xin chào Antigravity zin!');
+  assert.equal(decryptDuoEnvelope(deviceId, 'wrong-token', env), null);
+  assert.equal(computeDuoTopicHash(deviceId).length, 32);
+
+  // 2. MQTT 3.1.1 PUBLISH packet encode/decode round-trip
+  const pkt = buildMqttPublishPacket('ag/r/v1/test/cmd', env, false);
+  const { packets, rest } = parseMqttPackets(pkt);
+  assert.equal(rest.length, 0);
+  assert.equal(packets.length, 1);
+  assert.equal(packets[0].type, 3);
+  assert.equal(packets[0].topic, 'ag/r/v1/test/cmd');
+  assert.equal(packets[0].payload.toString('utf8'), env);
+
+  // 3. AntigravityDesktopInjector liveDraft + documented ConversationService HTTP+JSON mock
+  const http = await import('node:http');
+  let receivedMethod = null;
+  let receivedCsrf = null;
+  const mockSrv = http.createServer((req, res) => {
+    receivedMethod = req.url;
+    receivedCsrf = req.headers['x-antigravity-csrf-token'];
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ conversation: { id: 'conv-native-999' } }));
+  });
+  await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+  try {
+    const port = mockSrv.address().port;
+    const injector = new AntigravityDesktopInjector(
+      { desktopControl: { directDesktopInject: true, autoSubmitPrompt: true } },
+      { lsAddress: `127.0.0.1:${port}`, csrfToken: 'csrf-test-xyz' }
+    );
+    injector.setLiveDraft({ text: 'Đang gõ trực tiếp...', project: 'Antigravity Remote' });
+    assert.equal(injector.getStatusSync().lastDraft, 'Đang gõ trực tiếp...');
+    assert.equal(injector.hasConversationServiceApi(), true);
+    const out = await injector.sendPromptToNative({
+      prompt: 'Chạy test',
+      conversationTitle: 'Remote Test',
+      createNewViaApi: true,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.method, 'conversation_api');
+    assert.equal(out.conversationId, 'conv-native-999');
+    assert.equal(receivedMethod, '/product.v1.ConversationService/CreateConversation');
+    assert.equal(receivedCsrf, 'csrf-test-xyz');
+  } finally {
+    mockSrv.close();
   }
 });

@@ -57,6 +57,9 @@ data class PairedComputer(
     val isOnline: Boolean = false,
     val isTailscaleActive: Boolean = false,
     val isInternetTunnelActive: Boolean = false,
+    val isDuoRelayActive: Boolean = false,
+    val duoRelayReady: Boolean = false,
+    val nativeWindowOpen: Boolean = false,
     val agyVersion: String? = null,
     val windowsAppVersion: String? = null,
     val protocolVersion: Int = 1,
@@ -89,6 +92,7 @@ data class PairedComputer(
     fun transportLabel(): String = when {
         isInternetTunnelActive -> "Internet · $name"
         isTailscaleActive -> "VPN · $name"
+        isDuoRelayActive -> "DUO · $name"
         else -> "LAN · $name"
     }
 }
@@ -226,6 +230,8 @@ data class LiveSyncedPrefs(
     val defaultEffort: String = "xhigh",
     val permissionPreset: String = "TURBO",
     val selectedProject: String? = null,
+    val activeConversationId: String? = null,
+    val activeConversationTitle: String? = null,
     val updatedAtMs: Long = 0L,
     val updatedBy: String = "android"
 )

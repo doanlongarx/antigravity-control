@@ -33,7 +33,7 @@ async function runWithConcurrency(items, limit, worker) {
 }
 
 export class DriveSyncEngine extends EventEmitter {
-  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null, nativeWatcher = null, internetTunnel = null }) {
+  constructor({ config, driveClient, watcher, quotaStore = null, modelCatalog = null, agyRunner = null, nativeWatcher = null, internetTunnel = null, desktopInjector = null, duoRelay = null }) {
     super();
     this.config = config;
     this.drive = driveClient;
@@ -43,6 +43,8 @@ export class DriveSyncEngine extends EventEmitter {
     this.agyRunner = agyRunner;
     this.nativeWatcher = nativeWatcher;
     this.internetTunnel = internetTunnel;
+    this.desktopInjector = desktopInjector;
+    this.duoRelay = duoRelay;
     this.androidConversations = [];
     this.liveSyncTimer = null;
     this.pendingLiveSessionIds = new Set();
@@ -348,8 +350,8 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.14.2',
-        protocolVersion: 11,
+        appVersion: '1.15.0',
+        protocolVersion: 12,
         platform: process.platform,
         hostname: os.hostname(),
         bridgeEnabled: Boolean(this.config.bridge?.enabled),
@@ -360,7 +362,9 @@ export class DriveSyncEngine extends EventEmitter {
         tailscaleIp: net.tailscale,
         allLanIps: net.allLan,
         tunnelUrl: tunnelUrl || null,
-        internetReady: Boolean(tunnelUrl),
+        internetReady: Boolean(tunnelUrl || this.duoRelay?.isReady?.()),
+        duoRelayReady: Boolean(this.duoRelay?.isReady?.()),
+        nativeWindowOpen: Boolean(this.desktopInjector?.getStatusSync?.().nativeWindowOpen),
         keepAwake: Boolean(this.config.internetRemote?.keepAwake !== false),
         rdpEnabled: Boolean(rdp.enabled),
         rdpPort: rdp.port || 3389,
@@ -416,7 +420,24 @@ export class DriveSyncEngine extends EventEmitter {
           const proj = cmd.project ? projects.find((p) => p.name === cmd.project) : null;
           const cwd = proj?.localPath || this.config.watchRoots?.[0] || process.cwd();
 
-          const execResult = await new Promise((resolve) => {
+          // Prefer injecting directly into Antigravity zin when PC IDE window is open!
+          let execResult = null;
+          if (cmd.type === 'agy_run' && !cmd.forceCli && this.desktopInjector?.isDirectInjectEnabled?.()) {
+            const injectRes = await this.desktopInjector.sendPromptToNative({
+              prompt: String(cmd.prompt || cmd.command || ''),
+              conversationTitle: cmd.title || cmd.project || '',
+              model: cmd.model || '',
+              autoSubmit: this.config.desktopControl?.autoSubmitPrompt !== false,
+            });
+            if (injectRes.ok) {
+              execResult = {
+                exitCode: 0,
+                output: `✓ Đã nhập trực tiếp câu lệnh vào **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}). Tiến trình chạy & báo cáo hoàn thành sẽ đồng bộ thời gian thực ngay tại Live Mirror!`,
+              };
+            }
+          }
+
+          if (!execResult) execResult = await new Promise((resolve) => {
             let output = '';
             let finalResponse = '';
             const append = (ev) => {

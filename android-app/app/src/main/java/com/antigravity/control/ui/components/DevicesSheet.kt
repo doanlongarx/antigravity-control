@@ -131,22 +131,22 @@ fun DevicesBottomSheet(
             ) {
                 DeviceRow(
                     icon = Icons.Outlined.Devices,
-                    title = "Tất cả thiết bị",
-                    subtitle = "Hiển thị mọi luồng Cloud và PC",
-                    statusColor = null,
+                    title = "Tự động · Ưu tiên PC Online (Mặc định)",
+                    subtitle = "LAN/Wi-Fi → Internet (DUO/RDP) → Dự phòng Cloud khi PC tắt",
+                    statusColor = if (onlinePcs.isNotEmpty()) AgyColors.ConnectedGreen else null,
                     selected = selectedDeviceId == "all",
                     onClick = { onSelectDevice("all"); onDismiss() }
                 )
                 HorizontalDivider(color = cs.outline.copy(alpha = 0.6f))
                 DeviceRow(
                     icon = Icons.Outlined.Cloud,
-                    title = "Cloud · Google Drive",
+                    title = "Cloud · Backup (Chỉ dùng khi PC tắt)",
                     subtitle = if (isDriveSignedIn) {
-                        "• Sẵn sàng ($driveEmail) · Không cần bật PC"
+                        "• Phương án cuối ($driveEmail) · Đẩy Drive / GitHub CI khi PC offline"
                     } else {
-                        "• Chế độ cục bộ · Đăng nhập Drive để đồng bộ 2 chiều"
+                        "• Chế độ cục bộ · Đăng nhập Drive để sao lưu khi PC tắt"
                     },
-                    statusColor = if (isDriveSignedIn) AgyColors.ConnectedGreen else AgyColors.NeedsYouOrange,
+                    statusColor = if (isDriveSignedIn) AgyColors.NeedsYouOrange else cs.onSurfaceVariant,
                     selected = selectedDeviceId == "cloud-drive",
                     onClick = { onSelectDevice("cloud-drive"); onDismiss() }
                 )
@@ -167,16 +167,22 @@ fun DevicesBottomSheet(
                         .border(1.dp, cs.outline, RoundedCornerShape(16.dp))
                 ) {
                     onlinePcs.forEachIndexed { idx, pc ->
-                        val transport = if (pc.isTailscaleActive) "Tailscale" else "LAN Trực tiếp"
+                        val transport = when {
+                            pc.isInternetTunnelActive -> "Internet Tunnel (DUO/WSS)"
+                            pc.isTailscaleActive -> "VPN (Tailscale)"
+                            pc.isDuoRelayActive -> "DUO Internet Relay (AES-256)"
+                            else -> "LAN / Wi-Fi Trực tiếp"
+                        }
+                        val ideTag = if (pc.nativeWindowOpen) " · Antigravity zin" else ""
                         val verNote = pc.windowsAppVersion?.let { " · Win v$it" } ?: ""
-                        val needsWinUpdate = pc.protocolVersion < com.antigravity.control.BuildConfig.PROTOCOL_VERSION
+                        val needsWinUpdate = pc.protocolVersion < com.antigravity.control.BuildConfig.PROTOCOL_VERSION && !pc.isDuoRelayActive
                         DeviceRow(
                             icon = Icons.Outlined.Computer,
                             title = pc.name,
                             subtitle = if (needsWinUpdate) {
                                 "• $transport · Cần cập nhật Antigravity Control Support trên Windows"
                             } else {
-                                "• Đã kết nối · $transport$verNote${pc.agyVersion?.let { " · agy $it" } ?: ""}"
+                                "• Trực tuyến · $transport$ideTag$verNote"
                             },
                             statusColor = if (needsWinUpdate) AgyColors.NeedsYouOrange else AgyColors.ConnectedGreen,
                             selected = selectedDeviceId == pc.id,

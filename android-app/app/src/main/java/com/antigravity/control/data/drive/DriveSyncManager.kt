@@ -673,6 +673,8 @@ class DriveSyncManager(
                 val driveToken = obj["bridgeToken"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val lastSeen = obj["lastSeen"]?.jsonPrimitive?.content
                 val online = obj["online"]?.jsonPrimitive?.booleanOrNull ?: false
+                val duoReady = obj["duoRelayReady"]?.jsonPrimitive?.booleanOrNull ?: false
+                val nativeOpen = obj["nativeWindowOpen"]?.jsonPrimitive?.booleanOrNull ?: false
                 val agyVer = obj["agyVersion"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val winVer = obj["appVersion"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
                 val protoVer = obj["protocolVersion"]?.jsonPrimitive?.intOrNull ?: 1
@@ -692,6 +694,8 @@ class DriveSyncManager(
                         token = driveToken ?: existing?.token.orEmpty(),
                         lastSeenIso = lastSeen,
                         isOnline = online,
+                        duoRelayReady = duoReady,
+                        nativeWindowOpen = nativeOpen,
                         agyVersion = agyVer ?: existing?.agyVersion,
                         windowsAppVersion = winVer ?: existing?.windowsAppVersion,
                         protocolVersion = protoVer,

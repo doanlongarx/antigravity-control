@@ -3,6 +3,7 @@ package com.antigravity.control
 import android.app.Application
 import com.antigravity.control.data.ai.GeminiAgentEngine
 import com.antigravity.control.data.bridge.DesktopBridgeClient
+import com.antigravity.control.data.bridge.DuoRelayClient
 import com.antigravity.control.data.drive.DriveSyncManager
 import com.antigravity.control.data.drive.GoogleDriveApi
 import com.antigravity.control.data.drive.GoogleDriveAuth
@@ -38,6 +39,8 @@ class AntigravityApp : Application() {
         private set
     lateinit var desktopBridgeClient: DesktopBridgeClient
         private set
+    lateinit var duoRelayClient: DuoRelayClient
+        private set
     lateinit var appUpdateManager: AppUpdateManager
         private set
     lateinit var quotaRepository: QuotaRepository
@@ -66,6 +69,7 @@ class AntigravityApp : Application() {
         modelCatalogManager = ModelCatalogManager(this, prefs, googleDriveApi, httpClient)
         geminiAgentEngine = GeminiAgentEngine(prefs, workspaceStorage, driveSyncManager, modelCatalogManager, httpClient)
         desktopBridgeClient = DesktopBridgeClient(httpClient)
+        duoRelayClient = DuoRelayClient(httpClient)
         appUpdateManager = AppUpdateManager(this, httpClient)
         quotaRepository = QuotaRepository(this, prefs, googleDriveApi, httpClient)
         gitHubApiClient = GitHubApiClient(httpClient)

@@ -155,9 +155,9 @@ fun HomeScreen(
 
     val devicePillTitle = when {
         activeLanPc != null -> activeLanPc.transportLabel()
-        ui.selectedDeviceId == "cloud-drive" -> "Cloud · Drive"
+        ui.selectedDeviceId == "cloud-drive" -> "Cloud · Backup"
         selectedPc != null -> selectedPc.name
-        else -> "Cloud · Drive"
+        else -> "Cloud · Backup"
     }
 
     val activeProjectObj = ui.projects.find { it.name == ui.selectedProjectName }

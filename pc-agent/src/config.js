@@ -56,11 +56,19 @@ function defaultConfig() {
       enabled: true,
       keepAwake: true,
     },
+    desktopControl: {
+      directDesktopInject: true,
+      autoSubmitPrompt: true,
+      duoRelayEnabled: true,
+    },
+    autoStartConfigured: false,
     livePrefs: {
       defaultModel: 'gemini-4-neon',
       defaultEffort: 'xhigh',
       permissionPreset: 'TURBO',
       selectedProject: null,
+      activeConversationId: null,
+      activeConversationTitle: null,
       updatedAtMs: 0,
       updatedBy: 'windows',
     },
@@ -86,6 +94,7 @@ export function loadConfig(customPath) {
       googleOAuth: { ...base.googleOAuth, ...(raw.googleOAuth || {}) },
       bridge: { ...base.bridge, ...(raw.bridge || {}) },
       internetRemote: { ...base.internetRemote, ...(raw.internetRemote || {}) },
+      desktopControl: { ...base.desktopControl, ...(raw.desktopControl || {}) },
       livePrefs: { ...base.livePrefs, ...(raw.livePrefs || {}) },
     };
     if (!merged.deviceId) merged.deviceId = base.deviceId;

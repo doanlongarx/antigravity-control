@@ -62,7 +62,7 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, desktopInjector = null, duoRelay = null, onQuotaRefreshRequested = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
@@ -72,6 +72,8 @@ export class DesktopBridgeServer {
     this.modelCatalog = modelCatalog;
     this.nativeWatcher = nativeWatcher;
     this.internetTunnel = internetTunnel;
+    this.desktopInjector = desktopInjector;
+    this.duoRelay = duoRelay;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
     this.onAndroidReplyReceived = onAndroidReplyReceived;
     this.onLivePrefsUpdated = onLivePrefsUpdated;
@@ -87,6 +89,8 @@ export class DesktopBridgeServer {
       defaultEffort: 'xhigh',
       permissionPreset: 'TURBO',
       selectedProject: null,
+      activeConversationId: null,
+      activeConversationTitle: null,
       updatedAtMs: 0,
       updatedBy: 'windows',
     };
@@ -104,6 +108,8 @@ export class DesktopBridgeServer {
       defaultEffort: patch.defaultEffort ? String(patch.defaultEffort) : cur.defaultEffort,
       permissionPreset: patch.permissionPreset ? String(patch.permissionPreset) : cur.permissionPreset,
       selectedProject: patch.selectedProject !== undefined ? (patch.selectedProject || null) : cur.selectedProject,
+      activeConversationId: patch.activeConversationId !== undefined ? (patch.activeConversationId || null) : cur.activeConversationId,
+      activeConversationTitle: patch.activeConversationTitle !== undefined ? (patch.activeConversationTitle || null) : cur.activeConversationTitle,
       updatedAtMs: Math.round(incomingTs),
       updatedBy: String(patch.updatedBy || 'unknown'),
     };
@@ -115,6 +121,10 @@ export class DesktopBridgeServer {
       }
     }
     this.onLivePrefsUpdated?.(next);
+    if (patch.updatedBy === 'android') {
+      this.desktopInjector?.applySelectionToNativeUi?.(next).catch(() => {});
+    }
+    this.duoRelay?.publishLivePrefs?.(next);
     if (publishDrive) {
       this.syncEngine?.publishLivePrefs?.(next);
     }
@@ -315,13 +325,15 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.14.2',
-        protocolVersion: 11,
+        appVersion: '1.15.0',
+        protocolVersion: 12,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
         tunnelUrl: this.internetTunnel?.tunnelUrl || null,
-        internetReady: Boolean(this.internetTunnel?.tunnelUrl),
+        internetReady: Boolean(this.internetTunnel?.tunnelUrl || this.duoRelay?.isReady?.()),
+        duoRelayReady: Boolean(this.duoRelay?.isReady?.()),
+        nativeWindowOpen: Boolean(this.desktopInjector?.getStatusSync?.().nativeWindowOpen),
         refreshNonce: this.quotaStore?.refreshNonce || 1,
       });
       return;
@@ -336,7 +348,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.14.2',
+        appVersion: '1.15.0',
       });
       return;
     }
@@ -411,14 +423,17 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.6.0',
-          protocolVersion: 5,
+          appVersion: '1.15.0',
+          protocolVersion: 12,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
           platform: process.platform,
           hostname: os.hostname(),
           agyVersion,
+          tunnelUrl: this.internetTunnel?.tunnelUrl || null,
+          duoRelayReady: Boolean(this.duoRelay?.isReady?.()),
+          nativeWindowOpen: Boolean(this.desktopInjector?.getStatusSync?.().nativeWindowOpen),
           driveSignedIn: this.driveAuth.isSignedIn(),
           oidcSignedIn: this.driveAuth.isOidcSignedIn?.() ?? false,
           driveAccount: this.driveAuth.getAccountInfo(),
@@ -684,7 +699,7 @@ export class DesktopBridgeServer {
     }
   }
 
-  handleWsMessage(ws, raw) {
+  async handleWsMessage(ws, raw) {
     let msg;
     try {
       msg = JSON.parse(raw.toString('utf8'));
@@ -722,9 +737,64 @@ export class DesktopBridgeServer {
       return;
     }
 
+    if (msg.type === 'live_draft') {
+      this.desktopInjector?.setLiveDraft?.({
+        text: msg.text || '',
+        project: msg.project || null,
+        updatedAtMs: Date.now(),
+      });
+      this.broadcast({ type: 'live_draft_update', text: msg.text || '', project: msg.project || null, updatedAtMs: Date.now() });
+      this.onLivePrefsUpdated?.(this.getLivePrefs());
+      return;
+    }
+
+    if (msg.type === 'focus_conversation') {
+      const saved = this.applyLivePrefsUpdate({
+        activeConversationId: msg.conversationId || null,
+        activeConversationTitle: msg.title || null,
+        selectedProject: msg.project !== undefined ? msg.project : undefined,
+        updatedAtMs: Date.now(),
+        updatedBy: 'android',
+      }, { sourceWs: ws, publishDrive: true });
+      send({ type: 'focus_ack', prefs: saved });
+      return;
+    }
+
     if (msg.type === 'agy_run') {
       const project = msg.project ? this.findProject(msg.project) : null;
       const cwd = project?.localPath || this.config.watchRoots?.[0] || process.cwd();
+      const promptText = String(msg.prompt || '').trim();
+      const preferDesktop = !msg.forceCli &&
+        this.desktopInjector &&
+        this.desktopInjector.isDirectInjectEnabled?.();
+
+      if (preferDesktop) {
+        const injectRes = await this.desktopInjector.sendPromptToNative({
+          prompt: promptText,
+          conversationTitle: msg.title || msg.project || '',
+          model: msg.model || '',
+          autoSubmit: this.config.desktopControl?.autoSubmitPrompt !== false,
+        });
+        if (injectRes.ok) {
+          this.onAndroidReplyReceived?.({
+            projectName: project?.name || msg.project || null,
+            prompt: promptText,
+            method: injectRes.method,
+            ts: Date.now(),
+          });
+          const runId = `native-inject-${Date.now()}`;
+          send({ type: 'run_started', runId, kind: 'native_inject', method: injectRes.method, project: project?.name || null });
+          send({
+            type: 'run_event',
+            runId,
+            kind: 'agy_result',
+            finalResponse: `✓ Đã nhập trực tiếp câu lệnh vào **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}). Tiến trình chạy & báo cáo hoàn thành sẽ đồng bộ thời gian thực ngay tại luồng Live Mirror!`,
+          });
+          send({ type: 'run_complete', runId, exitCode: 0, method: injectRes.method });
+          return;
+        }
+      }
+
       let contextSummary = '';
       if (msg.conversationId && !this.agyRunner.isKnownCliConversation(msg.conversationId) && this.nativeWatcher) {
         const mirrored = this.nativeWatcher.getSession(msg.conversationId);
@@ -734,7 +804,7 @@ export class DesktopBridgeServer {
         }
       }
       const runId = this.agyRunner.startAgyRun({
-        prompt: msg.prompt || '',
+        prompt: promptText,
         cwd,
         model: msg.model,
         effort: msg.effort,

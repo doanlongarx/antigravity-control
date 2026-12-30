@@ -30,6 +30,9 @@ data class BridgeHealth(
     val online: Boolean,
     val viaTailscale: Boolean,
     val viaInternetTunnel: Boolean = false,
+    val viaDuoRelay: Boolean = false,
+    val duoRelayReady: Boolean = false,
+    val nativeWindowOpen: Boolean = false,
     val tunnelUrl: String? = null,
     val deviceName: String = "",
     val agyVersion: String? = null,
@@ -96,6 +99,8 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                         online = true,
                         viaTailscale = target.viaTs,
                         viaInternetTunnel = target.viaInet,
+                        duoRelayReady = obj["duoRelayReady"]?.jsonPrimitive?.content == "true",
+                        nativeWindowOpen = obj["nativeWindowOpen"]?.jsonPrimitive?.content == "true",
                         tunnelUrl = liveTunnel ?: pc.tunnelUrl,
                         deviceName = obj["deviceName"]?.jsonPrimitive?.content ?: pc.name,
                         agyVersion = obj["agyVersion"]?.jsonPrimitive?.content,
@@ -285,6 +290,19 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
     fun buildSyncPrefsWsPayload(prefs: LiveSyncedPrefs): String = buildJsonObject {
         put("type", "sync_prefs")
         put("prefs", json.parseToJsonElement(json.encodeToString(prefs)))
+    }.toString()
+
+    fun buildLiveDraftWsPayload(text: String, project: String?): String = buildJsonObject {
+        put("type", "live_draft")
+        put("text", text.take(8000))
+        if (!project.isNullOrBlank()) put("project", project)
+    }.toString()
+
+    fun buildFocusConversationWsPayload(conversationId: String?, title: String?, project: String?): String = buildJsonObject {
+        put("type", "focus_conversation")
+        if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
+        if (!title.isNullOrBlank()) put("title", title)
+        if (!project.isNullOrBlank()) put("project", project)
     }.toString()
 
     suspend fun postLivePrefs(pc: PairedComputer, prefs: LiveSyncedPrefs): Boolean = withContext(Dispatchers.IO) {

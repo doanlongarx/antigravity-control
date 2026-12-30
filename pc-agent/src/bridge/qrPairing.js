@@ -10,7 +10,7 @@ export function buildPairingUri(config, { includeSecrets = true } = {}) {
     port: String(config.bridge?.port || 4810),
     token: config.bridge?.token || '',
     driveRoot: config.driveRootFolderName || 'AntigravityControl',
-    protocolVersion: '7',
+    protocolVersion: '12',
   });
 
   if (net.tailscale) {

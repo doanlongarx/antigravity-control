@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('antigravityWin', {
   toggleInternetTunnel: (enabled) => ipcRenderer.invoke('internet:toggle', enabled),
   restartInternetTunnel: () => ipcRenderer.invoke('internet:restart'),
   toggleKeepAwake: (enabled) => ipcRenderer.invoke('internet:keepAwake', enabled),
+  toggleDirectDesktopInject: (enabled) => ipcRenderer.invoke('desktop:toggleInject', enabled),
+  toggleDuoRelay: (enabled) => ipcRenderer.invoke('desktop:toggleDuoRelay', enabled),
   enableWindowsRdp: () => ipcRenderer.invoke('rdp:enable'),
   updateLivePrefs: (patch) => ipcRenderer.invoke('prefs:updateLive', patch),
   runQuickCommand: (payload) => ipcRenderer.invoke('bridge:runCommand', payload),

@@ -28,6 +28,8 @@ let quotaRunner = null;
 let modelCatalog = null;
 let nativeWatcher = null;
 let internetTunnel = null;
+let desktopInjector = null;
+let duoRelay = null;
 let keepAwakeBlockerId = null;
 let cachedRdpState = { supported: false, enabled: false, listening: false, port: 3389, username: '' };
 let modelRefreshTimer = null;
@@ -87,6 +89,8 @@ async function initEngine() {
     modelCatalogMod,
     nativeWatcherMod,
     internetTunnelMod,
+    desktopInjectorMod,
+    duoRelayMod,
   ] = await Promise.all([
     importEngineModule('config.js'),
     importEngineModule('drive/driveAuth.js'),
@@ -104,6 +108,8 @@ async function initEngine() {
     importEngineModule('models/modelCatalog.js'),
     importEngineModule('sync/nativeTranscriptWatcher.js'),
     importEngineModule('bridge/internetTunnel.js'),
+    importEngineModule('bridge/desktopInjector.js'),
+    importEngineModule('bridge/duoRelay.js'),
   ]);
 
   engineModules = {
@@ -123,9 +129,17 @@ async function initEngine() {
     modelCatalogMod,
     nativeWatcherMod,
     internetTunnelMod,
+    desktopInjectorMod,
+    duoRelayMod,
   };
 
   config = configMod.loadConfig();
+  // Always enable hidden auto-start once on first launch so Support runs silently in tray
+  if (!config.autoStartConfigured) {
+    config.autoStartConfigured = true;
+    try { app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] }); } catch { /* ignore */ }
+    configMod.saveConfig(config);
+  }
   driveAuth = new driveAuthMod.DriveAuth(config, {
     openExternalUrl: (url) => shell.openExternal(url),
   });
@@ -135,12 +149,96 @@ async function initEngine() {
   modelCatalog = new modelCatalogMod.ModelCatalogService();
   nativeWatcher = new nativeWatcherMod.NativeTranscriptWatcher(config);
   agyRunner = new agyRunnerMod.AgyRunner(config);
+  desktopInjector = new desktopInjectorMod.AntigravityDesktopInjector(config);
+  desktopInjector.findNativeWindow({ force: true }).catch(() => {});
   internetTunnel = new internetTunnelMod.InternetTunnelManager({
     port: config.bridge?.port || 4810,
     dataDir: app.getPath('userData'),
     enabled: config.internetRemote?.enabled !== false,
   });
-  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel });
+  duoRelay = new duoRelayMod.DuoInternetRelay({
+    config,
+    getBeaconPayload: () => ({
+      tunnelUrl: internetTunnel?.tunnelUrl || null,
+      rdpEnabled: Boolean(cachedRdpState?.enabled),
+      rdpPort: cachedRdpState?.port || 3389,
+      rdpUser: cachedRdpState?.username || '',
+      nativeWindowOpen: Boolean(desktopInjector?.getStatusSync?.().nativeWindowOpen),
+      nativeWindowTitle: desktopInjector?.getStatusSync?.().nativeWindowTitle || null,
+      livePrefs: bridgeServer ? bridgeServer.getLivePrefs() : (config.livePrefs || {}),
+      appVersion: pkg.version,
+      protocolVersion: 12,
+    }),
+    onCommand: async (cmd) => {
+      if (cmd.type === 'ping') {
+        return {
+          deviceName: config.deviceName,
+          appVersion: pkg.version,
+          protocolVersion: 12,
+          nativeWindowOpen: Boolean(desktopInjector?.getStatusSync?.().nativeWindowOpen),
+          rdpEnabled: Boolean(cachedRdpState?.enabled),
+          tunnelUrl: internetTunnel?.tunnelUrl || null,
+        };
+      }
+      if (cmd.type === 'live_prefs' && cmd.prefs) {
+        const saved = bridgeServer
+          ? bridgeServer.applyLivePrefsUpdate(cmd.prefs, { publishDrive: true })
+          : cmd.prefs;
+        return { prefs: saved };
+      }
+      if (cmd.type === 'live_draft') {
+        desktopInjector?.setLiveDraft?.({ text: cmd.text || '', project: cmd.project || null });
+        notifyRendererState();
+        return { received: true };
+      }
+      if (cmd.type === 'list_sessions') {
+        return { sessions: nativeWatcher ? nativeWatcher.listSessions().slice(0, 8) : [] };
+      }
+      if (cmd.type === 'agy_run') {
+        const promptText = String(cmd.prompt || '').trim();
+        const proj = cmd.project ? watcher.discoverProjects().find((p) => p.name === cmd.project) : null;
+        const cwd = proj?.localPath || config.watchRoots?.[0] || process.cwd();
+        if (!cmd.forceCli && desktopInjector?.isDirectInjectEnabled?.()) {
+          const injectRes = await desktopInjector.sendPromptToNative({
+            prompt: promptText,
+            conversationTitle: cmd.title || cmd.project || '',
+            model: cmd.model || '',
+            autoSubmit: config.desktopControl?.autoSubmitPrompt !== false,
+          });
+          if (injectRes.ok) {
+            pushLog('INFO', 'DUO-Relay', `Đã nhập lệnh qua Internet vào Antigravity zin: ${promptText.slice(0, 70)}`);
+            return {
+              method: injectRes.method,
+              exitCode: 0,
+              output: `✓ Đã nhập trực tiếp câu lệnh vào **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}) qua kết nối DUO Internet Relay.`,
+            };
+          }
+        }
+        return new Promise((resolve) => {
+          let output = '';
+          let finalResponse = '';
+          agyRunner.startAgyRun({
+            prompt: promptText,
+            cwd,
+            model: cmd.model || null,
+            effort: cmd.effort || null,
+            mode: cmd.mode || 'auto',
+            onEvent: (ev) => {
+              if (ev?.kind === 'agy_json' && ev?.data?.event === 'result' && ev.data.result?.response) {
+                finalResponse = String(ev.data.result.response).trim();
+              } else if (ev?.kind === 'agy_json' && ev?.data?.event === 'step_update' && ev.data.step_update?.text_delta) {
+                output += String(ev.data.step_update.text_delta);
+              }
+            },
+            onClose: ({ exitCode }) => resolve({ exitCode: exitCode ?? 0, output: finalResponse || output.trim(), method: 'agy_cli' }),
+          });
+        });
+      }
+      return { error: `unknown_command:${cmd.type}` };
+    },
+  });
+  duoRelay.on('statusChanged', () => notifyRendererState());
+  syncEngine = new syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel, desktopInjector, duoRelay });
 
   internetTunnel.on('tunnelReady', (url) => {
     pushLog('INFO', 'Internet', `Đường hầm Internet toàn cầu sẵn sàng: ${url}`);
@@ -259,6 +357,8 @@ async function startBridgeServer() {
       modelCatalog,
       nativeWatcher,
       internetTunnel,
+      desktopInjector,
+      duoRelay,
       onQuotaRefreshRequested: () => quotaRunner?.refreshAll(),
       onAndroidReplyReceived: (entry) => {
         pushLog('INFO', 'LiveMirror', `Nhận lệnh từ Android [${entry.projectName || 'Chung'}]: ${entry.prompt.slice(0, 80)}`);
@@ -280,6 +380,10 @@ async function startBridgeServer() {
     );
     if (internetTunnel && config.internetRemote?.enabled !== false) {
       internetTunnel.start();
+    }
+    if (duoRelay && config.desktopControl?.duoRelayEnabled !== false) {
+      duoRelay.start();
+      pushLog('INFO', 'DUO-Relay', 'Đang kết nối kênh Internet mã hóa AES-256-GCM (kế thừa DUO)…');
     }
   } catch (err) {
     bridgeRunning = false;
@@ -305,7 +409,7 @@ async function restartWatcherAndSync() {
   syncEngine?.stop();
 
   watcher = new engineModules.watcherMod.WorkspaceFileWatcher(config);
-  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel });
+  syncEngine = new engineModules.syncEngineMod.DriveSyncEngine({ config, driveClient, watcher, quotaStore, modelCatalog, agyRunner, nativeWatcher, internetTunnel, desktopInjector, duoRelay });
 
   watcher.on('projectDiscovered', ({ name }) => {
     pushLog('INFO', 'Watcher', `Phát hiện dự án mới: ${name}`);
@@ -393,6 +497,8 @@ async function collectFullState() {
     },
     internet: {
       ...(internetTunnel ? internetTunnel.getStatus() : { enabled: false, ready: false, state: 'disabled', tunnelUrl: '' }),
+      duoRelay: duoRelay ? duoRelay.getStatus() : { enabled: false, ready: false, brokersConnected: 0 },
+      desktopInjector: desktopInjector ? desktopInjector.getStatusSync() : { directDesktopInject: false, nativeWindowOpen: false },
       keepAwake: Boolean(config.internetRemote?.keepAwake !== false),
       rdp: cachedRdpState,
     },
@@ -827,6 +933,22 @@ function registerIpcHandlers() {
     return collectFullState();
   });
 
+  ipcMain.handle('desktop:toggleInject', async (_ev, enabled) => {
+    config.desktopControl = { ...(config.desktopControl || {}), directDesktopInject: Boolean(enabled) };
+    engineModules.configMod.saveConfig(config);
+    notifyRendererState();
+    return collectFullState();
+  });
+
+  ipcMain.handle('desktop:toggleDuoRelay', async (_ev, enabled) => {
+    config.desktopControl = { ...(config.desktopControl || {}), duoRelayEnabled: Boolean(enabled) };
+    engineModules.configMod.saveConfig(config);
+    if (enabled) duoRelay?.start(); else duoRelay?.stop();
+    syncEngine?.publishDeviceHeartbeat?.();
+    notifyRendererState();
+    return collectFullState();
+  });
+
   ipcMain.handle('bridge:runCommand', async (_ev, { projectName, command }) => {
     const proj = watcher.discoverProjects().find((p) => p.name === projectName);
     const cwd = proj?.localPath || config.watchRoots?.[0] || process.cwd();
@@ -925,7 +1047,8 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
-  const startHidden = process.argv.includes('--hidden');
+  // Always run silently in the background System Tray unless explicitly launched with --show
+  const startHidden = !process.argv.includes('--show');
   await initEngine();
   registerIpcHandlers();
   createWindow(startHidden);
@@ -945,6 +1068,7 @@ app.on('before-quit', () => {
   watcher?.stop();
   nativeWatcher?.stop();
   internetTunnel?.stop();
+  duoRelay?.stop();
   applyKeepAwakeSetting(false);
   bridgeServer?.stop();
 });

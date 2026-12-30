@@ -26,7 +26,7 @@ test('Shared protocol manifest and windows-app package.json versions stay synchr
     fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')
   );
   assert.equal(winPkg.version, protocol.appVersion);
-  assert.equal(protocol.protocolVersion, 11);
+  assert.equal(protocol.protocolVersion, 12);
 });
 
 test('buildQuotaRingPng produces valid PNG signature and buffers for all color thresholds', () => {
