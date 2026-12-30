@@ -70,6 +70,14 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         .readTimeout(6000, TimeUnit.MILLISECONDS)
         .build()
 
+    // Dedicated low-latency WebSocket client with 12s RFC6455 ping keepalive (prevents Huawei HarmonyOS silent TCP kills!)
+    private val wsHttp = baseHttp.newBuilder()
+        .connectTimeout(4000, TimeUnit.MILLISECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(12, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
     /**
      * 3-Tier Smart Auto-Failover Health Check:
      * 1) Direct LAN (< 5ms at home Wi-Fi)
@@ -188,6 +196,21 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         }.getOrDefault(emptyList())
     }
 
+    suspend fun fetchNativeSessionDetail(pc: PairedComputer, sessionId: String): ConversationThread? = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(sessionId, "UTF-8")
+        val req = Request.Builder()
+            .url("${pc.activeBaseUrl()}/api/native/sessions/$encoded")
+            .header("Authorization", "Bearer ${pc.token}")
+            .build()
+        runCatching {
+            fastHttp.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val elem = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject["session"] ?: return@use null
+                json.decodeFromJsonElement<ConversationThread>(elem)
+            }
+        }.getOrNull()
+    }
+
     /**
      * Sends a follow-up prompt from Android back to an official Antigravity PC session / PC Bridge inbox.
      */
@@ -243,7 +266,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         val req = Request.Builder()
             .url(pc.activeWsUrl())
             .build()
-        return baseHttp.newWebSocket(req, object : WebSocketListener() {
+        return wsHttp.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send("""{"type":"subscribe_live"}""")
             }
@@ -362,7 +385,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
             .url(pc.activeWsUrl())
             .build()
 
-        return baseHttp.newWebSocket(req, object : WebSocketListener() {
+        return wsHttp.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(payloadJson)
             }

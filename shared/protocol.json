@@ -1,6 +1,6 @@
 {
-  "appVersion": "1.18.0",
-  "androidVersionCode": 24,
+  "appVersion": "1.18.1",
+  "androidVersionCode": 25,
   "protocolVersion": 15,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",

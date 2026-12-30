@@ -675,7 +675,7 @@ while ($running) {
   if (-not $running -or [AgyBridgeWin32]::Eof) { break }
 
   $now = Get-NowMs
-  if (($now - $lastPollMs) -ge 320) {
+  if (($now - $lastPollMs) -ge 150) {
     $lastPollMs = $now
     $wantSidebar = (($now - $lastSidebarPollMs) -ge 1500) -or ($lastSidebarPollMs -eq 0)
     if ($wantSidebar) { $lastSidebarPollMs = $now }
@@ -721,5 +721,5 @@ while ($running) {
     }
   }
 
-  Start-Sleep -Milliseconds 35
+  Start-Sleep -Milliseconds 20
 }

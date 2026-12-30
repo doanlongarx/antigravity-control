@@ -361,7 +361,7 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.18.0',
+        appVersion: '1.18.1',
         protocolVersion: 15,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
@@ -384,7 +384,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.18.0',
+        appVersion: '1.18.1',
       });
       return;
     }
@@ -459,7 +459,7 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.18.0',
+          appVersion: '1.18.1',
           protocolVersion: 15,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
@@ -579,7 +579,8 @@ export class DesktopBridgeServer {
 
       // 5b. Real-time Official Antigravity PC Sessions Mirror (PC <-> Android)
       if (pathname === '/api/native/sessions' && req.method === 'GET') {
-        const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions() : [];
+        const compact = urlObj.searchParams.get('full') !== '1';
+        const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions({ compact }) : [];
         const androidSessions = this.syncEngine?.androidConversations || [];
         sendJson(res, 200, {
           deviceId: this.config.deviceId,
@@ -593,7 +594,8 @@ export class DesktopBridgeServer {
       const nativeDetailMatch = pathname.match(/^\/api\/native\/sessions\/([^/]+)$/);
       if (nativeDetailMatch && req.method === 'GET') {
         const sid = decodeURIComponent(nativeDetailMatch[1]);
-        const session = this.nativeWatcher?.getSession(sid) || null;
+        this.nativeWatcher?.markHotConversation?.(sid);
+        const session = this.nativeWatcher?.refreshConversation?.(sid.replace(/^native-/, ''), false) || this.nativeWatcher?.getSession(sid) || null;
         if (!session) {
           sendJson(res, 404, { error: 'Không tìm thấy phiên Antigravity PC này' });
           return;
@@ -702,7 +704,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.18.0',
+          appVersion: '1.18.1',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -778,7 +780,7 @@ export class DesktopBridgeServer {
     }
 
     if (msg.type === 'subscribe_live') {
-      const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions() : [];
+      const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions({ compact: true }) : [];
       const androidSessions = this.syncEngine?.androidConversations || [];
       const pendingChanges = await this.buildPendingChangesPayload();
       send({
@@ -832,6 +834,14 @@ export class DesktopBridgeServer {
     }
 
     if (msg.type === 'focus_conversation') {
+      if (msg.conversationId) {
+        this.nativeWatcher?.markHotConversation?.(msg.conversationId);
+        const fresh = this.nativeWatcher?.refreshConversation?.(String(msg.conversationId).replace(/^native-/, ''), false)
+          || this.nativeWatcher?.getSession?.(msg.conversationId);
+        if (fresh) {
+          send({ type: 'native_session_update', session: fresh });
+        }
+      }
       const saved = this.applyLivePrefsUpdate({
         activeConversationId: msg.conversationId || null,
         activeConversationTitle: msg.title || null,
@@ -999,7 +1009,8 @@ export class DesktopBridgeServer {
         this.broadcast({ type: 'pending_changes_update', pendingChanges });
       });
       this.desktopInjector.on('pcSidebarChanged', (items) => {
-        const sessions = this.nativeWatcher ? this.nativeWatcher.applySidebarMetadata(items) : [];
+        if (this.nativeWatcher) this.nativeWatcher.applySidebarMetadata(items);
+        const sessions = this.nativeWatcher ? this.nativeWatcher.listSessions({ compact: true }) : [];
         this.broadcast({
           type: 'native_sessions_snapshot',
           deviceId: this.config.deviceId,

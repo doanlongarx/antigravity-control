@@ -140,7 +140,7 @@ async function initEngine() {
   // Always enable hidden auto-start once on first launch so Support runs silently in tray
   if (!config.autoStartConfigured) {
     config.autoStartConfigured = true;
-    try { app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] }); } catch { /* ignore */ }
+    try { app.setLoginItemSettings({ openAtLogin: true, args: [] }); } catch { /* ignore */ }
     configMod.saveConfig(config);
   }
   driveAuth = new driveAuthMod.DriveAuth(config, {
@@ -728,7 +728,7 @@ function updateTrayIconAndMenu() {
       type: 'checkbox',
       checked: Boolean(loginSettings.openAtLogin),
       click: (item) => {
-        app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--hidden'] });
+        app.setLoginItemSettings({ openAtLogin: item.checked, args: [] });
         notifyRendererState();
       },
     },

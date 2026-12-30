@@ -114,6 +114,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var liveMirrorSocket: WebSocket? = null
     private var liveMirrorPcId: String? = null
     private var liveMirrorReceivedOverLan = false
+    private var lastLiveMirrorPacketMs = 0L
     private var lastSyncedPrefsMs = 0L
     private var lastSentDraftText: String? = null
     private var lastSentDraftMs = 0L
@@ -183,23 +184,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (sessions.isEmpty()) return
         val hasSidebarSnapshot = replaceOfficialSidebar || sessions.any { it.sidebarOrder < 9999 }
         val incomingIds = sessions.map { it.id }.toSet()
+        val deleteIds = mutableSetOf<String>()
 
         // Once real Antigravity PC sessions arrive, remove the initial demo seed thread
         app.conversationStore.threads.value
             .filter { it.projectName == "Demo-Cloud-Workspace" && it.title == "Khởi động Cloud-First Workspace" }
-            .forEach { app.conversationStore.delete(it.id) }
+            .forEach { deleteIds.add(it.id) }
 
         // If PC sent an authoritative official sidebar snapshot, prune old unlisted pc_native sessions
         if (hasSidebarSnapshot && sessions.size >= 2) {
             app.conversationStore.threads.value
                 .filter { it.isLiveNative && it.id !in incomingIds && it.status != "RUNNING" }
-                .forEach { app.conversationStore.delete(it.id) }
+                .forEach { deleteIds.add(it.id) }
         }
 
-        for (incoming in sessions) {
+        val mergedList = sessions.map { incoming ->
             val existing = app.conversationStore.getById(incoming.id)
             val usePcPin = hasSidebarSnapshot || incoming.sidebarOrder < 9999 || incoming.pinned
-            val merged = incoming.copy(
+            incoming.copy(
                 pinned = if (usePcPin) incoming.pinned else (existing?.pinned ?: incoming.pinned),
                 archived = existing?.archived ?: incoming.archived,
                 sidebarOrder = if (incoming.sidebarOrder < 9999) incoming.sidebarOrder else (existing?.sidebarOrder ?: 9999),
@@ -211,8 +213,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isLiveNative = true,
                 sourceKind = "pc_native"
             )
-            app.conversationStore.upsert(merged)
         }
+        app.conversationStore.batchMerge(mergedList, deleteIds)
     }
 
     fun startNewNativeConversation() {
@@ -236,27 +238,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun connectLiveMirrorSocket(pc: PairedComputer) {
-        if (liveMirrorPcId == pc.id && liveMirrorSocket != null) return
+    private fun connectLiveMirrorSocket(pc: PairedComputer, forceReconnect: Boolean = false) {
+        if (!forceReconnect && liveMirrorPcId == pc.id && liveMirrorSocket != null) return
         liveMirrorSocket?.close(1000, "Reconnect")
         liveMirrorPcId = pc.id
+        lastLiveMirrorPacketMs = System.currentTimeMillis()
         liveMirrorSocket = app.desktopBridgeClient.connectLiveMirror(
             pc = pc,
             onSnapshot = { list ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
                 if (list.isNotEmpty()) liveMirrorReceivedOverLan = true
                 mergeLiveNativeSessions(list, replaceOfficialSidebar = true)
             },
             onSessionUpdate = { session ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
                 liveMirrorReceivedOverLan = true
                 mergeLiveNativeSessions(listOf(session))
             },
             onPrefsUpdate = { remotePrefs ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
                 applyRemoteLivePrefs(remotePrefs)
             },
             onLiveDraftUpdate = { draftText, source ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
                 applyRemoteLiveDraft(draftText, source)
             },
             onPendingChangesUpdate = { pending ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
                 _ui.update { it.copy(pendingReviewChanges = pending) }
             },
             onClosed = {
@@ -267,6 +275,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         )
+    }
+
+    /**
+     * Called from MainActivity.onResume() so returning from sleep/background immediately restores
+     * low-latency LAN WebSocket without waiting for any polling timer!
+     */
+    fun onAppForegrounded() {
+        val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+        if (onlinePc != null) {
+            val stale = liveMirrorSocket == null || (System.currentTimeMillis() - lastLiveMirrorPacketMs) > 25_000L
+            if (stale) {
+                connectLiveMirrorSocket(onlinePc, forceReconnect = true)
+            } else {
+                // Request immediate lightweight resync over existing WS
+                liveMirrorSocket?.send("""{"type":"subscribe_live"}""")
+            }
+            val activeId = _ui.value.activeThreadId
+            if (!activeId.isNullOrBlank()) {
+                val active = app.conversationStore.getById(activeId)
+                if (active?.isLiveNative == true) {
+                    viewModelScope.launch {
+                        app.desktopBridgeClient.fetchNativeSessionDetail(onlinePc, active.nativeConversationId ?: active.id)
+                            ?.let { mergeLiveNativeSessions(listOf(it)) }
+                    }
+                }
+            }
+        } else {
+            refreshPcHealth()
+        }
     }
 
     private fun applyRemoteLivePrefs(remote: LiveSyncedPrefs) {
@@ -433,37 +470,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun startLiveMirrorPoller() {
         liveDrivePollerJob?.cancel()
         liveDrivePollerJob = viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(800L)
+            kotlinx.coroutines.delay(500L)
             var ticks = 0
             while (true) {
                 ticks++
                 runCatching {
-                    // Refresh Drive PC heartbeat (picks up new Cloudflare HTTPS tunnel URLs when away from home!)
-                    if (ticks % 5 == 0 && liveMirrorSocket == null && settings.value.isDriveSignedIn()) {
+                    // Refresh Drive PC heartbeat periodically when WS is disconnected
+                    if (ticks % 10 == 0 && liveMirrorSocket == null && settings.value.isDriveSignedIn()) {
                         val discovered = app.driveSyncManager.discoverPcDevicesFast()
                         if (discovered.isNotEmpty()) {
                             mergeDiscoveredComputers(discovered)
                             refreshPcHealth()
                         }
                     }
-                    val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline }
+                    val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
                     if (onlinePc != null && liveMirrorSocket == null) {
                         connectLiveMirrorSocket(onlinePc)
                         val fetched = app.desktopBridgeClient.fetchNativeSessions(onlinePc)
                         if (fetched.isNotEmpty()) {
                             liveMirrorReceivedOverLan = true
-                            mergeLiveNativeSessions(fetched)
+                            mergeLiveNativeSessions(fetched, replaceOfficialSidebar = true)
                         }
+                    } else if (onlinePc == null && ticks % 3 == 0) {
+                        // Fast LAN probe when PC just came back online (every ~4.5s)
+                        refreshPcHealth()
                     }
-                    if (!liveMirrorReceivedOverLan && settings.value.isDriveSignedIn()) {
-                        // 4G / Cloud Live Mirror polling from Google Drive `live_sessions/` (lightweight ~2KB index check)
+                    if (!liveMirrorReceivedOverLan && ticks % 3 == 0 && settings.value.isDriveSignedIn()) {
+                        // 4G / Cloud Live Mirror polling from Google Drive `live_sessions/` (every ~4.5s)
                         val fromDrive = app.driveSyncManager.pullNativeLiveSessions()
                         mergeLiveNativeSessions(fromDrive)
                         val remotePrefs = app.driveSyncManager.pullLivePrefs()
                         if (remotePrefs != null) applyRemoteLivePrefs(remotePrefs)
                     }
                 }
-                kotlinx.coroutines.delay(5000L)
+                kotlinx.coroutines.delay(1500L)
             }
         }
     }
@@ -550,6 +590,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         project = target.projectName
                     )
                 )
+                // Immediately load full transcript from PC if user opened a lightweight sidebar conversation
+                if (target.isLiveNative && target.messages.isEmpty()) {
+                    val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+                    if (onlinePc != null) {
+                        viewModelScope.launch {
+                            app.desktopBridgeClient.fetchNativeSessionDetail(onlinePc, target.nativeConversationId ?: target.id)
+                                ?.let { mergeLiveNativeSessions(listOf(it)) }
+                        }
+                    }
+                }
                 broadcastLocalPrefsChange(
                     project = target.projectName ?: _ui.value.selectedProjectName,
                     conversationId = target.nativeConversationId ?: target.id,

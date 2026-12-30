@@ -10,7 +10,9 @@ const DEFAULT_TAIL_BYTES = 768 * 1024; // Read last 768 KB max -> full replies w
 const MAX_TRACKED_SESSIONS = 32;
 const MAX_MESSAGES_PER_SESSION = 40;
 const MAX_ACTIVITIES_PER_SESSION = 28;
-const POLL_MS = 1200;
+const FAST_POLL_MS = 300;   // Ultra-low-latency active transcript check (300ms)
+const FULL_SCAN_MS = 2800;  // Full brain directory discovery every 2.8s
+const WATCH_DEBOUNCE_MS = 50; // Near-instant push on fs.watch event (50ms)
 
 function estimateTimestampFromAge(ageText, nowMs = Date.now()) {
   const m = String(ageText || '').trim().match(/^(\d+)([smhdw])$/i);
@@ -143,23 +145,24 @@ function describeToolCall(tc) {
 }
 
 function readTailUtf8(filePath, maxBytes = DEFAULT_TAIL_BYTES) {
-  const stat = fs.statSync(filePath);
-  if (stat.size <= 0) return { text: '', size: 0, mtimeMs: stat.mtimeMs };
-  const start = Math.max(0, stat.size - maxBytes);
-  const length = stat.size - start;
-  const buf = Buffer.allocUnsafe(length);
   const fd = fs.openSync(filePath, 'r');
   try {
+    // fstatSync on an open handle forces Windows NTFS to flush real-time written length immediately
+    const stat = fs.fstatSync(fd);
+    if (stat.size <= 0) return { text: '', size: 0, mtimeMs: stat.mtimeMs };
+    const start = Math.max(0, stat.size - maxBytes);
+    const length = stat.size - start;
+    const buf = Buffer.allocUnsafe(length);
     fs.readSync(fd, buf, 0, length, start);
+    let text = buf.toString('utf8');
+    if (start > 0) {
+      const firstNl = text.indexOf('\n');
+      if (firstNl >= 0) text = text.slice(firstNl + 1);
+    }
+    return { text, size: stat.size, mtimeMs: stat.mtimeMs };
   } finally {
     fs.closeSync(fd);
   }
-  let text = buf.toString('utf8');
-  if (start > 0) {
-    const firstNl = text.indexOf('\n');
-    if (firstNl >= 0) text = text.slice(firstNl + 1);
-  }
-  return { text, size: stat.size, mtimeMs: stat.mtimeMs };
 }
 
 /**
@@ -397,7 +400,9 @@ export class NativeTranscriptWatcher extends EventEmitter {
     this.sidebarMap = new Map(); // nativeConversationId -> { conversationId, title, pinned, order, ageText, isActive }
     this.dirWatcher = null;
     this.pollTimer = null;
+    this.fastPollTimer = null;
     this.debounceTimers = new Map();
+    this.hotConvIds = new Set();
   }
 
   decorateWithSidebar(session) {
@@ -520,12 +525,22 @@ export class NativeTranscriptWatcher extends EventEmitter {
       // Fallback polling continues safely
     }
 
+    // Fast 300ms probe of the active / top 3 hot conversations (instant NTFS fstat byte check)
+    this.fastPollTimer = setInterval(() => {
+      this.pollHotConversations();
+    }, FAST_POLL_MS);
+
+    // Full directory scan every 2.8s for newly created conversations
     this.pollTimer = setInterval(() => {
       this.scanAll({ emitChanges: true });
-    }, POLL_MS);
+    }, FULL_SCAN_MS);
   }
 
   stop() {
+    if (this.fastPollTimer) {
+      clearInterval(this.fastPollTimer);
+      this.fastPollTimer = null;
+    }
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -542,12 +557,59 @@ export class NativeTranscriptWatcher extends EventEmitter {
     this.debounceTimers.clear();
   }
 
+  markHotConversation(convId) {
+    const clean = String(convId || '').replace(/^native-/, '').trim();
+    if (!clean) return;
+    this.hotConvIds.add(clean);
+    if (this.hotConvIds.size > 6) {
+      const first = this.hotConvIds.values().next().value;
+      if (first) this.hotConvIds.delete(first);
+    }
+  }
+
+  pollHotConversations() {
+    const targets = new Set(this.hotConvIds);
+    // Always include active sidebar conversation, any RUNNING session, and top 2 most recently updated sessions
+    const ordered = Array.from(this.sessions.entries())
+      .sort((a, b) => (b[1].mtimeMs || 0) - (a[1].mtimeMs || 0));
+    for (let i = 0; i < Math.min(2, ordered.length); i++) {
+      targets.add(ordered[i][0]);
+    }
+    for (const [cid, entry] of this.sessions.entries()) {
+      if (entry.session?.status === 'RUNNING' || entry.session?.isSidebarActive) {
+        targets.add(cid);
+      }
+    }
+    for (const cid of targets) {
+      const transcriptPath = path.join(this.brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
+      let fd = null;
+      try {
+        fd = fs.openSync(transcriptPath, 'r');
+        const st = fs.fstatSync(fd);
+        const prev = this.sessions.get(cid);
+        const runningExpired = prev?.session?.status === 'RUNNING' && (Date.now() - (prev.session.updatedAtMs || 0)) > 95_000;
+        if (!prev || prev.size !== st.size || prev.mtimeMs !== st.mtimeMs || runningExpired) {
+          fs.closeSync(fd);
+          fd = null;
+          this.refreshConversation(cid, true);
+        }
+      } catch {
+        // file may not exist yet
+      } finally {
+        if (fd !== null) {
+          try { fs.closeSync(fd); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
   scheduleRefresh(convId) {
+    this.markHotConversation(convId);
     if (this.debounceTimers.has(convId)) return;
     const t = setTimeout(() => {
       this.debounceTimers.delete(convId);
       this.refreshConversation(convId, true);
-    }, 350);
+    }, WATCH_DEBOUNCE_MS);
     this.debounceTimers.set(convId, t);
   }
 
@@ -612,8 +674,10 @@ export class NativeTranscriptWatcher extends EventEmitter {
 
       const decorated = this.decorateWithSidebar(session);
       const prev = this.sessions.get(convId);
-      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.messages.length}:${prev.session.pinned}:${prev.session.title}` : '';
-      const nextSig = `${size}:${decorated.status}:${decorated.liveFocus}:${decorated.steps.length}:${decorated.messages.length}:${decorated.pinned}:${decorated.title}`;
+      const lastMsgLen = decorated.messages.length ? String(decorated.messages[decorated.messages.length - 1].text || '').length : 0;
+      const prevLastMsgLen = prev?.session?.messages?.length ? String(prev.session.messages[prev.session.messages.length - 1].text || '').length : 0;
+      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.activities?.length || 0}:${prev.session.messages.length}:${prevLastMsgLen}:${prev.session.pinned}:${prev.session.title}` : '';
+      const nextSig = `${size}:${decorated.status}:${decorated.liveFocus}:${decorated.steps.length}:${decorated.activities?.length || 0}:${decorated.messages.length}:${lastMsgLen}:${decorated.pinned}:${decorated.title}`;
 
       this.sessions.set(convId, { session: decorated, size, mtimeMs });
 
@@ -626,20 +690,31 @@ export class NativeTranscriptWatcher extends EventEmitter {
     }
   }
 
-  listSessions() {
+  listSessions({ compact = false } = {}) {
     const all = Array.from(this.sessions.values()).map((x) => this.decorateWithSidebar(x.session));
-    if (this.sidebarMap.size > 0) {
-      return all
-        .filter((s) => this.sidebarMap.has(s.nativeConversationId) || s.status === 'RUNNING')
-        .sort((a, b) => {
-          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-          const oa = Number.isFinite(Number(a.sidebarOrder)) ? Number(a.sidebarOrder) : 9999;
-          const ob = Number.isFinite(Number(b.sidebarOrder)) ? Number(b.sidebarOrder) : 9999;
-          if (oa !== ob) return oa - ob;
-          return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
-        });
-    }
-    return all.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+    const sorted = this.sidebarMap.size > 0
+      ? all
+          .filter((s) => this.sidebarMap.has(s.nativeConversationId) || s.status === 'RUNNING')
+          .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            const oa = Number.isFinite(Number(a.sidebarOrder)) ? Number(a.sidebarOrder) : 9999;
+            const ob = Number.isFinite(Number(b.sidebarOrder)) ? Number(b.sidebarOrder) : 9999;
+            if (oa !== ob) return oa - ob;
+            return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+          })
+      : all.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+
+    if (!compact) return sorted;
+    // Compact wire snapshot: full messages for RUNNING / active / top-2 sessions, lightweight metadata for older ones!
+    return sorted.map((s, idx) => {
+      if (idx < 2 || s.status === 'RUNNING' || s.isSidebarActive) return s;
+      return {
+        ...s,
+        messages: [],
+        steps: s.steps?.slice(0, 6) || [],
+        activities: [],
+      };
+    });
   }
 
   getSession(idOrConvId) {
