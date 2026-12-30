@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.util.LruCache
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -118,7 +120,7 @@ class MediaCacheManager(
             }.getOrNull()
         }
 
-    suspend fun loadInlineBitmap(att: MessageAttachment, onlinePc: PairedComputer?, maxDimPx: Int = 1080): Bitmap? =
+    suspend fun loadInlineBitmap(att: MessageAttachment, onlinePc: PairedComputer?, maxDimPx: Int = 1440): Bitmap? =
         withContext(Dispatchers.IO) {
             val key = cacheKeyFor(att)
             bitmapCache.get(key)?.let { return@withContext it }
@@ -143,8 +145,31 @@ class MediaCacheManager(
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
+            val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            applyExifRotation(file, raw)
         }.getOrNull()
+    }
+
+    private fun applyExifRotation(file: File, bitmap: Bitmap): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return bitmap
+        return runCatching {
+            val matrix = Matrix().apply { postRotate(degrees) }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            rotated
+        }.getOrDefault(bitmap)
     }
 
     fun openFileInExternalApp(activityContext: Context, file: File, mimeHint: String? = null): Result<Unit> {

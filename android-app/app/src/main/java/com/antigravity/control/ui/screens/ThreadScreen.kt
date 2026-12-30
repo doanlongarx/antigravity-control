@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1964,7 +1965,6 @@ private fun InlineImageAttachmentCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 120.dp, max = 260.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(cs.surface)
             .border(1.dp, cs.outline.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
@@ -1974,19 +1974,29 @@ private fun InlineImageAttachmentCard(
         val bmp = bitmap
         if (bmp != null) {
             val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+            val aspectRatio = remember(bmp) {
+                if (bmp.width > 0 && bmp.height > 0) {
+                    (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.25f, 10f)
+                } else {
+                    16f / 9f
+                }
+            }
             Image(
                 bitmap = imageBitmap,
                 contentDescription = attachment.name,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 140.dp, max = 260.dp)
+                    .aspectRatio(aspectRatio)
             )
         } else {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 96.dp)
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
             ) {
                 Icon(Icons.Outlined.Image, null, tint = cs.primary, modifier = Modifier.size(28.dp))
                 Text(
