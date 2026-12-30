@@ -325,8 +325,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.15.0',
-        protocolVersion: 12,
+        appVersion: '1.16.0',
+        protocolVersion: 13,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -348,7 +348,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.15.0',
+        appVersion: '1.16.0',
       });
       return;
     }
@@ -727,6 +727,7 @@ export class DesktopBridgeServer {
         sessions,
         androidSessions,
         livePrefs: this.getLivePrefs(),
+        liveDraft: this.desktopInjector?.getStatusSync?.().lastDraft || '',
       });
       return;
     }
@@ -738,12 +739,23 @@ export class DesktopBridgeServer {
     }
 
     if (msg.type === 'live_draft') {
+      const draftText = String(msg.text ?? '');
       this.desktopInjector?.setLiveDraft?.({
-        text: msg.text || '',
+        text: draftText,
         project: msg.project || null,
         updatedAtMs: Date.now(),
+        pushToNative: true,
       });
-      this.broadcast({ type: 'live_draft_update', text: msg.text || '', project: msg.project || null, updatedAtMs: Date.now() });
+      const payload = JSON.stringify({
+        type: 'live_draft_update',
+        text: draftText,
+        project: msg.project || null,
+        source: 'android',
+        updatedAtMs: Date.now(),
+      });
+      for (const client of this.clients) {
+        if (client !== ws && client.readyState === 1) client.send(payload);
+      }
       this.onLivePrefsUpdated?.(this.getLivePrefs());
       return;
     }
@@ -889,6 +901,23 @@ export class DesktopBridgeServer {
     this.syncEngine.on('syncStatus', (summary) => {
       this.broadcast({ type: 'sync_status', summary });
     });
+
+    if (this.desktopInjector && !this._injectorBound) {
+      this._injectorBound = true;
+      this.desktopInjector.on('pcDraftChanged', (ev) => {
+        this.broadcast({
+          type: 'live_draft_update',
+          text: ev.text || '',
+          source: 'pc',
+          conversationTitle: ev.conversationTitle || null,
+          updatedAtMs: ev.updatedAtMs || Date.now(),
+        });
+        this.duoRelay?.publishLiveDraft?.(ev);
+      });
+      this.desktopInjector.on('pcPrefsChanged', (patch) => {
+        this.applyLivePrefsUpdate(patch, { publishDrive: true });
+      });
+    }
 
     if (this.nativeWatcher && !this._nativeBound) {
       this._nativeBound = true;

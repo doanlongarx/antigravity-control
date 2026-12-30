@@ -235,6 +235,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onSnapshot: (List<ConversationThread>) -> Unit,
         onSessionUpdate: (ConversationThread) -> Unit,
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
+        onLiveDraftUpdate: (text: String, source: String) -> Unit = { _, _ -> },
         onClosed: () -> Unit
     ): WebSocket {
         val req = Request.Builder()
@@ -262,6 +263,10 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                                 runCatching { json.decodeFromJsonElement<LiveSyncedPrefs>(lp) }
                                     .getOrNull()?.let(onPrefsUpdate)
                             }
+                            val draft = obj["liveDraft"]?.jsonPrimitive?.content
+                            if (!draft.isNullOrEmpty()) {
+                                onLiveDraftUpdate(draft, "pc")
+                            }
                         }
                         "native_session_update" -> {
                             val elem = obj["session"] ?: return
@@ -272,6 +277,11 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             val elem = obj["prefs"] ?: return
                             val prefs = runCatching { json.decodeFromJsonElement<LiveSyncedPrefs>(elem) }.getOrNull()
                             if (prefs != null) onPrefsUpdate(prefs)
+                        }
+                        "live_draft_update" -> {
+                            val draftText = obj["text"]?.jsonPrimitive?.content ?: ""
+                            val src = obj["source"]?.jsonPrimitive?.content ?: "pc"
+                            onLiveDraftUpdate(draftText, src)
                         }
                     }
                 }

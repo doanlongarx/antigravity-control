@@ -1,57 +1,113 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('DesktopInjector');
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function runPowerShell(script, timeoutMs = 10_000) {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') {
-      resolve({ ok: false, stdout: '', stderr: 'not_win32' });
-      return;
+const MODEL_NAME_TO_ID = [
+  ['gemini neon', 'gemini-4-neon'],
+  ['gemini carbon', 'gemini-4-carbon'],
+  ['gemini helium', 'gemini-helium'],
+  ['gemini hydrogen', 'gemini-4-hydrogen'],
+  ['orchestrator (gemini neon)', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator (neon)', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator (gemini carbon)', 'gemini-pro-orchestrator'],
+  ['orchestrator (carbon)', 'gemini-pro-orchestrator'],
+  ['claude opus 5.5', 'claude-opus-5-5'],
+  ['claude sonnet 5.5', 'claude-sonnet-5-5'],
+];
+
+const MODEL_ID_TO_DISPLAY = {
+  'gemini-4-neon': 'Gemini Neon',
+  'gemini-4-carbon': 'Gemini Carbon',
+  'gemini-helium': 'Gemini Helium',
+  'gemini-4-hydrogen': 'Gemini Hydrogen',
+  'gemini-pro-orchestrator-neon': 'Orchestrator',
+  'gemini-pro-orchestrator': 'Orchestrator',
+  'claude-opus-5-5': 'Claude Opus 5.5',
+  'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+};
+
+const EFFORT_TO_LABEL = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+};
+
+export function parseModelButtonText(raw) {
+  const txt = String(raw || '');
+  const m = txt.match(/current:\s*([^.\n]+)/i);
+  if (!m) return null;
+  const label = m[1].trim();
+  const low = label.toLowerCase();
+
+  let effort = 'high';
+  if (low.includes('extra high') || low.includes('xhigh')) effort = 'xhigh';
+  else if (low.includes('medium')) effort = 'medium';
+  else if (low.includes('low')) effort = 'low';
+  else if (low.includes('high')) effort = 'high';
+
+  let model = null;
+  for (const [needle, id] of MODEL_NAME_TO_ID) {
+    if (low.includes(needle)) {
+      model = id;
+      break;
     }
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        resolve({
-          ok: !err,
-          stdout: (stdout || '').toString().trim(),
-          stderr: (stderr || '').toString().trim(),
-          error: err?.message || null,
-        });
-      }
-    );
-  });
+  }
+  return model ? { model, effort, rawLabel: label } : null;
 }
 
-function escapePsSingleQuoted(str) {
-  return String(str || '').replace(/'/g, "''");
+export function parsePermissionButtonText(raw) {
+  const low = String(raw || '').toLowerCase();
+  if (!low.includes('permissions preset')) return null;
+  if (low.includes('turbo')) return 'TURBO';
+  if (low.includes('review') || low.includes('ask')) return 'REQUEST_REVIEW';
+  return null;
 }
 
 /**
- * Bridges remote prompts & 2-way selection updates directly into the user's open
- * official Google Antigravity Desktop ("Antigravity zin") window on Windows:
+ * Real-time 2-way bridge between Antigravity Control (Android) and official Google
+ * Antigravity Desktop ("Antigravity zin") on Windows:
  *
- * 1) Documented `ConversationService` Connect HTTP+JSON API (when `ANTIGRAVITY_LS_ADDRESS`
- *    and `ANTIGRAVITY_CSRF_TOKEN` are explicitly provided in the environment or config).
- * 2) Standard Windows Desktop UI input automation (restores/focuses the user's open
- *    `Antigravity IDE` window, preserves clipboard, pastes UTF-8 text via Ctrl+V and
- *    submits Enter) so prompts appear right inside Antigravity zin's live chat panel
- *    and `NativeTranscriptWatcher` streams every step & completion back to Android.
+ * 1) Persistent UIA bridge worker (`nativeUiBridge.ps1`) using standard Windows UI Automation:
+ *    - PC -> Android (~320ms): live typing draft from `Message input`, active Model/Effort,
+ *      Turbo/Review mode, and active Conversation title.
+ *    - Android -> PC (< 40ms): writes live draft straight into `Message input` via ValuePattern
+ *      (zero focus steal!), submits prompts reliably into `Message input` + Send button, and
+ *      switches Model / Permission / Conversation directly in Antigravity zin.
+ * 2) Documented `ConversationService` Connect HTTP+JSON API when `ANTIGRAVITY_LS_ADDRESS` &
+ *    `ANTIGRAVITY_CSRF_TOKEN` are explicitly provided.
  */
-export class AntigravityDesktopInjector {
+export class AntigravityDesktopInjector extends EventEmitter {
   constructor(config = {}, opts = {}) {
+    super();
     this.config = config;
     this.lsAddress = opts.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '';
     this.csrfToken = opts.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '';
     this.lastWindow = null;
     this.lastInjectedAtMs = 0;
     this.lastDraft = '';
+    this.lastDraftSource = 'pc';
     this.lastDraftUpdatedAtMs = 0;
     this.lastDraftProject = null;
-    this.lastSelectionAtMs = 0;
-    this.cachedWindowCheckMs = 0;
+    this.lastModelText = '';
+    this.lastPermissionText = '';
+    this.lastConversationTitle = '';
+    this.proc = null;
+    this.ready = false;
+    this.disposed = false;
+    this.pendingReplies = new Map();
+    this.draftDebounceTimer = null;
+    this.pendingDraftText = null;
+    this.restartTimer = null;
+    this.tempScriptPath = null;
   }
 
   hasConversationServiceApi() {
@@ -62,10 +118,196 @@ export class AntigravityDesktopInjector {
     return this.config.desktopControl?.directDesktopInject !== false;
   }
 
-  setLiveDraft({ text = '', project = null, updatedAtMs = Date.now() } = {}) {
-    this.lastDraft = String(text || '').slice(0, 8000);
+  start() {
+    if (process.platform !== 'win32') return;
+    this.disposed = false;
+    if (this.proc) return;
+    this.spawnWorker();
+  }
+
+  stop() {
+    this.disposed = true;
+    if (this.draftDebounceTimer) {
+      clearTimeout(this.draftDebounceTimer);
+      this.draftDebounceTimer = null;
+    }
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    for (const { resolve, timer } of this.pendingReplies.values()) {
+      clearTimeout(timer);
+      resolve({ ok: false, error: 'stopped' });
+    }
+    this.pendingReplies.clear();
+    if (this.proc) {
+      try { this.proc.kill(); } catch { /* ignore */ }
+      this.proc = null;
+    }
+    this.ready = false;
+  }
+
+  ensureUnpackedPsScript() {
+    const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
+    const content = fs.readFileSync(srcPath, 'utf8');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v116.ps1');
+    fs.writeFileSync(dest, content, 'utf8');
+    this.tempScriptPath = dest;
+    return dest;
+  }
+
+  spawnWorker() {
+    if (this.disposed || process.platform !== 'win32') return;
+    try {
+      const scriptFile = this.ensureUnpackedPsScript();
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile],
+        { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+      this.proc = child;
+      let buf = '';
+
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            this.handleWorkerMessage(msg);
+          } catch {
+            // ignore non-JSON debug line
+          }
+        }
+      });
+
+      child.stderr.on('data', () => {
+        // swallow benign PowerShell UIA warnings
+      });
+
+      child.on('exit', () => {
+        if (this.proc !== child) return;
+        this.proc = null;
+        this.ready = false;
+        if (!this.disposed) {
+          this.restartTimer = setTimeout(() => {
+            this.restartTimer = null;
+            this.spawnWorker();
+          }, 3000);
+        }
+      });
+    } catch (err) {
+      log.warn('Không khởi chạy được UIA worker:', err.message);
+    }
+  }
+
+  handleWorkerMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.event === 'bridge_ready') {
+      this.ready = true;
+      log.info('Cầu nối UIA 2 chiều thời gian thực với Antigravity zin đã sẵn sàng!');
+      return;
+    }
+    if (msg.event === 'reply' && msg.reqId) {
+      const entry = this.pendingReplies.get(msg.reqId);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.pendingReplies.delete(msg.reqId);
+        entry.resolve(msg.result || { ok: Boolean(msg.ok) });
+      }
+      return;
+    }
+    if (msg.event === 'pc_state') {
+      const prevOpen = Boolean(this.lastWindow);
+      this.lastWindow = msg.nativeWindowOpen
+        ? { pid: Number(msg.pid || 0), windowTitle: String(msg.windowTitle || 'Antigravity IDE') }
+        : null;
+
+      if (prevOpen !== Boolean(this.lastWindow)) {
+        this.emit('statusChanged', this.getStatusSync());
+      }
+
+      const nextDraft = String(msg.draft ?? '');
+      if (nextDraft !== this.lastDraft) {
+        this.lastDraft = nextDraft;
+        this.lastDraftSource = 'pc';
+        this.lastDraftUpdatedAtMs = Number(msg.ts || Date.now());
+        this.emit('pcDraftChanged', {
+          text: nextDraft,
+          source: 'pc',
+          updatedAtMs: this.lastDraftUpdatedAtMs,
+          conversationTitle: msg.conversationTitle || this.lastConversationTitle || null,
+        });
+      }
+
+      const modelChanged = msg.modelText && msg.modelText !== this.lastModelText;
+      const permChanged = msg.permissionText && msg.permissionText !== this.lastPermissionText;
+      const convChanged = msg.conversationTitle && msg.conversationTitle !== this.lastConversationTitle;
+      if (modelChanged || permChanged || convChanged) {
+        if (msg.modelText) this.lastModelText = msg.modelText;
+        if (msg.permissionText) this.lastPermissionText = msg.permissionText;
+        if (msg.conversationTitle) this.lastConversationTitle = msg.conversationTitle;
+
+        const parsedModel = parseModelButtonText(this.lastModelText);
+        const parsedPerm = parsePermissionButtonText(this.lastPermissionText);
+        const patch = {
+          ...(parsedModel ? { defaultModel: parsedModel.model, defaultEffort: parsedModel.effort } : {}),
+          ...(parsedPerm ? { permissionPreset: parsedPerm } : {}),
+          ...(this.lastConversationTitle ? { activeConversationTitle: this.lastConversationTitle } : {}),
+          updatedAtMs: Number(msg.ts || Date.now()),
+          updatedBy: 'pc_native',
+        };
+        if (patch.defaultModel || patch.permissionPreset || patch.activeConversationTitle) {
+          this.emit('pcPrefsChanged', patch);
+        }
+      }
+    }
+  }
+
+  sendWorkerOp(opObj, timeoutMs = 8000) {
+    if (!this.proc || !this.proc.stdin?.writable) {
+      if (!this.disposed && process.platform === 'win32') this.spawnWorker();
+      return Promise.resolve({ ok: false, error: 'worker_not_ready' });
+    }
+    const reqId = crypto.randomBytes(6).toString('hex');
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingReplies.delete(reqId);
+        resolve({ ok: false, error: 'worker_timeout' });
+      }, timeoutMs);
+      this.pendingReplies.set(reqId, { resolve, timer });
+      try {
+        this.proc.stdin.write(`${JSON.stringify({ reqId, ...opObj })}\n`, 'utf8');
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingReplies.delete(reqId);
+        resolve({ ok: false, error: err.message });
+      }
+    });
+  }
+
+  /**
+   * Real-time Android -> PC live typing mirror into Antigravity IDE's `Message input` box!
+   */
+  setLiveDraft({ text = '', project = null, updatedAtMs = Date.now(), pushToNative = true } = {}) {
+    const clean = String(text || '').slice(0, 8000);
+    this.lastDraft = clean;
+    this.lastDraftSource = 'android';
     this.lastDraftProject = project || null;
     this.lastDraftUpdatedAtMs = Math.round(Number(updatedAtMs) || Date.now());
+
+    if (!pushToNative || !this.isDirectInjectEnabled() || process.platform !== 'win32') return;
+    this.pendingDraftText = clean;
+    if (this.draftDebounceTimer) clearTimeout(this.draftDebounceTimer);
+    this.draftDebounceTimer = setTimeout(() => {
+      this.draftDebounceTimer = null;
+      const toWrite = this.pendingDraftText;
+      if (toWrite === null) return;
+      this.sendWorkerOp({ op: 'set_draft', text: toWrite }, 4000).catch(() => {});
+    }, 140);
   }
 
   async callConversationService(method, body = {}) {
@@ -95,36 +337,16 @@ export class AntigravityDesktopInjector {
 
   async findNativeWindow({ force = false } = {}) {
     if (process.platform !== 'win32') return null;
-    const now = Date.now();
-    if (!force && now - this.cachedWindowCheckMs < 4000) {
+    if (this.proc && this.ready) {
+      if (force) {
+        const res = await this.sendWorkerOp({ op: 'snapshot' }, 4000);
+        if (res?.ok && res.snapshot?.nativeWindowOpen) {
+          this.lastWindow = { pid: res.snapshot.pid, windowTitle: res.snapshot.windowTitle };
+        }
+      }
       return this.lastWindow;
     }
-    this.cachedWindowCheckMs = now;
-    const ps = `
-      $p = Get-Process | Where-Object {
-        ($_.ProcessName -match '^Antigravity( IDE)?$') -and
-        ($_.MainWindowHandle -ne 0) -and
-        ($_.MainWindowTitle)
-      } | Select-Object -First 1 -Property Id,ProcessName,MainWindowTitle
-      if ($p) { $p | ConvertTo-Json -Compress }
-    `;
-    const res = await runPowerShell(ps, 5000);
-    if (!res.ok || !res.stdout) {
-      this.lastWindow = null;
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(res.stdout);
-      this.lastWindow = parsed?.Id ? {
-        pid: Number(parsed.Id),
-        processName: String(parsed.ProcessName || 'Antigravity IDE'),
-        windowTitle: String(parsed.MainWindowTitle || ''),
-      } : null;
-      return this.lastWindow;
-    } catch {
-      this.lastWindow = null;
-      return null;
-    }
+    return this.lastWindow;
   }
 
   getStatusSync() {
@@ -134,29 +356,19 @@ export class AntigravityDesktopInjector {
       nativeWindowOpen: Boolean(this.lastWindow),
       nativeWindowTitle: this.lastWindow?.windowTitle || null,
       nativePid: this.lastWindow?.pid || null,
+      workerReady: this.ready,
       lastInjectedAtMs: this.lastInjectedAtMs,
       lastDraft: this.lastDraft,
+      lastDraftSource: this.lastDraftSource,
       lastDraftUpdatedAtMs: this.lastDraftUpdatedAtMs,
       lastDraftProject: this.lastDraftProject,
     };
   }
 
-  async getStatus({ force = false } = {}) {
-    await this.findNativeWindow({ force });
-    return this.getStatusSync();
-  }
-
-  /**
-   * Injects a prompt into the official Antigravity Desktop app:
-   * - Tries documented `ConversationService.CreateConversation` if configured and requested as new thread.
-   * - Otherwise focuses the open `Antigravity IDE` window and pastes UTF-8 text into the active composer
-   *   (preserving the user's clipboard) and submits with Enter.
-   */
   async sendPromptToNative({ prompt, conversationTitle = '', model = '', autoSubmit = true, createNewViaApi = false } = {}) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) return { ok: false, error: 'empty_prompt' };
 
-    // Adapter 1: Documented ConversationService HTTP+JSON API
     if (this.hasConversationServiceApi() && createNewViaApi) {
       const apiRes = await this.callConversationService('CreateConversation', {
         ...(conversationTitle ? { title: conversationTitle.slice(0, 80) } : {}),
@@ -167,140 +379,56 @@ export class AntigravityDesktopInjector {
         this.lastInjectedAtMs = Date.now();
         this.lastDraft = '';
         log.info(`Đã gửi lệnh qua ConversationService API: "${cleanPrompt.slice(0, 60)}"`);
-        return {
-          ok: true,
-          method: 'conversation_api',
-          conversationId: apiRes.data?.conversation?.id || null,
-        };
+        return { ok: true, method: 'conversation_api', conversationId: apiRes.data?.conversation?.id || null };
       }
     }
 
-    // Adapter 2: Standard Windows Desktop UI paste into open Antigravity IDE window
-    if (!this.isDirectInjectEnabled()) {
-      return { ok: false, error: 'direct_inject_disabled' };
-    }
-    const win = await this.findNativeWindow({ force: true });
-    if (!win) {
-      return { ok: false, error: 'native_window_not_found' };
-    }
+    if (!this.isDirectInjectEnabled()) return { ok: false, error: 'direct_inject_disabled' };
+    if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
 
-    const promptB64 = Buffer.from(cleanPrompt, 'utf8').toString('base64');
-    const submitFlag = autoSubmit ? '$true' : '$false';
-    const ps = `
-      Add-Type -AssemblyName System.Windows.Forms
-      Add-Type -TypeDefinition @"
-        using System;
-        using System.Runtime.InteropServices;
-        public class AgyWin32 {
-          [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-          [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
-          [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-        }
-"@ -ErrorAction SilentlyContinue
-      $proc = Get-Process -Id ${win.pid} -ErrorAction Stop
-      $hwnd = $proc.MainWindowHandle
-      if ($hwnd -eq 0) { throw "no_window_handle" }
-      if ([AgyWin32]::IsIconic($hwnd)) { [AgyWin32]::ShowWindowAsync($hwnd, 9) | Out-Null; Start-Sleep -Milliseconds 180 }
-      [AgyWin32]::SetForegroundWindow($hwnd) | Out-Null
-      Start-Sleep -Milliseconds 220
+    if (this.draftDebounceTimer) {
+      clearTimeout(this.draftDebounceTimer);
+      this.draftDebounceTimer = null;
+    }
+    this.pendingDraftText = null;
 
-      $prevClip = $null
-      try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
-      $bytes = [Convert]::FromBase64String('${escapePsSingleQuoted(promptB64)}')
-      $txt = [System.Text.Encoding]::UTF8.GetString($bytes)
-      [System.Windows.Forms.Clipboard]::SetText($txt)
-      Start-Sleep -Milliseconds 80
-      [System.Windows.Forms.SendKeys]::SendWait("^v")
-      if (${submitFlag}) {
-        Start-Sleep -Milliseconds 120
-        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-      }
-      Start-Sleep -Milliseconds 220
-      try {
-        if ($null -ne $prevClip) { [System.Windows.Forms.Clipboard]::SetText($prevClip) }
-      } catch {}
-      Write-Output "INJECT_OK"
-    `;
-    const res = await runPowerShell(ps, 12_000);
-    if (res.ok && res.stdout.includes('INJECT_OK')) {
+    const op = autoSubmit ? 'submit_prompt' : 'set_draft';
+    const res = await this.sendWorkerOp({ op, text: cleanPrompt }, 10_000);
+    if (res?.ok) {
       this.lastInjectedAtMs = Date.now();
-      this.lastDraft = '';
-      log.info(`Đã nhập trực tiếp lệnh vào Antigravity zin (${win.windowTitle}): "${cleanPrompt.slice(0, 60)}"`);
-      return {
-        ok: true,
-        method: 'desktop_ui_paste',
-        windowTitle: win.windowTitle,
-        pid: win.pid,
-      };
+      if (autoSubmit) this.lastDraft = '';
+      log.info(`Đã nhập trực tiếp vào Antigravity zin (${res.windowTitle || res.method}): "${cleanPrompt.slice(0, 60)}"`);
+      return { ok: true, method: res.method || 'desktop_uia_submit', windowTitle: res.windowTitle || this.lastWindow?.windowTitle, pid: res.pid };
     }
-
-    log.warn(`Không thể nhập trực tiếp vào Antigravity zin: ${res.stderr || res.error || res.stdout}`);
-    return { ok: false, error: res.stderr || res.error || 'inject_failed' };
+    return { ok: false, error: res?.error || 'inject_failed' };
   }
 
-  /**
-   * Attempts best-effort 2-way selection sync into Antigravity zin when Android switches
-   * active conversation, project, or model (safe UI Automation lookup by exact visible text;
-   * never clicks arbitrary screen coordinates).
-   */
   async applySelectionToNativeUi(prefs = {}) {
     if (!this.isDirectInjectEnabled() || process.platform !== 'win32') {
       return { ok: false, skipped: true };
     }
-    const targetTitle = String(prefs.activeConversationTitle || '').trim();
-    const targetModelLabel = String(prefs.modelDisplayName || '').trim();
-    if (!targetTitle && !targetModelLabel) {
-      return { ok: false, skipped: true };
+    const results = {};
+    if (prefs.activeConversationTitle && prefs.activeConversationTitle !== this.lastConversationTitle) {
+      results.conversation = await this.sendWorkerOp({
+        op: 'select_conversation',
+        title: String(prefs.activeConversationTitle).slice(0, 48),
+      }, 5000);
     }
-    const now = Date.now();
-    if (now - this.lastSelectionAtMs < 600) {
-      return { ok: false, skipped: true, reason: 'debounced' };
+    if (prefs.defaultModel) {
+      const displayName = MODEL_ID_TO_DISPLAY[prefs.defaultModel] || prefs.defaultModel;
+      const effortLabel = EFFORT_TO_LABEL[prefs.defaultEffort] || 'High';
+      results.model = await this.sendWorkerOp({
+        op: 'select_model',
+        displayName,
+        effortLabel,
+      }, 5000);
     }
-    this.lastSelectionAtMs = now;
-
-    // If documented ConversationService API is present and we have conversationId, bring focus/metadata up
-    if (this.hasConversationServiceApi() && prefs.activeConversationId) {
-      const convId = String(prefs.activeConversationId).replace(/^native-/, '');
-      await this.callConversationService('GetConversation', { conversationId: convId }).catch(() => {});
+    if (prefs.permissionPreset) {
+      results.permission = await this.sendWorkerOp({
+        op: 'select_permission',
+        preset: prefs.permissionPreset,
+      }, 5000);
     }
-
-    const win = await this.findNativeWindow();
-    if (!win) return { ok: false, error: 'native_window_not_found' };
-
-    const safeTitle = escapePsSingleQuoted(targetTitle.slice(0, 48));
-    const safeModel = escapePsSingleQuoted(targetModelLabel.slice(0, 32));
-    const ps = `
-      Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
-      $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${win.pid > 0 ? `(Get-Process -Id ${win.pid}).MainWindowHandle` : '0'})
-      $matched = @()
-      if ($root -ne $null) {
-        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        if ('${safeTitle}'.Length -ge 4) {
-          foreach ($el in $all) {
-            $nm = $el.Current.Name
-            if ($nm -and $nm.IndexOf('${safeTitle}', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-              $inv = $null
-              if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-                $inv.Invoke()
-                $matched += 'conversation'
-                break
-              }
-            }
-          }
-        }
-        if ('${safeModel}'.Length -ge 4) {
-          foreach ($el in $all) {
-            $nm = $el.Current.Name
-            if ($nm -and $nm.IndexOf('${safeModel}', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-              $matched += 'model_hint'
-              break
-            }
-          }
-        }
-      }
-      Write-Output ($matched -join ',')
-    `;
-    const res = await runPowerShell(ps, 6000);
-    return { ok: res.ok, matched: res.stdout ? res.stdout.split(',').filter(Boolean) : [] };
+    return { ok: true, results };
   }
 }

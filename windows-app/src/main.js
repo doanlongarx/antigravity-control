@@ -150,7 +150,9 @@ async function initEngine() {
   nativeWatcher = new nativeWatcherMod.NativeTranscriptWatcher(config);
   agyRunner = new agyRunnerMod.AgyRunner(config);
   desktopInjector = new desktopInjectorMod.AntigravityDesktopInjector(config);
-  desktopInjector.findNativeWindow({ force: true }).catch(() => {});
+  desktopInjector.start();
+  desktopInjector.on('statusChanged', () => notifyRendererState());
+  desktopInjector.on('pcDraftChanged', () => notifyRendererState());
   internetTunnel = new internetTunnelMod.InternetTunnelManager({
     port: config.bridge?.port || 4810,
     dataDir: app.getPath('userData'),
@@ -1069,6 +1071,7 @@ app.on('before-quit', () => {
   nativeWatcher?.stop();
   internetTunnel?.stop();
   duoRelay?.stop();
+  desktopInjector?.stop();
   applyKeepAwakeSetting(false);
   bridgeServer?.stop();
 });

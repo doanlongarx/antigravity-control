@@ -82,7 +82,9 @@ data class UiState(
     val isRefreshingModels: Boolean = false,
     val storageStats: StorageStats = StorageStats(),
     val isCleaningCache: Boolean = false,
-    val pendingAttachments: List<ComposerAttachment> = emptyList()
+    val pendingAttachments: List<ComposerAttachment> = emptyList(),
+    val remoteLiveDraft: String? = null,
+    val remoteLiveDraftSeq: Long = 0L
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -107,6 +109,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var liveMirrorPcId: String? = null
     private var liveMirrorReceivedOverLan = false
     private var lastSyncedPrefsMs = 0L
+    private var lastSentDraftText: String? = null
+    private var lastSentDraftMs = 0L
+    private var draftSendJob: Job? = null
     private var liveDrivePollerJob: Job? = null
     private var terminalSocket: WebSocket? = null
     private var terminalRunId: String? = null
@@ -199,6 +204,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onPrefsUpdate = { remotePrefs ->
                 applyRemoteLivePrefs(remotePrefs)
             },
+            onLiveDraftUpdate = { draftText, source ->
+                applyRemoteLiveDraft(draftText, source)
+            },
             onClosed = {
                 if (liveMirrorPcId == pc.id) {
                     liveMirrorSocket = null
@@ -288,9 +296,41 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyRemoteLiveDraft(text: String, source: String) {
+        if (source == "android") return
+        val now = System.currentTimeMillis()
+        // Suppress echo bounce right after Android pushed the exact same text
+        if (text == lastSentDraftText && (now - lastSentDraftMs) < 1600L) return
+        _ui.update { cur ->
+            if (cur.remoteLiveDraft == text) cur
+            else cur.copy(remoteLiveDraft = text, remoteLiveDraftSeq = cur.remoteLiveDraftSeq + 1L)
+        }
+    }
+
     fun broadcastLiveDraft(text: String, project: String? = _ui.value.selectedProjectName) {
-        val ws = liveMirrorSocket ?: return
-        ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(text, project))
+        if (text == _ui.value.remoteLiveDraft && (System.currentTimeMillis() - lastSentDraftMs) < 400L) return
+        lastSentDraftText = text
+        lastSentDraftMs = System.currentTimeMillis()
+        val ws = liveMirrorSocket
+        if (ws != null) {
+            ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(text, project))
+            return
+        }
+        // Fallback over DUO encrypted Internet Relay when off LAN (debounced 450ms)
+        val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && it.isDuoRelayActive } ?: return
+        draftSendJob?.cancel()
+        draftSendJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(450L)
+            app.duoRelayClient.sendEncryptedCommand(
+                onlinePc,
+                buildJsonObject {
+                    put("type", "live_draft")
+                    put("text", text.take(8000))
+                    if (!project.isNullOrBlank()) put("project", project)
+                },
+                timeoutMs = 3500L
+            )
+        }
     }
 
     private fun startLiveMirrorPoller() {

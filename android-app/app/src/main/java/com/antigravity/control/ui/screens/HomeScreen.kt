@@ -93,6 +93,8 @@ import com.antigravity.control.ui.components.AntigravityLogoMark
 import com.antigravity.control.ui.components.ComposerBar
 import com.antigravity.control.ui.components.FourDotPulseGlyph
 import com.antigravity.control.ui.components.GoogleGMark
+import com.antigravity.control.ui.components.ShimmerFocusText
+import com.antigravity.control.ui.components.formatLiveElapsed
 import com.antigravity.control.ui.theme.AgyColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -905,13 +907,26 @@ private fun ProjectLiveProgressCard(
             )
         }
         if (isRunning && !session.liveFocus.isNullOrBlank()) {
-            Text(
-                text = session.liveFocus,
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurface.copy(alpha = 0.9f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            val elapsed = formatLiveElapsed(session.runStartedAtMs, System.currentTimeMillis())
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ShimmerFocusText(
+                    text = session.liveFocus,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (elapsed.isNotBlank()) {
+                    Text(
+                        text = "$elapsed ›",
+                        fontSize = 11.5.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.68f)
+                    )
+                }
+            }
         }
     }
 }

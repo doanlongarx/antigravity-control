@@ -127,6 +127,16 @@ fun AntigravityControlRoot(
         }
     }
 
+    // Real-time 2-way typing mirror: PC Antigravity zin -> Android ComposerBar!
+    LaunchedEffect(ui.remoteLiveDraftSeq) {
+        if (ui.remoteLiveDraftSeq > 0L) {
+            val remote = ui.remoteLiveDraft ?: ""
+            if (composerText != remote) {
+                composerText = remote
+            }
+        }
+    }
+
     LaunchedEffect(ui.snackbarMessage) {
         val msg = ui.snackbarMessage
         if (!msg.isNullOrBlank()) {

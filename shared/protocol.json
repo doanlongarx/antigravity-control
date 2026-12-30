@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.15.0",
-  "androidVersionCode": 20,
-  "protocolVersion": 12,
+  "appVersion": "1.16.0",
+  "androidVersionCode": 21,
+  "protocolVersion": 13,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -65,6 +65,8 @@
     "direct_native_desktop_injection",
     "duo_encrypted_mqtt_internet_relay",
     "online_first_priority_routing",
-    "support_always_hidden_tray"
+    "support_always_hidden_tray",
+    "official_shimmer_focus_loading",
+    "uia_realtime_2way_typing_and_controls"
   ]
 }

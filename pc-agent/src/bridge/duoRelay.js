@@ -351,4 +351,15 @@ export class DuoInternetRelay extends EventEmitter {
     });
     this.broadcastPublish(this.getTopics().prefs, env, true);
   }
+
+  publishLiveDraft(ev) {
+    if (!this.isReady() || !ev) return;
+    const env = encryptDuoEnvelope(this.config.deviceId, this.config.bridge?.token, {
+      type: 'live_draft_update',
+      text: ev.text || '',
+      source: ev.source || 'pc',
+      updatedAtMs: ev.updatedAtMs || Date.now(),
+    });
+    this.broadcastPublish(this.getTopics().prefs, env, false);
+  }
 }

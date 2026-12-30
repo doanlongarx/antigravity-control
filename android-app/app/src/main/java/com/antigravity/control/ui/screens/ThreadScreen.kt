@@ -94,6 +94,7 @@ import com.antigravity.control.data.model.ToolCallRecord
 import com.antigravity.control.ui.components.ComposerBar
 import com.antigravity.control.ui.components.FourDotPulseGlyph
 import com.antigravity.control.ui.components.MarkdownText
+import com.antigravity.control.ui.components.ShimmerFocusText
 import com.antigravity.control.ui.components.formatLiveElapsed
 import com.antigravity.control.ui.theme.AgyColors
 import kotlinx.coroutines.delay
@@ -670,17 +671,25 @@ private fun OfficialAntigravityProgressBlock(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        Text(
-                            text = st.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                            color = when {
-                                isActive -> cs.onSurface
-                                isFailed -> AgyColors.DangerRed
-                                else -> cs.onSurfaceVariant.copy(alpha = 0.82f)
-                            }
-                        )
+                        if (isActive) {
+                            ShimmerFocusText(
+                                text = st.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2
+                            )
+                        } else {
+                            Text(
+                                text = st.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = when {
+                                    isFailed -> AgyColors.DangerRed
+                                    else -> cs.onSurfaceVariant.copy(alpha = 0.82f)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -699,15 +708,24 @@ private fun OfficialAntigravityProgressBlock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = latest.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 13.sp,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.88f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                    if (isRunning && latest.status == "running") {
+                        ShimmerFocusText(
+                            text = latest.label,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    } else {
+                        Text(
+                            text = latest.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 13.sp,
+                            color = cs.onSurfaceVariant.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
                     Icon(
                         imageVector = if (activitiesExpanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                         contentDescription = null,
@@ -787,18 +805,17 @@ private fun OfficialAntigravityProgressBlock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
+                ShimmerFocusText(
                     text = focusText,
-                    style = MaterialTheme.typography.bodyMedium,
                     fontSize = 13.5.sp,
-                    color = cs.onSurfaceVariant.copy(alpha = 0.92f),
+                    maxLines = 2,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (elapsed.isNotBlank()) {
                     Text(
                         text = "$elapsed ›",
-                        fontSize = 12.sp,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.65f)
+                        fontSize = 12.5.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.70f)
                     )
                 }
             }

@@ -12,7 +12,7 @@ import { WorkspaceFileWatcher } from '../src/sync/fileWatcher.js';
 import { DesktopBridgeServer } from '../src/bridge/bridgeServer.js';
 import { AgyRunner, resolveAgyBinaryPath, isBenignAgyStderrWarning } from '../src/bridge/agyRunner.js';
 import { InternetTunnelManager, findExistingCloudflared, isCloudflareRateLimited } from '../src/bridge/internetTunnel.js';
-import { AntigravityDesktopInjector } from '../src/bridge/desktopInjector.js';
+import { AntigravityDesktopInjector, parseModelButtonText, parsePermissionButtonText } from '../src/bridge/desktopInjector.js';
 import {
   encryptDuoEnvelope,
   decryptDuoEnvelope,
@@ -336,13 +336,14 @@ test('DuoInternetRelay AES-256-GCM + MQTT 3.1.1 codec and AntigravityDesktopInje
     res.end(JSON.stringify({ conversation: { id: 'conv-native-999' } }));
   });
   await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+  let injector = null;
   try {
     const port = mockSrv.address().port;
-    const injector = new AntigravityDesktopInjector(
+    injector = new AntigravityDesktopInjector(
       { desktopControl: { directDesktopInject: true, autoSubmitPrompt: true } },
       { lsAddress: `127.0.0.1:${port}`, csrfToken: 'csrf-test-xyz' }
     );
-    injector.setLiveDraft({ text: 'Đang gõ trực tiếp...', project: 'Antigravity Remote' });
+    injector.setLiveDraft({ text: 'Đang gõ trực tiếp...', project: 'Antigravity Remote', pushToNative: false });
     assert.equal(injector.getStatusSync().lastDraft, 'Đang gõ trực tiếp...');
     assert.equal(injector.hasConversationServiceApi(), true);
     const out = await injector.sendPromptToNative({
@@ -355,7 +356,19 @@ test('DuoInternetRelay AES-256-GCM + MQTT 3.1.1 codec and AntigravityDesktopInje
     assert.equal(out.conversationId, 'conv-native-999');
     assert.equal(receivedMethod, '/product.v1.ConversationService/CreateConversation');
     assert.equal(receivedCsrf, 'csrf-test-xyz');
+
+    // Verify UIA model/permission button label parsers match real Antigravity IDE button names
+    const m1 = parseModelButtonText('Select model, current: Gemini Neon High. Applies to /btw and messages sent after this turn');
+    assert.equal(m1?.model, 'gemini-4-neon');
+    assert.equal(m1?.effort, 'high');
+    const m2 = parseModelButtonText('Select model, current: Gemini Helium Extra High.');
+    assert.equal(m2?.model, 'gemini-helium');
+    assert.equal(m2?.effort, 'xhigh');
+    assert.equal(parsePermissionButtonText('Agent permissions preset: Turbo, Permissions cannot be changed'), 'TURBO');
+    assert.equal(parsePermissionButtonText('Agent permissions preset: Review Driven'), 'REQUEST_REVIEW');
   } finally {
+    injector?.stop();
+    mockSrv.closeAllConnections?.();
     mockSrv.close();
   }
 });
@@ -685,7 +698,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 12);
+  assert.equal(hb.protocolVersion, 13);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 
@@ -855,13 +868,14 @@ test('DuoInternetRelay AES-256-GCM + MQTT 3.1.1 codec and AntigravityDesktopInje
     res.end(JSON.stringify({ conversation: { id: 'conv-native-999' } }));
   });
   await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+  let injector = null;
   try {
     const port = mockSrv.address().port;
-    const injector = new AntigravityDesktopInjector(
+    injector = new AntigravityDesktopInjector(
       { desktopControl: { directDesktopInject: true, autoSubmitPrompt: true } },
       { lsAddress: `127.0.0.1:${port}`, csrfToken: 'csrf-test-xyz' }
     );
-    injector.setLiveDraft({ text: 'Đang gõ trực tiếp...', project: 'Antigravity Remote' });
+    injector.setLiveDraft({ text: 'Đang gõ trực tiếp...', project: 'Antigravity Remote', pushToNative: false });
     assert.equal(injector.getStatusSync().lastDraft, 'Đang gõ trực tiếp...');
     assert.equal(injector.hasConversationServiceApi(), true);
     const out = await injector.sendPromptToNative({
@@ -874,7 +888,19 @@ test('DuoInternetRelay AES-256-GCM + MQTT 3.1.1 codec and AntigravityDesktopInje
     assert.equal(out.conversationId, 'conv-native-999');
     assert.equal(receivedMethod, '/product.v1.ConversationService/CreateConversation');
     assert.equal(receivedCsrf, 'csrf-test-xyz');
+
+    // Verify UIA model/permission button label parsers match real Antigravity IDE button names
+    const m1 = parseModelButtonText('Select model, current: Gemini Neon High. Applies to /btw and messages sent after this turn');
+    assert.equal(m1?.model, 'gemini-4-neon');
+    assert.equal(m1?.effort, 'high');
+    const m2 = parseModelButtonText('Select model, current: Gemini Helium Extra High.');
+    assert.equal(m2?.model, 'gemini-helium');
+    assert.equal(m2?.effort, 'xhigh');
+    assert.equal(parsePermissionButtonText('Agent permissions preset: Turbo, Permissions cannot be changed'), 'TURBO');
+    assert.equal(parsePermissionButtonText('Agent permissions preset: Review Driven'), 'REQUEST_REVIEW');
   } finally {
+    injector?.stop();
+    mockSrv.closeAllConnections?.();
     mockSrv.close();
   }
 });

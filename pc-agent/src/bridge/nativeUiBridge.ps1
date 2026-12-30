@@ -1,0 +1,499 @@
+# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
+# Communicates via UTF-8 NDJSON on stdin (commands from Node) and stdout (live PC events + command replies).
+
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+
+public class AgyBridgeWin32 {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+
+  public static readonly ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
+  public static volatile bool Eof = false;
+
+  public static void StartStdinReader() {
+    var t = new Thread(() => {
+      try {
+        using (var sr = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8, false, 4096, true)) {
+          string line;
+          while ((line = sr.ReadLine()) != null) {
+            Lines.Enqueue(line);
+          }
+        }
+      } catch {}
+      Eof = true;
+    });
+    t.IsBackground = true;
+    t.Start();
+  }
+}
+"@ -ErrorAction SilentlyContinue
+
+function Emit-Json($obj) {
+  $line = ($obj | ConvertTo-Json -Compress -Depth 6)
+  [Console]::Out.WriteLine($line)
+  [Console]::Out.Flush()
+}
+
+$script:cachedPid = 0
+$script:cachedHwnd = [IntPtr]::Zero
+$script:cachedTitle = ""
+$script:agentDoc = $null
+$script:msgInput = $null
+$script:lastDocScanMs = 0
+
+function Get-NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+
+function Refresh-AgentHandles([bool]$force = $false) {
+  $now = Get-NowMs
+  if (-not $force -and $script:agentDoc -ne $null -and ($now - $script:lastDocScanMs) -lt 3500) {
+    try {
+      $null = $script:agentDoc.Current.Name
+      return $true
+    } catch {
+      $script:agentDoc = $null
+      $script:msgInput = $null
+    }
+  }
+  $script:lastDocScanMs = $now
+
+  $proc = Get-Process | Where-Object {
+    ($_.ProcessName -match '^Antigravity( IDE)?$') -and
+    ($_.MainWindowHandle -ne 0) -and
+    ($_.MainWindowTitle)
+  } | Select-Object -First 1
+
+  if (-not $proc) {
+    $script:cachedPid = 0
+    $script:cachedHwnd = [IntPtr]::Zero
+    $script:cachedTitle = ""
+    $script:agentDoc = $null
+    $script:msgInput = $null
+    return $false
+  }
+
+  $script:cachedPid = [int]$proc.Id
+  $script:cachedHwnd = $proc.MainWindowHandle
+  $script:cachedTitle = [string]$proc.MainWindowTitle
+
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($script:cachedHwnd)
+    $docCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Document
+    )
+    $docs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+    $foundDoc = $null
+    foreach ($d in $docs) {
+      $nm = $d.Current.Name
+      if ($nm -and ($nm -match 'Antigravity$') -and ($nm -notmatch 'Antigravity IDE')) {
+        $foundDoc = $d
+        break
+      }
+    }
+    if (-not $foundDoc -and $docs.Count -gt 0) {
+      $foundDoc = $docs[$docs.Count - 1]
+    }
+    $script:agentDoc = $foundDoc
+    if ($script:agentDoc -ne $null) {
+      $inpCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty,
+        "Message input"
+      )
+      $script:msgInput = $script:agentDoc.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $inpCond)
+    } else {
+      $script:msgInput = $null
+    }
+    return ($script:agentDoc -ne $null)
+  } catch {
+    $script:agentDoc = $null
+    $script:msgInput = $null
+    return $false
+  }
+}
+
+function Read-MessageInputValue {
+  if ($script:msgInput -eq $null) { return $null }
+  try {
+    $vp = $null
+    if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+      $val = [string]$vp.Current.Value
+      if ($val -eq $null) { return "" }
+      return $val
+    }
+  } catch {
+    $script:msgInput = $null
+  }
+  return $null
+}
+
+function Read-PcUiSnapshot {
+  $ok = Refresh-AgentHandles $false
+  if (-not $ok) {
+    return @{
+      nativeWindowOpen = $false
+      windowTitle = ""
+      pid = 0
+      draft = ""
+      modelText = ""
+      permissionText = ""
+      conversationTitle = ""
+    }
+  }
+  $draft = Read-MessageInputValue
+  if ($null -eq $draft) {
+    Refresh-AgentHandles $true | Out-Null
+    $draft = Read-MessageInputValue
+    if ($null -eq $draft) { $draft = "" }
+  }
+
+  $modelText = ""
+  $permText = ""
+  $convTitle = ""
+  try {
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    foreach ($b in $btns) {
+      $nm = [string]$b.Current.Name
+      if (-not $modelText -and $nm.StartsWith("Select model, current:")) {
+        $modelText = $nm
+      } elseif (-not $permText -and $nm.StartsWith("Agent permissions preset:")) {
+        $permText = $nm
+      }
+      if ($modelText -and $permText) { break }
+    }
+    $docName = [string]$script:agentDoc.Current.Name
+    if ($docName) {
+      $parts = $docName -split ' - '
+      if ($parts.Length -ge 1) { $convTitle = $parts[0].Trim() }
+    }
+  } catch {}
+
+  return @{
+    nativeWindowOpen = $true
+    windowTitle = $script:cachedTitle
+    pid = $script:cachedPid
+    draft = $draft
+    modelText = $modelText
+    permissionText = $permText
+    conversationTitle = $convTitle
+  }
+}
+
+function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true) {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+
+  # 1. Try silent direct ValuePattern.SetValue (zero focus steal, < 20ms)
+  try {
+    $vp = $null
+    if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+      if (-not $vp.Current.IsReadOnly) {
+        $vp.SetValue($text)
+        Start-Sleep -Milliseconds 35
+        $verify = [string]$vp.Current.Value
+        if ($verify -eq $text) {
+          return @{ ok = $true; method = "uia_value_pattern" }
+        }
+      }
+    }
+  } catch {}
+
+  if (-not $allowClipboardFallback) {
+    return @{ ok = $false; error = "value_pattern_did_not_stick" }
+  }
+
+  # 2. Focus Message input cleanly and paste UTF-8 text via clipboard (preserving original clipboard)
+  try {
+    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
+      [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
+      Start-Sleep -Milliseconds 140
+    }
+    [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    Start-Sleep -Milliseconds 90
+    try { $script:msgInput.SetFocus() } catch {}
+    Start-Sleep -Milliseconds 60
+
+    $prevClip = $null
+    try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
+
+    [System.Windows.Forms.SendKeys]::SendWait("^a")
+    Start-Sleep -Milliseconds 35
+    if ($text.Length -eq 0) {
+      [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
+    } else {
+      [System.Windows.Forms.Clipboard]::SetText($text)
+      Start-Sleep -Milliseconds 45
+      [System.Windows.Forms.SendKeys]::SendWait("^v")
+    }
+    Start-Sleep -Milliseconds 70
+    try { if ($null -ne $prevClip) { [System.Windows.Forms.Clipboard]::SetText($prevClip) } } catch {}
+    return @{ ok = $true; method = "uia_focus_paste" }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+}
+
+function Submit-ComposerPrompt([string]$text) {
+  $setRes = Set-ComposerText $text $true
+  if (-not $setRes.ok) { return $setRes }
+
+  try {
+    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
+      [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
+      Start-Sleep -Milliseconds 120
+    }
+    [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    try { $script:msgInput.SetFocus() } catch {}
+    Start-Sleep -Milliseconds 80
+
+    # Try invoking Send button first; fallback to Enter key inside Message input
+    $sent = $false
+    try {
+      $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button
+      )
+      $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+      foreach ($b in $btns) {
+        $nm = [string]$b.Current.Name
+        if ($nm -match '^Send(\s|$|\()') {
+          $inv = $null
+          if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+            $inv.Invoke()
+            $sent = $true
+            break
+          }
+        }
+      }
+    } catch {}
+
+    if (-not $sent) {
+      [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    }
+    return @{ ok = $true; method = "desktop_uia_submit"; windowTitle = $script:cachedTitle; pid = $script:cachedPid }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+}
+
+function Select-ConversationInSidebar([string]$title) {
+  if (-not $title -or $title.Length -lt 3) { return @{ ok = $false; error = "short_title" } }
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  try {
+    $all = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($el in $all) {
+      $ct = $el.Current.ControlType
+      if ($ct -ne [System.Windows.Automation.ControlType]::Hyperlink -and $ct -ne [System.Windows.Automation.ControlType]::Button) { continue }
+      $nm = [string]$el.Current.Name
+      if ($nm -and $nm.IndexOf($title, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $inv = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          return @{ ok = $true; matched = $nm }
+        }
+      }
+    }
+  } catch {}
+  return @{ ok = $false; error = "conversation_not_found" }
+}
+
+function Select-ModelInUi([string]$modelName, [string]$effortLabel) {
+  if (-not $modelName) { return @{ ok = $false; error = "empty_model" } }
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  try {
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $modelBtn = $null
+    foreach ($b in $btns) {
+      if (([string]$b.Current.Name).StartsWith("Select model, current:")) { $modelBtn = $b; break }
+    }
+    if (-not $modelBtn) { return @{ ok = $false; error = "model_button_not_found" } }
+    if (([string]$modelBtn.Current.Name).IndexOf("$modelName $effortLabel", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      return @{ ok = $true; alreadySelected = $true }
+    }
+    $exp = $null
+    if ($modelBtn.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$exp)) {
+      $exp.Expand()
+    } else {
+      $inv = $null
+      if ($modelBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) { $inv.Invoke() }
+    }
+    Start-Sleep -Milliseconds 180
+    $all = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $pickedModel = $false
+    foreach ($el in $all) {
+      $nm = [string]$el.Current.Name
+      if ($nm -and $nm.IndexOf($modelName, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and -not $nm.StartsWith("Select model")) {
+        $inv = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          $pickedModel = $true
+          break
+        }
+      }
+    }
+    if ($pickedModel -and $effortLabel) {
+      Start-Sleep -Milliseconds 140
+      $all2 = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      foreach ($el in $all2) {
+        $nm = ([string]$el.Current.Name).Trim()
+        if ($nm -ieq $effortLabel -or ($effortLabel -eq "Extra High" -and $nm -ieq "Extra")) {
+          $inv = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+            $inv.Invoke()
+            break
+          }
+        }
+      }
+    }
+    return @{ ok = $pickedModel }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+}
+
+function Select-PermissionInUi([string]$preset) {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  $wantTurbo = ($preset -ieq "TURBO" -or $preset -ieq "auto")
+  try {
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $permBtn = $null
+    foreach ($b in $btns) {
+      if (([string]$b.Current.Name).StartsWith("Agent permissions preset:")) { $permBtn = $b; break }
+    }
+    if (-not $permBtn) { return @{ ok = $false; error = "perm_button_not_found" } }
+    $curName = [string]$permBtn.Current.Name
+    if ($wantTurbo -and $curName -match 'Turbo') { return @{ ok = $true; alreadySelected = $true } }
+    if (-not $wantTurbo -and $curName -notmatch 'Turbo') { return @{ ok = $true; alreadySelected = $true } }
+    $exp = $null
+    if ($permBtn.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$exp)) {
+      $exp.Expand()
+    }
+    Start-Sleep -Milliseconds 160
+    $targetWord = if ($wantTurbo) { "Turbo" } else { "Review" }
+    $all = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($el in $all) {
+      $nm = [string]$el.Current.Name
+      if ($nm -and ($nm -match $targetWord) -and -not $nm.StartsWith("Agent permissions preset:")) {
+        $inv = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          return @{ ok = $true; matched = $nm }
+        }
+      }
+    }
+  } catch {}
+  return @{ ok = $false; error = "perm_option_not_found" }
+}
+
+# True non-blocking background C# stdin reader thread (avoids .NET 4.8 SyncTextReader blocking!)
+[AgyBridgeWin32]::StartStdinReader()
+$lastSig = ""
+$lastInjectedDraft = $null
+$suppressPcDraftUntilMs = 0
+$lastPollMs = 0
+
+Emit-Json @{ event = "bridge_ready"; ts = (Get-NowMs) }
+
+$running = $true
+while ($running) {
+  $line = $null
+  while ([AgyBridgeWin32]::Lines.TryDequeue([ref]$line)) {
+    $trimmed = ([string]$line).Trim()
+    if (-not $trimmed) { continue }
+    try {
+      $cmd = $trimmed | ConvertFrom-Json
+      $reqId = $cmd.reqId
+      $res = @{ ok = $false; error = "unknown_op" }
+      switch ($cmd.op) {
+        "set_draft" {
+          $txt = [string]($cmd.text)
+          $lastInjectedDraft = $txt
+          $suppressPcDraftUntilMs = (Get-NowMs) + 1200
+          $res = Set-ComposerText $txt $true
+        }
+        "submit_prompt" {
+          $txt = [string]($cmd.text)
+          $lastInjectedDraft = ""
+          $suppressPcDraftUntilMs = (Get-NowMs) + 1500
+          $res = Submit-ComposerPrompt $txt
+        }
+        "select_conversation" {
+          $res = Select-ConversationInSidebar ([string]$cmd.title)
+        }
+        "select_model" {
+          $res = Select-ModelInUi ([string]$cmd.displayName) ([string]$cmd.effortLabel)
+        }
+        "select_permission" {
+          $res = Select-PermissionInUi ([string]$cmd.preset)
+        }
+        "snapshot" {
+          $snap = Read-PcUiSnapshot
+          $res = @{ ok = $true; snapshot = $snap }
+        }
+        "quit" {
+          Emit-Json @{ event = "reply"; reqId = $reqId; result = @{ ok = $true } }
+          $running = $false
+        }
+      }
+      if ($running) {
+        Emit-Json @{ event = "reply"; reqId = $reqId; result = $res }
+      }
+    } catch {
+      Emit-Json @{ event = "error"; message = $_.Exception.Message }
+    }
+  }
+  if (-not $running -or [AgyBridgeWin32]::Eof) { break }
+
+  $now = Get-NowMs
+  if (($now - $lastPollMs) -ge 320) {
+    $lastPollMs = $now
+    $snap = Read-PcUiSnapshot
+    # Avoid bouncing back Android's own injected draft during suppression window
+    if ($now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft) {
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$lastInjectedDraft"
+    } else {
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.draft)"
+      if ($sig -ne $lastSig) {
+        $lastSig = $sig
+        Emit-Json @{
+          event = "pc_state"
+          ts = $now
+          nativeWindowOpen = $snap.nativeWindowOpen
+          windowTitle = $snap.windowTitle
+          pid = $snap.pid
+          draft = $snap.draft
+          modelText = $snap.modelText
+          permissionText = $snap.permissionText
+          conversationTitle = $snap.conversationTitle
+        }
+      }
+    }
+  }
+
+  Start-Sleep -Milliseconds 35
+}
