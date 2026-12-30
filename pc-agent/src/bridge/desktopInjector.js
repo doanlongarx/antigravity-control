@@ -96,6 +96,8 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.lastDraft = '';
     this.lastDraftCursorStart = 0;
     this.lastDraftCursorEnd = 0;
+    this.lastDraftChips = [];
+    this.lastDraftChipsSig = '';
     this.lastDraftSource = 'pc';
     this.lastDraftUpdatedAtMs = 0;
     this.lastDraftProject = null;
@@ -188,7 +190,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1210.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1240.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -275,20 +277,34 @@ export class AntigravityDesktopInjector extends EventEmitter {
       const nextCEnd = Number.isFinite(Number(msg.draftCursorEnd))
         ? Math.max(nextCStart, Math.min(nextDraft.length, Number(msg.draftCursorEnd)))
         : nextCStart;
+      const nextChips = Array.isArray(msg.draftChips)
+        ? msg.draftChips
+          .filter((c) => c && String(c.label || '').trim())
+          .map((c) => ({
+            provider: String(c.provider || 'drive'),
+            label: String(c.label || '').trim(),
+            url: String(c.url || '').trim(),
+          }))
+        : [];
+      const nextChipsSig = nextChips.map((c) => `${c.provider}:${c.label}:${c.url}`).join(';');
       if (
         nextDraft !== this.lastDraft ||
         nextCStart !== this.lastDraftCursorStart ||
-        nextCEnd !== this.lastDraftCursorEnd
+        nextCEnd !== this.lastDraftCursorEnd ||
+        nextChipsSig !== this.lastDraftChipsSig
       ) {
         this.lastDraft = nextDraft;
         this.lastDraftCursorStart = nextCStart;
         this.lastDraftCursorEnd = nextCEnd;
+        this.lastDraftChips = nextChips;
+        this.lastDraftChipsSig = nextChipsSig;
         this.lastDraftSource = 'pc';
         this.lastDraftUpdatedAtMs = Number(msg.ts || Date.now());
         this.emit('pcDraftChanged', {
           text: nextDraft,
           cursorStart: nextCStart,
           cursorEnd: nextCEnd,
+          chips: nextChips,
           source: 'pc',
           updatedAtMs: this.lastDraftUpdatedAtMs,
           conversationTitle: msg.conversationTitle || this.lastConversationTitle || null,
@@ -498,6 +514,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       lastDraft: this.lastDraft,
       lastDraftCursorStart: this.lastDraftCursorStart,
       lastDraftCursorEnd: this.lastDraftCursorEnd,
+      lastDraftChips: this.lastDraftChips,
       lastDraftSource: this.lastDraftSource,
       lastDraftUpdatedAtMs: this.lastDraftUpdatedAtMs,
       lastDraftProject: this.lastDraftProject,

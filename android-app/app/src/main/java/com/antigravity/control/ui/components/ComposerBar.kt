@@ -21,21 +21,38 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.TrackChanges
+import androidx.compose.material.icons.outlined.ViewList
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -66,6 +85,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.model.ComposerAttachment
+import com.antigravity.control.data.model.ComposerLinkChip
+import com.antigravity.control.data.model.ConversationThread
+import com.antigravity.control.data.model.DriveSearchItem
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
@@ -73,14 +95,55 @@ import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.models.ModelCatalogManager
 import com.antigravity.control.ui.theme.AgyColors
 
-private val SLASH_COMMANDS = listOf(
-    "/plan" to "Lập kế hoạch chi tiết trước khi sửa code",
-    "/review" to "Kiểm tra lỗi và đánh giá các thay đổi hiện tại",
-    "/fix" to "Tìm và sửa bug trong dự án",
-    "/explain" to "Giải thích kiến trúc và luồng mã nguồn",
-    "/sync" to "Đẩy thay đổi lên Google Drive ngay",
-    "/build" to "Chạy lệnh build trên PC Bridge (khi máy tính bật)"
+private data class SlashActionDef(
+    val cmd: String,
+    val label: String,
+    val desc: String,
+    val icon: ImageVector,
+    val isDrive: Boolean = false,
+    val badge: String? = null
 )
+
+// Complete 1:1 official Google Antigravity Desktop `/` Actions & Skills catalog (matching bandicam 14-50-30)
+private val SLASH_COMMANDS = listOf(
+    SlashActionDef("/btw", "btw", "Ask a quick question without interrupting the main conversation.", Icons.Outlined.ChatBubbleOutline),
+    SlashActionDef("/goal", "goal", "Run until the specified goal is completely finished.", Icons.Outlined.TrackChanges),
+    SlashActionDef("/compact", "compact", "Compact the conversation now (summarize history to free up the context window).", Icons.Outlined.Compress),
+    SlashActionDef("/schedule", "schedule", "Run an instruction on a recurring schedule or as a one-time timer.", Icons.Outlined.Schedule),
+    SlashActionDef("/browser", "browser", "Invoke a browser agent for web tasks.", Icons.Outlined.Public),
+    SlashActionDef("/plan", "plan", "Plan carefully before executing a task.", Icons.Outlined.ViewList),
+    SlashActionDef("/grill-me", "grill-me", "Interview me to align on a plan.", Icons.Outlined.ChatBubbleOutline),
+    SlashActionDef("/teamwork", "teamwork", "Invoke a team of agents to autonomously tackle large projects.", Icons.Outlined.Groups),
+    SlashActionDef("/learn", "learn", "Reflect on recent successes or corrections to capture reusable skills or rules.", Icons.Outlined.Lightbulb),
+    SlashActionDef("/boost", "boost", "Invoke the Boost multi-agent orchestrator for complex tasks.", Icons.Outlined.Bolt),
+    SlashActionDef("/agy-customizations", "agy-customizations", "Comprehensive guide and reference for the Antigravity Customization System.", Icons.Outlined.Extension),
+    SlashActionDef("/antigravity-guide", "antigravity-guide", "Guide and live docs workflow for Google Antigravity.", Icons.Outlined.AutoAwesome),
+    SlashActionDef("/automation", "automation", "Interactive guide to design, create, verify, and troubleshoot scheduled automations.", Icons.Outlined.Schedule),
+    SlashActionDef("/gdrive", "gdrive", "Browse, search, and manage Google Drive files and folders.", Icons.Outlined.Folder, isDrive = true, badge = "Google Drive"),
+    SlashActionDef("/generative_ui", "generative_ui", "How to render rich interactive HTML widgets inline in the chat or as artifacts.", Icons.Outlined.AutoAwesome),
+    SlashActionDef("/mcp-app-development", "mcp-app-development", "Build, package, and debug MCP Apps for Antigravity.", Icons.Outlined.Extension),
+    SlashActionDef("/migrate-agent-settings", "migrate-agent-settings", "Migrates MCP servers, skills, slash commands, subagents from other agents.", Icons.Outlined.Extension),
+    SlashActionDef("/migrate-workflows", "migrate-workflows", "Automatically migrate legacy workflows to modern skills.", Icons.Outlined.Extension),
+    SlashActionDef("/plugin", "plugin", "How to manage and create plugins.", Icons.Outlined.Extension),
+    SlashActionDef("/run-workflow", "run-workflow", "Write and run a dynamic Python workflow script.", Icons.Outlined.Extension),
+    SlashActionDef("/swarm", "swarm", "(Preview & Quota Heavy) Run a swarm of parallel agents collaborating.", Icons.Outlined.Groups),
+    SlashActionDef("/theme", "theme", "Create, customize, and package UI theme plugins.", Icons.Outlined.Palette),
+    SlashActionDef("/feedback", "feedback", "Send feedback or report a problem.", Icons.Outlined.Feedback)
+)
+
+private val DRIVE_MENTION_MD_REGEX = Regex("@\\[([^\\]]+)\\]\\((https?://(?:drive|docs)\\.google\\.com/[^)]+)\\)")
+private val RAW_DRIVE_URL_REGEX = Regex("https?://(?:drive|docs)\\.google\\.com/[^\\s<>()\\]]+")
+private val DRIVE_ID_EXTRACT_REGEX = Regex("https?://drive\\.google\\.com/(?:file/d/|drive/(?:u/\\d+/)?folders/)([a-zA-Z0-9_-]{10,})")
+
+private fun formatDriveModifiedDate(iso: String): String {
+    if (iso.length < 10) return ""
+    val y = iso.substring(0, 4)
+    val m = iso.substring(5, 7).toIntOrNull() ?: return ""
+    val d = iso.substring(8, 10).toIntOrNull() ?: return ""
+    val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    val mon = months.getOrNull(m - 1) ?: return ""
+    return "Modified $mon $d, $y"
+}
 
 /**
  * Official Antigravity Desktop-faithful unified Composer Box:
@@ -109,6 +172,12 @@ fun ComposerBar(
     permissionPreset: PermissionPreset,
     onSelectPermission: (PermissionPreset) -> Unit,
     mentionableFiles: List<String>,
+    threadsForMention: List<ConversationThread> = emptyList(),
+    driveSearchResults: List<DriveSearchItem> = emptyList(),
+    isSearchingDriveFiles: Boolean = false,
+    onSearchDriveFiles: (String) -> Unit = {},
+    remoteDraftChips: List<ComposerLinkChip> = emptyList(),
+    resolvedDriveLabels: Map<String, String> = emptyMap(),
     attachments: List<ComposerAttachment> = emptyList(),
     onPickAttachment: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
@@ -138,11 +207,74 @@ fun ComposerBar(
 
     val text = value.text
     val lastWord = text.substringAfterLast(' ').substringAfterLast('\n')
-    val showSlashSuggestions = lastWord.startsWith("/") && lastWord.length <= 14
-    val showAtSuggestions = lastWord.startsWith("@") && mentionableFiles.isNotEmpty()
+    val showSlashSuggestions = lastWord.startsWith("/") && lastWord.length <= 28
+    val isDriveSearchMode = lastWord.startsWith("@drive:", ignoreCase = true) || lastWord.equals("@drive", ignoreCase = true)
+    val isFileSearchMode = lastWord.startsWith("@file:", ignoreCase = true)
+    val isDirSearchMode = lastWord.startsWith("@dir:", ignoreCase = true)
+    val isConvSearchMode = lastWord.startsWith("@conv:", ignoreCase = true)
+    val showAtRootBrowse = lastWord == "@"
+    val showAtFileFallback = lastWord.startsWith("@") && !showAtRootBrowse && !isDriveSearchMode && !isFileSearchMode && !isDirSearchMode && !isConvSearchMode && mentionableFiles.isNotEmpty()
+
+    val driveQuery = remember(lastWord, isDriveSearchMode) {
+        if (!isDriveSearchMode) ""
+        else lastWord.removePrefix("@drive:").removePrefix("@drive").trim()
+    }
+
+    LaunchedEffect(isDriveSearchMode, driveQuery) {
+        if (isDriveSearchMode) {
+            onSearchDriveFiles(driveQuery)
+        }
+    }
 
     val updateTextToEnd: (String) -> Unit = { next ->
         onValueChange(TextFieldValue(text = next, selection = TextRange(next.length)))
+    }
+
+    // Extract 2-way inline Google Drive / Web Link Chips (from @[label](url), raw drive.google.com URLs, or PC UIA chips!)
+    val inlineLinkChips = remember(text, remoteDraftChips, resolvedDriveLabels) {
+        val out = mutableListOf<ComposerLinkChip>()
+        val seenKeys = mutableSetOf<String>()
+
+        DRIVE_MENTION_MD_REGEX.findAll(text).forEach { m ->
+            val lbl = m.groupValues[1]
+            val url = m.groupValues[2]
+            if (seenKeys.add("drive:$lbl")) {
+                out.add(ComposerLinkChip(provider = "drive", label = lbl, url = url))
+            }
+        }
+        val textWithoutMd = DRIVE_MENTION_MD_REGEX.replace(text, "")
+        RAW_DRIVE_URL_REGEX.findAll(textWithoutMd).forEach { m ->
+            val url = m.value.trimEnd('.', ',', ';', ')', ']')
+            val fid = DRIVE_ID_EXTRACT_REGEX.find(url)?.groupValues?.getOrNull(1)
+            val resolved = fid?.let { resolvedDriveLabels[it] }
+            val label = resolved ?: fid?.let { "Google Drive (${it.take(8)}…)" } ?: "Google Drive"
+            if (seenKeys.add("drive:$label")) {
+                out.add(ComposerLinkChip(provider = "drive", label = label, url = url))
+            }
+        }
+        remoteDraftChips.forEach { rc ->
+            val key = "${rc.provider}:${rc.label}"
+            if (seenKeys.add(key)) out.add(rc)
+        }
+        out
+    }
+
+    // Active leading slash command pill (like "🌐 browser" in Antigravity Zin!)
+    val activeLeadingSlash = remember(text) {
+        val firstToken = text.trimStart().substringBefore(' ').substringBefore('\n')
+        if (firstToken.startsWith("/") && (text.trimStart().length > firstToken.length)) {
+            SLASH_COMMANDS.find { it.cmd.equals(firstToken, ignoreCase = true) }
+        } else null
+    }
+
+    // Active account low-quota warning gauge icon next to Model (matches Antigravity Zin!)
+    val activeQuotaAccount = remember(quotaAccounts) {
+        quotaAccounts.find { it.isActive } ?: quotaAccounts.firstOrNull()
+    }
+    val isQuotaLow = remember(activeQuotaAccount) {
+        val g5 = activeQuotaAccount?.gemini5h?.percentLeft ?: 100
+        val gw = activeQuotaAccount?.geminiWeekly?.percentLeft ?: 100
+        g5 <= 25 || gw <= 25
     }
 
     Column(
@@ -152,49 +284,276 @@ fun ComposerBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Inline / slash commands popup
+        // 1. Official Antigravity Zin `/` Actions & Skills Popup (all 23 commands & skills!)
         if (showSlashSuggestions) {
-            val matches = SLASH_COMMANDS.filter { it.first.startsWith(lastWord, ignoreCase = true) }
+            val q = lastWord.removePrefix("/")
+            val matches = SLASH_COMMANDS.filter {
+                q.isBlank() || it.label.contains(q, ignoreCase = true) || it.desc.contains(q, ignoreCase = true)
+            }
             if (matches.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 260.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(cs.surface)
                         .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
-                        .padding(6.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    matches.forEach { (cmd, desc) ->
+                    matches.forEach { item ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .clickable {
                                     val prefix = text.dropLast(lastWord.length)
-                                    updateTextToEnd("$prefix$cmd ")
+                                    updateTextToEnd("$prefix${item.cmd} ")
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-                            Text(cmd, color = cs.primary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                            Text(desc, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (item.isDrive) {
+                                GoogleDriveTriangleIcon(size = 15.dp)
+                            } else {
+                                Icon(item.icon, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                            }
+                            Text(
+                                text = item.label,
+                                color = cs.onSurface,
+                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = item.desc,
+                                color = cs.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (item.badge != null) {
+                                Text(
+                                    text = item.badge,
+                                    fontSize = 10.sp,
+                                    color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Inline @ file mention popup
-        if (showAtSuggestions) {
-            val q = lastWord.removePrefix("@")
-            val matches = mentionableFiles.filter { q.isBlank() || it.contains(q, ignoreCase = true) }.take(6)
+        // 2. Official Antigravity Zin `@` Browse & Plugins Menu (Frames 00:10-00:14)
+        if (showAtRootBrowse) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 270.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surface)
+                    .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Browse",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+                MentionCategoryRow(Icons.Outlined.Description, "Files", "Search workspace files") {
+                    updateTextToEnd("${text.dropLast(1)}@file:")
+                }
+                MentionCategoryRow(Icons.Outlined.Folder, "Directories", "Search workspace folders") {
+                    updateTextToEnd("${text.dropLast(1)}@dir:")
+                }
+                MentionCategoryRow(Icons.Outlined.Gavel, "Rules", "Browse rules") {
+                    updateTextToEnd("${text.dropLast(1)}@.agents/rules/ ")
+                }
+                MentionCategoryRow(Icons.Outlined.ChatBubbleOutline, "Conversation", "Search conversations") {
+                    updateTextToEnd("${text.dropLast(1)}@conv:")
+                }
+                MentionCategoryRow(Icons.Outlined.Terminal, "Terminal", "Reference terminal output") {
+                    updateTextToEnd("${text.dropLast(1)}@terminal ")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { updateTextToEnd("${text.dropLast(1)}@drive:") }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    GoogleDriveTriangleIcon(size = 15.dp)
+                    Text("Google Drive", color = cs.onSurface, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodySmall)
+                }
+
+                HorizontalDivider(color = cs.outline.copy(alpha = 0.45f), modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Plugins",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { updateTextToEnd("${text.dropLast(1)}@drive:") }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    GoogleDriveTriangleIcon(size = 15.dp)
+                    Text("Google Drive", color = cs.onSurface, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Search, upload, download, and share files.",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                MentionCategoryRow(Icons.Outlined.Groups, "Swarm", "Unlock the power of agent swarms.") {
+                    updateTextToEnd("${text.dropLast(1)}/swarm ")
+                }
+            }
+        }
+
+        // 3. Official Antigravity Zin Live `@drive:` Google Drive File & Folder Picker (Frames 00:36-00:44!)
+        if (isDriveSearchMode) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surface)
+                    .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    driveSearchResults.forEach { item ->
+                        val dateLabel = formatDriveModifiedDate(item.modifiedTime)
+                        val subtitle = buildString {
+                            if (item.isFolder) append("Folder")
+                            else if (item.mimeType.contains("document")) append("Google Docs")
+                            else if (item.mimeType.contains("spreadsheet")) append("Google Sheets")
+                            if (dateLabel.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(dateLabel)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable {
+                                    val prefix = text.dropLast(lastWord.length)
+                                    val mentionToken = "@[${item.name}](${item.webViewLink}) "
+                                    updateTextToEnd("$prefix$mentionToken")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (item.isFolder) {
+                                Icon(Icons.Outlined.Folder, null, tint = Color(0xFF9AA4B2), modifier = Modifier.size(16.dp))
+                            } else {
+                                GoogleDriveTriangleIcon(size = 15.dp)
+                            }
+                            Text(
+                                text = item.name,
+                                color = cs.onSurface,
+                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (!isSearchingDriveFiles && driveSearchResults.isEmpty()) {
+                        Text(
+                            text = "Không tìm thấy tệp Google Drive phù hợp (hãy đăng nhập Google Drive).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                if (isSearchingDriveFiles) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                        Text("Searching…", fontSize = 11.5.sp, color = cs.onSurfaceVariant)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Chạm để gắn link Google Drive",
+                        fontSize = 10.5.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
+                    Text(
+                        text = "Đóng",
+                        fontSize = 11.sp,
+                        color = cs.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { updateTextToEnd(text.dropLast(lastWord.length)) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        // 4. `@file:`, `@dir:`, `@conv:`, or inline `@path` workspace search
+        if (isFileSearchMode || showAtFileFallback) {
+            val q = if (isFileSearchMode) lastWord.removePrefix("@file:") else lastWord.removePrefix("@")
+            val matches = mentionableFiles.filter { q.isBlank() || it.contains(q, ignoreCase = true) }.take(8)
             if (matches.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 220.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(cs.surface)
                         .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                        .verticalScroll(rememberScrollState())
                         .padding(6.dp)
                 ) {
                     matches.forEach { path ->
@@ -210,8 +569,80 @@ fun ComposerBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Outlined.AlternateEmail, contentDescription = null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Description, contentDescription = null, tint = cs.primary, modifier = Modifier.size(15.dp))
                             Text(path, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isDirSearchMode) {
+            val q = lastWord.removePrefix("@dir:")
+            val dirs = remember(mentionableFiles, q) {
+                mentionableFiles
+                    .mapNotNull { it.substringBeforeLast('/', "").takeIf { d -> d.isNotBlank() } }
+                    .distinct()
+                    .filter { q.isBlank() || it.contains(q, ignoreCase = true) }
+                    .take(8)
+            }
+            if (dirs.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cs.surface)
+                        .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                        .padding(6.dp)
+                ) {
+                    dirs.forEach { dir ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val prefix = text.dropLast(lastWord.length)
+                                    updateTextToEnd("$prefix@$dir/ ")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Folder, contentDescription = null, tint = cs.primary, modifier = Modifier.size(15.dp))
+                            Text(dir, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isConvSearchMode && threadsForMention.isNotEmpty()) {
+            val q = lastWord.removePrefix("@conv:")
+            val matches = threadsForMention.filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }.take(8)
+            if (matches.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cs.surface)
+                        .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
+                        .padding(6.dp)
+                ) {
+                    matches.forEach { conv ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val prefix = text.dropLast(lastWord.length)
+                                    updateTextToEnd("$prefix@[${conv.title}](conversation://${conv.nativeConversationId ?: conv.id}) ")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, tint = cs.primary, modifier = Modifier.size(15.dp))
+                            Text(conv.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -287,6 +718,84 @@ fun ComposerBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Icon(Icons.Outlined.KeyboardArrowDown, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+            }
+
+            // Rich 2-way inline Google Drive / Web Link Chips & Slash Action Chip (matching Antigravity Zin!)
+            if (inlineLinkChips.isNotEmpty() || activeLeadingSlash != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (activeLeadingSlash != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(cs.surfaceVariant.copy(alpha = 0.85f))
+                                .border(1.dp, cs.outline.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (activeLeadingSlash.isDrive) {
+                                GoogleDriveTriangleIcon(size = 14.dp)
+                            } else {
+                                Icon(activeLeadingSlash.icon, null, tint = cs.onSurface, modifier = Modifier.size(14.dp))
+                            }
+                            Text(
+                                text = activeLeadingSlash.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface
+                            )
+                        }
+                    }
+                    inlineLinkChips.forEach { chip ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AgyColors.LinkBlue.copy(alpha = 0.12f))
+                                .border(1.dp, AgyColors.LinkBlue.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (chip.provider == "drive") {
+                                GoogleDriveTriangleIcon(size = 14.dp)
+                            } else {
+                                Icon(Icons.Outlined.Public, null, tint = AgyColors.LinkBlue, modifier = Modifier.size(14.dp))
+                            }
+                            Text(
+                                text = chip.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AgyColors.LinkBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (chip.url.isNotBlank() && text.contains(chip.url)) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Gỡ liên kết",
+                                    tint = AgyColors.LinkBlue.copy(alpha = 0.75f),
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .clickable {
+                                            val mdToken = "@[${chip.label}](${chip.url})"
+                                            val cleaned = text
+                                                .replace(mdToken, "")
+                                                .replace(chip.url, "")
+                                                .replace(Regex("  +"), " ")
+                                                .trimStart()
+                                            updateTextToEnd(cleaned)
+                                        }
+                                )
+                            }
                         }
                     }
                 }
@@ -390,15 +899,17 @@ fun ComposerBar(
                             text = { Text("Browser") },
                             onClick = {
                                 showAddContextMenu = false
-                                onOpenBrowser()
+                                val sep = if (text.isNotEmpty() && !text.endsWith(" ") && !text.endsWith("\n")) " " else ""
+                                updateTextToEnd("$text$sep/browser ")
                             }
                         )
                         DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Outlined.CloudSync, null, modifier = Modifier.size(18.dp)) },
+                            leadingIcon = { GoogleDriveTriangleIcon(size = 17.dp) },
                             text = { Text("Drive") },
                             onClick = {
                                 showAddContextMenu = false
-                                onOpenDrive()
+                                val sep = if (text.isNotEmpty() && !text.endsWith(" ") && !text.endsWith("\n")) " " else ""
+                                updateTextToEnd("$text$sep@drive:")
                             }
                         )
                     }
@@ -430,6 +941,15 @@ fun ComposerBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (isQuotaLow) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Outlined.Speed,
+                            contentDescription = "Hạn mức thấp",
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                     Icon(
                         Icons.Outlined.KeyboardArrowDown,
                         contentDescription = null,
@@ -609,6 +1129,42 @@ fun ComposerBar(
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun MentionCategoryRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+        Text(
+            text = title,
+            color = cs.onSurface,
+            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1
+        )
+        Text(
+            text = subtitle,
+            color = cs.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 

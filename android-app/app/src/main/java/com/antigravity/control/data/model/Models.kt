@@ -287,6 +287,23 @@ data class QueuedMessageItem(
 )
 
 @Serializable
+data class ComposerLinkChip(
+    val provider: String = "drive", // drive, github, web, mention
+    val label: String,
+    val url: String = ""
+)
+
+@Serializable
+data class DriveSearchItem(
+    val id: String,
+    val name: String,
+    val mimeType: String = "",
+    val modifiedTime: String = "",
+    val webViewLink: String = "",
+    val isFolder: Boolean = false
+)
+
+@Serializable
 data class LiveTimerState(
     val liveElapsedText: String = "",
     val liveElapsedMs: Long = 0L,

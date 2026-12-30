@@ -197,7 +197,40 @@ function Read-MessageInputState {
       $cStart = 0
       $cEnd = 0
     }
-    return @{ text = $val; cursorStart = $cStart; cursorEnd = $cEnd }
+    $chips = @()
+    try {
+      $descCond = New-Object System.Windows.Automation.OrCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::Hyperlink
+        )),
+        (New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::Button
+        ))
+      )
+      $subEls = $script:msgInput.FindAll([System.Windows.Automation.TreeScope]::Descendants, $descCond)
+      foreach ($se in $subEls) {
+        $lbl = ([string]$se.Current.Name).Trim()
+        if (-not $lbl) { continue }
+        $href = ""
+        $svp = $null
+        if ($se.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$svp)) {
+          $href = ([string]$svp.Current.Value).Trim()
+        }
+        $provider = if ($href -match 'drive\.google\.com|docs\.google\.com') { "drive" }
+                    elseif ($href -match 'github\.com') { "github" }
+                    elseif ($href -match '^https?://') { "web" }
+                    elseif ($lbl -match '\.(mp4|mov|mkv|pdf|docx?|xlsx?|pptx?|png|jpe?g|zip|apk|txt|md)$') { "drive" }
+                    else { "mention" }
+        $chips += @{
+          provider = $provider
+          label = $lbl
+          url = $href
+        }
+      }
+    } catch {}
+    return @{ text = $val; cursorStart = $cStart; cursorEnd = $cEnd; chips = $chips }
   } catch {
     $script:msgInput = $null
   }
@@ -396,6 +429,7 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
       draft = ""
       draftCursorStart = 0
       draftCursorEnd = 0
+      draftChips = @()
       modelText = ""
       permissionText = ""
       conversationTitle = ""
@@ -412,11 +446,12 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
   if ($null -eq $inputState) {
     Refresh-AgentHandles $true | Out-Null
     $inputState = Read-MessageInputState
-    if ($null -eq $inputState) { $inputState = @{ text = ""; cursorStart = 0; cursorEnd = 0 } }
+    if ($null -eq $inputState) { $inputState = @{ text = ""; cursorStart = 0; cursorEnd = 0; chips = @() } }
   }
   $draft = [string]$inputState.text
   $draftCursorStart = [int]$inputState.cursorStart
   $draftCursorEnd = [int]$inputState.cursorEnd
+  $draftChips = if ($null -ne $inputState.chips) { $inputState.chips } else { @() }
 
   $modelText = ""
   $permText = ""
@@ -465,6 +500,7 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
     draft = $draft
     draftCursorStart = $draftCursorStart
     draftCursorEnd = $draftCursorEnd
+    draftChips = $draftChips
     modelText = $modelText
     permissionText = $permText
     conversationTitle = $convTitle
@@ -529,23 +565,27 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
   } catch {}
 
   # 1. Try silent direct ValuePattern.SetValue (zero focus steal, < 20ms)
-  try {
-    $vp = $null
-    if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-      if (-not $vp.Current.IsReadOnly) {
-        $vp.SetValue($text)
-        Start-Sleep -Milliseconds 35
-        $verify = [string]$vp.Current.Value
-        if ($verify -eq $text) {
-          if ($cursorStart -ge 0) {
-            $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
-            $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+  # Note: When text contains a Google Drive link, prefer clipboard paste so Antigravity zin converts it into an inline Drive chip!
+  $hasDriveUrl = ($text -match 'https?://(drive|docs)\.google\.com/')
+  if (-not $hasDriveUrl) {
+    try {
+      $vp = $null
+      if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        if (-not $vp.Current.IsReadOnly) {
+          $vp.SetValue($text)
+          Start-Sleep -Milliseconds 35
+          $verify = [string]$vp.Current.Value
+          if ($verify -eq $text) {
+            if ($cursorStart -ge 0) {
+              $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
+              $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+            }
+            return @{ ok = $true; method = "uia_value_pattern" }
           }
-          return @{ ok = $true; method = "uia_value_pattern" }
         }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   if (-not $allowClipboardFallback) {
     return @{ ok = $false; error = "value_pattern_did_not_stick" }
@@ -963,10 +1003,13 @@ while ($running) {
       ($snap.queuedMessages | ForEach-Object { $_.text }) -join "`n"
     } else { "" }
     $curKey = "$($snap.draftCursorStart):$($snap.draftCursorEnd)"
+    $chipSig = if ($null -ne $snap.draftChips -and $snap.draftChips.Count -gt 0) {
+      ($snap.draftChips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
+    } else { "" }
     if (-not $sidebarChanged -and $now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft -and ($lastInjectedCursor -eq "" -or $curKey -eq $lastInjectedCursor)) {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$lastInjectedDraft|$curKey"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$lastInjectedDraft|$curKey|$chipSig"
     } else {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$($snap.draft)|$curKey"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$($snap.draft)|$curKey|$chipSig"
       if ($sig -ne $lastSig -or $sidebarChanged) {
         $lastSig = $sig
         $payload = @{
@@ -978,6 +1021,7 @@ while ($running) {
           draft = $snap.draft
           draftCursorStart = $snap.draftCursorStart
           draftCursorEnd = $snap.draftCursorEnd
+          draftChips = $snap.draftChips
           modelText = $snap.modelText
           permissionText = $snap.permissionText
           conversationTitle = $snap.conversationTitle

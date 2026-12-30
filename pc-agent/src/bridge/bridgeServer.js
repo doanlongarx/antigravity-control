@@ -363,8 +363,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.23.1',
-        protocolVersion: 19,
+        appVersion: '1.24.0',
+        protocolVersion: 20,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -386,7 +386,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.23.1',
+        appVersion: '1.24.0',
       });
       return;
     }
@@ -524,8 +524,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.23.1',
-          protocolVersion: 19,
+          appVersion: '1.24.0',
+          protocolVersion: 20,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -549,6 +549,37 @@ export class DesktopBridgeServer {
       }
 
       // 2. Projects list
+      if (pathname === '/api/drive/search' && req.method === 'GET') {
+        const q = urlObj.searchParams.get('q') || '';
+        const limit = Number(urlObj.searchParams.get('limit') || 25);
+        if (!this.syncEngine?.driveClient || !this.driveAuth?.isSignedIn?.()) {
+          sendJson(res, 200, { files: [], signedIn: false });
+          return;
+        }
+        try {
+          const files = await this.syncEngine.driveClient.searchFiles(q, limit);
+          sendJson(res, 200, { files, signedIn: true });
+        } catch (err) {
+          sendJson(res, 200, { files: [], signedIn: true, error: err.message });
+        }
+        return;
+      }
+
+      if (pathname === '/api/drive/meta' && req.method === 'GET') {
+        const id = (urlObj.searchParams.get('id') || '').trim();
+        if (!id || !this.syncEngine?.driveClient || !this.driveAuth?.isSignedIn?.()) {
+          sendJson(res, 200, { file: null });
+          return;
+        }
+        try {
+          const file = await this.syncEngine.driveClient.getFileMetadata(id);
+          sendJson(res, 200, { file });
+        } catch (err) {
+          sendJson(res, 200, { file: null, error: err.message });
+        }
+        return;
+      }
+
       if (pathname === '/api/projects' && req.method === 'GET') {
         const discovered = this.watcher.discoverProjects();
         const projects = await Promise.all(
@@ -807,7 +838,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.23.1',
+          appVersion: '1.24.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -898,6 +929,7 @@ export class DesktopBridgeServer {
         liveDraft: injStatus.lastDraft || '',
         liveDraftCursorStart: Number.isFinite(Number(injStatus.lastDraftCursorStart)) ? Number(injStatus.lastDraftCursorStart) : (injStatus.lastDraft || '').length,
         liveDraftCursorEnd: Number.isFinite(Number(injStatus.lastDraftCursorEnd)) ? Number(injStatus.lastDraftCursorEnd) : (injStatus.lastDraft || '').length,
+        liveDraftChips: Array.isArray(injStatus.lastDraftChips) ? injStatus.lastDraftChips : [],
         queuedMessages: Array.isArray(injStatus.queuedMessages) ? injStatus.queuedMessages : [],
         liveTimer: injStatus.liveTimerState || null,
         pendingChanges,
@@ -1152,6 +1184,7 @@ export class DesktopBridgeServer {
           text: txt,
           cursorStart: cStart,
           cursorEnd: cEnd,
+          chips: Array.isArray(ev.chips) ? ev.chips : [],
           source: 'pc',
           conversationTitle: ev.conversationTitle || null,
           updatedAtMs: ev.updatedAtMs || Date.now(),

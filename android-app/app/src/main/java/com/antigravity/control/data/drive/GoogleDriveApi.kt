@@ -1,5 +1,6 @@
 package com.antigravity.control.data.drive
 
+import com.antigravity.control.data.model.DriveSearchItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -210,6 +211,43 @@ class GoogleDriveApi(
         val raw = executeString(Request.Builder().url("$DRIVE_API/files?q=$q&fields=$fields&pageSize=$pageSize"))
         val arr = json.parseToJsonElement(raw).jsonObject["files"] as? JsonArray ?: return emptyList()
         return arr.map { it.jsonObject.toRemoteFile() }
+    }
+
+    suspend fun searchRecentOrByName(query: String = "", pageSize: Int = 25): List<DriveSearchItem> {
+        val clean = query.trim()
+        val clauses = mutableListOf("trashed = false")
+        if (clean.isNotBlank()) clauses.add("name contains '${escapeQuery(clean)}'")
+        val q = encode(clauses.joinToString(" and "))
+        val fields = encode("files(id,name,mimeType,modifiedTime,webViewLink)")
+        val orderBy = encode("modifiedTime desc")
+        val raw = executeString(Request.Builder().url("$DRIVE_API/files?q=$q&fields=$fields&orderBy=$orderBy&pageSize=$pageSize"))
+        val arr = json.parseToJsonElement(raw).jsonObject["files"] as? JsonArray ?: return emptyList()
+        return arr.map { elem -> elem.jsonObject.toDriveSearchItem() }
+    }
+
+    suspend fun getFileMetadata(fileId: String): DriveSearchItem? {
+        val clean = fileId.trim()
+        if (clean.isBlank()) return null
+        val fields = encode("id,name,mimeType,modifiedTime,webViewLink")
+        val raw = executeString(Request.Builder().url("$DRIVE_API/files/${encode(clean)}?fields=$fields"))
+        return json.parseToJsonElement(raw).jsonObject.toDriveSearchItem()
+    }
+
+    private fun JsonObject.toDriveSearchItem(): DriveSearchItem {
+        val id = this["id"]?.jsonPrimitive?.content.orEmpty()
+        val mime = this["mimeType"]?.jsonPrimitive?.content.orEmpty()
+        val isFolder = mime == FOLDER_MIME
+        val link = this["webViewLink"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: if (isFolder) "https://drive.google.com/drive/folders/$id"
+            else "https://drive.google.com/file/d/$id/view?usp=drivesdk"
+        return DriveSearchItem(
+            id = id,
+            name = this["name"]?.jsonPrimitive?.content.orEmpty(),
+            mimeType = mime,
+            modifiedTime = this["modifiedTime"]?.jsonPrimitive?.content.orEmpty(),
+            webViewLink = link,
+            isFolder = isFolder
+        )
     }
 
     private fun JsonObject.toRemoteFile(): RemoteDriveFile = RemoteDriveFile(

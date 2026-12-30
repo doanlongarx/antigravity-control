@@ -103,8 +103,10 @@ import com.antigravity.control.data.ai.ApprovalDecision
 import com.antigravity.control.data.model.ActivityItem
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
+import com.antigravity.control.data.model.ComposerLinkChip
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.DriveSearchItem
 import com.antigravity.control.data.model.LiveTimerState
 import com.antigravity.control.data.model.MessageAttachment
 import com.antigravity.control.data.model.ModelCatalogSnapshot
@@ -137,6 +139,12 @@ fun ThreadScreen(
     isRefreshingModels: Boolean,
     onRefreshModels: () -> Unit,
     mentionableFiles: List<String>,
+    threadsForMention: List<ConversationThread> = emptyList(),
+    driveSearchResults: List<DriveSearchItem> = emptyList(),
+    isSearchingDriveFiles: Boolean = false,
+    onSearchDriveFiles: (String) -> Unit = {},
+    remoteDraftChips: List<ComposerLinkChip> = emptyList(),
+    resolvedDriveLabels: Map<String, String> = emptyMap(),
     attachments: List<ComposerAttachment> = emptyList(),
     onPickAttachment: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
@@ -462,6 +470,12 @@ fun ThreadScreen(
                 onUpdateThreadScope(thread.projectName, thread.model, thread.effort, next)
             },
             mentionableFiles = mentionableFiles,
+            threadsForMention = threadsForMention,
+            driveSearchResults = driveSearchResults,
+            isSearchingDriveFiles = isSearchingDriveFiles,
+            onSearchDriveFiles = onSearchDriveFiles,
+            remoteDraftChips = remoteDraftChips,
+            resolvedDriveLabels = resolvedDriveLabels,
             attachments = attachments,
             onPickAttachment = onPickAttachment,
             onRemoveAttachment = onRemoveAttachment,
@@ -737,21 +751,26 @@ private fun MessageItemView(
                     }
                 }
 
-                // SelectionContainer allows finger long-press to select & copy individual words!
+                // Renders rich @[label](drive-url) chips & clickable links with full word-by-word selection!
                 if (showTextBody) {
-                    SelectionContainer {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                lineHeight = 21.sp,
-                                lineHeightStyle = LineHeightStyle(
-                                    alignment = LineHeightStyle.Alignment.Center,
-                                    trim = LineHeightStyle.Trim.None
+                    val hasRichLink = message.text.contains("@[") || message.text.contains("http://") || message.text.contains("https://")
+                    if (hasRichLink) {
+                        MarkdownText(markdown = message.text, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        SelectionContainer {
+                            Text(
+                                text = message.text,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    lineHeight = 21.sp,
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.None
+                                    ),
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 ),
-                                platformStyle = PlatformTextStyle(includeFontPadding = false)
-                            ),
-                            color = cs.onSurface
-                        )
+                                color = cs.onSurface
+                            )
+                        }
                     }
                 }
             }

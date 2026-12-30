@@ -1,7 +1,9 @@
 package com.antigravity.control.data.bridge
 
+import com.antigravity.control.data.model.ComposerLinkChip
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
+import com.antigravity.control.data.model.DriveSearchItem
 import com.antigravity.control.data.model.LiveSyncedPrefs
 import com.antigravity.control.data.model.LiveTimerState
 import com.antigravity.control.data.model.PairedComputer
@@ -261,7 +263,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onSnapshot: (List<ConversationThread>) -> Unit,
         onSessionUpdate: (ConversationThread) -> Unit,
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
-        onLiveDraftUpdate: (text: String, cursorStart: Int, cursorEnd: Int, source: String) -> Unit = { _, _, _, _ -> },
+        onLiveDraftUpdate: (text: String, cursorStart: Int, cursorEnd: Int, chips: List<ComposerLinkChip>, source: String) -> Unit = { _, _, _, _, _ -> },
         onQueuedMessagesUpdate: (List<QueuedMessageItem>) -> Unit = {},
         onLiveTimerUpdate: (LiveTimerState, serverNowMs: Long) -> Unit = { _, _ -> },
         onServerClockSample: (Long) -> Unit = {},
@@ -298,11 +300,14 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                                     .getOrNull()?.let(onPrefsUpdate)
                             }
                             val draft = obj["liveDraft"]?.jsonPrimitive?.content
+                            val snapChips = obj["liveDraftChips"]?.jsonArray?.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<ComposerLinkChip>(elem) }.getOrNull()
+                            }.orEmpty()
                             if (draft != null) {
                                 val cStart = obj["liveDraftCursorStart"]?.jsonPrimitive?.intOrNull ?: draft.length
                                 val cEnd = obj["liveDraftCursorEnd"]?.jsonPrimitive?.intOrNull ?: cStart
-                                if (draft.isNotEmpty() || cStart > 0) {
-                                    onLiveDraftUpdate(draft, cStart, cEnd, "pc")
+                                if (draft.isNotEmpty() || cStart > 0 || snapChips.isNotEmpty()) {
+                                    onLiveDraftUpdate(draft, cStart, cEnd, snapChips, "pc")
                                 }
                             }
                             val qArr = obj["queuedMessages"]?.jsonArray
@@ -350,8 +355,11 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             val draftText = obj["text"]?.jsonPrimitive?.content ?: ""
                             val cStart = obj["cursorStart"]?.jsonPrimitive?.intOrNull ?: draftText.length
                             val cEnd = obj["cursorEnd"]?.jsonPrimitive?.intOrNull ?: cStart
+                            val chips = obj["chips"]?.jsonArray?.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<ComposerLinkChip>(elem) }.getOrNull()
+                            }.orEmpty()
                             val src = obj["source"]?.jsonPrimitive?.content ?: "pc"
-                            onLiveDraftUpdate(draftText, cStart, cEnd, src)
+                            onLiveDraftUpdate(draftText, cStart, cEnd, chips, src)
                         }
                         "queued_messages_update" -> {
                             val qArr = obj["queuedMessages"]?.jsonArray
@@ -429,6 +437,39 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         put("action", action)
         if (!project.isNullOrBlank()) put("project", project)
     }.toString()
+
+    suspend fun searchDriveFiles(pc: PairedComputer, query: String, limit: Int = 25): List<DriveSearchItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encQ = URLEncoder.encode(query.trim(), "UTF-8")
+            val req = Request.Builder()
+                .url("${pc.activeBaseUrl()}/api/drive/search?q=$encQ&limit=$limit")
+                .header("Authorization", "Bearer ${pc.token}")
+                .build()
+            fastHttp.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@runCatching emptyList()
+                val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+                obj["files"]?.jsonArray?.mapNotNull { elem ->
+                    runCatching { json.decodeFromJsonElement<DriveSearchItem>(elem) }.getOrNull()
+                }.orEmpty()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchDriveFileMeta(pc: PairedComputer, fileId: String): DriveSearchItem? = withContext(Dispatchers.IO) {
+        runCatching {
+            val encId = URLEncoder.encode(fileId.trim(), "UTF-8")
+            val req = Request.Builder()
+                .url("${pc.activeBaseUrl()}/api/drive/meta?id=$encId")
+                .header("Authorization", "Bearer ${pc.token}")
+                .build()
+            fastHttp.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@runCatching null
+                val obj = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+                val f = obj["file"] ?: return@runCatching null
+                if (f.toString() == "null") null else json.decodeFromJsonElement<DriveSearchItem>(f)
+            }
+        }.getOrNull()
+    }
 
     suspend fun postLivePrefs(pc: PairedComputer, prefs: LiveSyncedPrefs): Boolean = withContext(Dispatchers.IO) {
         runCatching {

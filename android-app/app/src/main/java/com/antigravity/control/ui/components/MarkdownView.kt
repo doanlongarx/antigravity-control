@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -389,6 +390,33 @@ fun MarkdownText(
                         modifier = Modifier.size(12.dp)
                     )
                 }
+            },
+            INLINE_GDRIVE_ICON_ID to InlineTextContent(
+                Placeholder(
+                    width = 16.sp,
+                    height = 14.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    GoogleDriveTriangleIcon(size = 13.dp)
+                }
+            },
+            INLINE_FILE_ICON_ID to InlineTextContent(
+                Placeholder(
+                    width = 15.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Description,
+                        contentDescription = "Tệp",
+                        tint = linkColor.copy(alpha = 0.88f),
+                        modifier = Modifier.size(12.5.dp)
+                    )
+                }
             }
         )
     }
@@ -695,6 +723,8 @@ private fun highlightCode(code: String, isDark: Boolean): AnnotatedString {
 
 private const val INLINE_GITHUB_ICON_ID = "gh_octocat"
 private const val INLINE_EXT_LINK_ICON_ID = "ext_link"
+private const val INLINE_GDRIVE_ICON_ID = "gdrive_tri"
+private const val INLINE_FILE_ICON_ID = "file_doc"
 
 private fun isGitHubUrl(url: String): Boolean {
     val low = url.lowercase()
@@ -702,6 +732,86 @@ private fun isGitHubUrl(url: String): Boolean {
         low.startsWith("http://github.com") ||
         low.startsWith("https://www.github.com") ||
         low.startsWith("https://gist.github.com")
+}
+
+private fun isGoogleDriveUrl(url: String): Boolean {
+    val low = url.lowercase()
+    return low.startsWith("https://drive.google.com") ||
+        low.startsWith("http://drive.google.com") ||
+        low.startsWith("https://docs.google.com") ||
+        low.startsWith("http://docs.google.com")
+}
+
+@Composable
+fun GoogleDriveTriangleIcon(size: Dp = 15.dp, modifier: Modifier = Modifier) {
+    val driveVector = remember {
+        ImageVector.Builder(
+            name = "GoogleDriveLogo",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 87.3f,
+            viewportHeight = 78f
+        ).apply {
+            // Left Green Ribbon
+            path(fill = SolidColor(Color(0xFF00AC47))) {
+                moveTo(6.6f, 66.85f)
+                lineTo(10.45f, 73.5f)
+                curveTo(11.25f, 74.9f, 12.4f, 76f, 13.75f, 76.8f)
+                lineTo(27.5f, 53f)
+                lineTo(0f, 53f)
+                curveTo(0f, 54.55f, 0.4f, 56.1f, 1.2f, 57.5f)
+                close()
+            }
+            // Top-Right Yellow Ribbon
+            path(fill = SolidColor(Color(0xFFFFBA00))) {
+                moveTo(59.8f, 53f)
+                lineTo(87.3f, 53f)
+                curveTo(87.3f, 51.45f, 86.9f, 49.9f, 86.1f, 48.5f)
+                lineTo(59.25f, 2f)
+                curveTo(58.45f, 0.6f, 57.3f, -0.5f, 55.95f, -1.3f)
+                lineTo(43.65f, 25f)
+                close()
+            }
+            // Top-Left Green-Teal Ribbon
+            path(fill = SolidColor(Color(0xFF00832D))) {
+                moveTo(43.65f, 25f)
+                lineTo(29.9f, 1.2f)
+                curveTo(28.55f, 2f, 27.4f, 3.1f, 26.6f, 4.5f)
+                lineTo(1.2f, 48.5f)
+                curveTo(0.4f, 49.9f, 0f, 51.45f, 0f, 53f)
+                lineTo(27.5f, 53f)
+                close()
+            }
+            // Bottom Blue Ribbon
+            path(fill = SolidColor(Color(0xFF2684FC))) {
+                moveTo(73.55f, 76.8f)
+                curveTo(74.9f, 76f, 76.05f, 74.9f, 76.85f, 73.5f)
+                lineTo(86.1f, 57.5f)
+                curveTo(86.9f, 56.1f, 87.3f, 54.55f, 87.3f, 53f)
+                lineTo(27.5f, 53f)
+                lineTo(13.75f, 76.8f)
+                curveTo(15.1f, 77.6f, 16.65f, 78f, 18.25f, 78f)
+                lineTo(69.05f, 78f)
+                curveTo(70.65f, 78f, 72.2f, 77.6f, 73.55f, 76.8f)
+                close()
+            }
+            // Top Blue Accent
+            path(fill = SolidColor(Color(0xFF0066DA))) {
+                moveTo(55.95f, 1.2f)
+                curveTo(54.6f, 0.4f, 53.05f, 0f, 51.45f, 0f)
+                lineTo(35.85f, 0f)
+                curveTo(34.25f, 0f, 32.7f, 0.4f, 31.35f, 1.2f)
+                lineTo(43.65f, 25f)
+                close()
+            }
+        }.build()
+    }
+    Icon(
+        imageVector = driveVector,
+        contentDescription = "Google Drive",
+        tint = Color.Unspecified,
+        modifier = modifier.size(size)
+    )
 }
 
 private val GitHubOctocatIcon: ImageVector by lazy {
@@ -774,7 +884,37 @@ private fun AnnotatedString.Builder.appendStyledInline(
     var i = 0
     while (i < input.length) {
         when {
-            // Markdown Link: [label](url) -> file badge for file:///, clickable URL for https://
+            // Antigravity Zin Dynamic Context Mention: @[label](https://drive.google.com/...)
+            input.startsWith("@[", i) -> {
+                val closeBracket = input.indexOf(']', i + 2)
+                if (closeBracket != -1 && closeBracket + 1 < input.length && input[closeBracket + 1] == '(') {
+                    val closeParen = findMatchingParen(input, closeBracket + 1)
+                    if (closeParen != -1) {
+                        val label = input.substring(i + 2, closeBracket).replace("`", "")
+                        val target = input.substring(closeBracket + 2, closeParen).trim()
+                        val linkStyle = TextLinkStyles(
+                            style = SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)
+                        )
+                        if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                            pushLink(LinkAnnotation.Url(url = target, styles = linkStyle))
+                            when {
+                                isGoogleDriveUrl(target) -> appendInlineContent(INLINE_GDRIVE_ICON_ID, "[Drive]")
+                                isGitHubUrl(target) -> appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                            }
+                            append(label)
+                            pop()
+                        } else {
+                            withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) { append(label) }
+                        }
+                        i = closeParen + 1
+                        continue
+                    }
+                }
+                append(input[i])
+                i++
+            }
+
+            // Markdown Link: [label](url) -> file icon badge for file:///, clickable URL for https://
             input[i] == '[' -> {
                 val closeBracket = input.indexOf(']', i + 1)
                 if (closeBracket != -1 && closeBracket + 1 < input.length && input[closeBracket + 1] == '(') {
@@ -792,6 +932,7 @@ private fun AnnotatedString.Builder.appendStyledInline(
                                     fontWeight = FontWeight.Medium
                                 )
                             ) {
+                                appendInlineContent(INLINE_FILE_ICON_ID, "📄")
                                 append(cleanLabel)
                             }
                         } else if (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) {
@@ -802,8 +943,9 @@ private fun AnnotatedString.Builder.appendStyledInline(
                                 )
                             )
                             pushLink(LinkAnnotation.Url(url = target, styles = linkStyle))
-                            if (isGitHubUrl(target)) {
-                                appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                            when {
+                                isGitHubUrl(target) -> appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                                isGoogleDriveUrl(target) -> appendInlineContent(INLINE_GDRIVE_ICON_ID, "[Drive]")
                             }
                             append(label.replace("`", ""))
                             appendInlineContent(INLINE_EXT_LINK_ICON_ID, "↗")
@@ -911,8 +1053,9 @@ private fun AnnotatedString.Builder.appendStyledInline(
                         )
                     )
                     pushLink(LinkAnnotation.Url(url = rawUrl, styles = linkStyle))
-                    if (isGitHubUrl(rawUrl)) {
-                        appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                    when {
+                        isGitHubUrl(rawUrl) -> appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                        isGoogleDriveUrl(rawUrl) -> appendInlineContent(INLINE_GDRIVE_ICON_ID, "[Drive]")
                     }
                     append(rawUrl)
                     appendInlineContent(INLINE_EXT_LINK_ICON_ID, "↗")

@@ -273,6 +273,7 @@ fun AntigravityControlRoot(
                                     viewModel.updateSettings { it.copy(defaultPermission = next.name) }
                                 },
                                 mentionableFiles = mentionableFiles,
+                                onSearchDriveFiles = { q -> viewModel.searchDriveFilesForComposer(q) },
                                 onPickAttachment = openAttachmentPicker,
                                 onRemoveAttachment = { viewModel.removeAttachment(it) },
                                 onOpenBrowser = openOfficialBrowser,
@@ -400,6 +401,7 @@ fun AntigravityControlRoot(
                                 viewModel.updateSettings { it.copy(defaultPermission = next.name) }
                             },
                             mentionableFiles = mentionableFiles,
+                            onSearchDriveFiles = { q -> viewModel.searchDriveFilesForComposer(q) },
                             onPickAttachment = openAttachmentPicker,
                             onRemoveAttachment = { viewModel.removeAttachment(it) },
                             onOpenBrowser = openOfficialBrowser,
@@ -632,6 +634,12 @@ private fun SecondaryPaneContent(
                     isRefreshingModels = ui.isRefreshingModels,
                     onRefreshModels = { viewModel.refreshModelCatalog(silent = false) },
                     mentionableFiles = threadMentionFiles,
+                    threadsForMention = threads,
+                    driveSearchResults = ui.driveSearchResults,
+                    isSearchingDriveFiles = ui.isSearchingDriveFiles,
+                    onSearchDriveFiles = { q -> viewModel.searchDriveFilesForComposer(q) },
+                    remoteDraftChips = ui.remoteLiveDraftChips,
+                    resolvedDriveLabels = ui.resolvedDriveLabels,
                     attachments = ui.pendingAttachments,
                     onPickAttachment = onPickAttachment,
                     onRemoveAttachment = { viewModel.removeAttachment(it) },

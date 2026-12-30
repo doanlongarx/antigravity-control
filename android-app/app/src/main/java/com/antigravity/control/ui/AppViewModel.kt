@@ -13,10 +13,12 @@ import com.antigravity.control.data.github.GitHubFileChange
 import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
+import com.antigravity.control.data.model.ComposerLinkChip
 import com.antigravity.control.data.model.ConflictRecord
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.DiscoveredQuotaHost
+import com.antigravity.control.data.model.DriveSearchItem
 import com.antigravity.control.data.model.GitHubReleaseSummary
 import com.antigravity.control.data.model.GitHubWorkflowRun
 import com.antigravity.control.data.model.GroupByMode
@@ -93,7 +95,11 @@ data class UiState(
     val remoteLiveDraft: String? = null,
     val remoteLiveDraftCursorStart: Int = 0,
     val remoteLiveDraftCursorEnd: Int = 0,
+    val remoteLiveDraftChips: List<ComposerLinkChip> = emptyList(),
     val remoteLiveDraftSeq: Long = 0L,
+    val driveSearchResults: List<DriveSearchItem> = emptyList(),
+    val isSearchingDriveFiles: Boolean = false,
+    val resolvedDriveLabels: Map<String, String> = emptyMap(),
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
     val liveTimerState: LiveTimerState = LiveTimerState(),
     val serverClockOffsetMs: Long = 0L,
@@ -130,6 +136,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSentDraftCursorEnd: Int = -1
     private var lastSentDraftMs = 0L
     private var draftSendJob: Job? = null
+    private var driveSearchJob: Job? = null
+    private val pendingDriveResolveIds = mutableSetOf<String>()
     private var liveDrivePollerJob: Job? = null
     private var quotaRefreshLoopJob: Job? = null
     private var terminalSocket: WebSocket? = null
@@ -309,9 +317,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
                 applyRemoteLivePrefs(remotePrefs)
             },
-            onLiveDraftUpdate = { draftText, cStart, cEnd, source ->
+            onLiveDraftUpdate = { draftText, cStart, cEnd, chips, source ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
-                applyRemoteLiveDraft(draftText, cStart, cEnd, source)
+                applyRemoteLiveDraft(draftText, cStart, cEnd, chips, source)
             },
             onQueuedMessagesUpdate = { queued ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
@@ -457,7 +465,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyRemoteLiveDraft(text: String, cursorStart: Int, cursorEnd: Int, source: String) {
+    private fun applyRemoteLiveDraft(
+        text: String,
+        cursorStart: Int,
+        cursorEnd: Int,
+        chips: List<ComposerLinkChip> = emptyList(),
+        source: String
+    ) {
         if (source == "android") return
         val now = System.currentTimeMillis()
         val cStart = cursorStart.coerceIn(0, text.length)
@@ -466,19 +480,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (text == lastSentDraftText &&
             cStart == lastSentDraftCursorStart &&
             cEnd == lastSentDraftCursorEnd &&
+            chips.isEmpty() &&
             (now - lastSentDraftMs) < 1600L
         ) return
         _ui.update { cur ->
             if (cur.remoteLiveDraft == text &&
                 cur.remoteLiveDraftCursorStart == cStart &&
-                cur.remoteLiveDraftCursorEnd == cEnd
+                cur.remoteLiveDraftCursorEnd == cEnd &&
+                cur.remoteLiveDraftChips == chips
             ) cur
             else cur.copy(
                 remoteLiveDraft = text,
                 remoteLiveDraftCursorStart = cStart,
                 remoteLiveDraftCursorEnd = cEnd,
+                remoteLiveDraftChips = chips,
                 remoteLiveDraftSeq = cur.remoteLiveDraftSeq + 1L
             )
+        }
+        resolveDriveLinksInText(text)
+    }
+
+    fun searchDriveFilesForComposer(query: String) {
+        driveSearchJob?.cancel()
+        driveSearchJob = viewModelScope.launch {
+            _ui.update { it.copy(isSearchingDriveFiles = true) }
+            kotlinx.coroutines.delay(180L)
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+            val results = runCatching {
+                val fromPc = if (onlinePc != null) app.desktopBridgeClient.searchDriveFiles(onlinePc, query, 25) else emptyList()
+                if (fromPc.isNotEmpty()) fromPc
+                else if (settings.value.isDriveSignedIn()) app.googleDriveApi.searchRecentOrByName(query, 25)
+                else emptyList()
+            }.getOrDefault(emptyList())
+            val labelUpdates = results.associate { it.id to it.name }
+            _ui.update { cur ->
+                cur.copy(
+                    driveSearchResults = results,
+                    isSearchingDriveFiles = false,
+                    resolvedDriveLabels = cur.resolvedDriveLabels + labelUpdates
+                )
+            }
+        }
+    }
+
+    fun resolveDriveLinksInText(text: String) {
+        val driveIdRegex = Regex("https?://drive\\.google\\.com/(?:file/d/|drive/(?:u/\\d+/)?folders/)([a-zA-Z0-9_-]{10,})")
+        val ids = driveIdRegex.findAll(text).map { it.groupValues[1] }.distinct().toList()
+        if (ids.isEmpty()) return
+        val existing = _ui.value.resolvedDriveLabels
+        val missing = ids.filter { it !in existing && pendingDriveResolveIds.add(it) }
+        if (missing.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+            val resolved = mutableMapOf<String, String>()
+            for (fid in missing) {
+                runCatching {
+                    val meta = (if (onlinePc != null) app.desktopBridgeClient.fetchDriveFileMeta(onlinePc, fid) else null)
+                        ?: if (settings.value.isDriveSignedIn()) app.googleDriveApi.getFileMetadata(fid) else null
+                    if (meta != null && meta.name.isNotBlank()) {
+                        resolved[fid] = meta.name
+                    }
+                }
+                pendingDriveResolveIds.remove(fid)
+            }
+            if (resolved.isNotEmpty()) {
+                _ui.update { cur -> cur.copy(resolvedDriveLabels = cur.resolvedDriveLabels + resolved) }
+            }
         }
     }
 
@@ -558,9 +625,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSentDraftCursorStart = cStart
         lastSentDraftCursorEnd = cEnd
         lastSentDraftMs = System.currentTimeMillis()
+        resolveDriveLinksInText(text)
+        // Convert rich @[label](https://drive.google.com/...) into raw URL for Antigravity zin clipboard paste auto-chip!
+        val textForPc = text.replace(
+            Regex("@\\[[^\\]]+\\]\\((https?://(?:drive|docs)\\.google\\.com/[^)]+)\\)"),
+            "$1"
+        )
         val ws = liveMirrorSocket
         if (ws != null) {
-            ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(text, cStart, cEnd, project))
+            ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(textForPc, cStart, cEnd, project))
             return
         }
         // Fallback over DUO encrypted Internet Relay when off LAN (debounced 450ms)

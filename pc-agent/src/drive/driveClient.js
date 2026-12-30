@@ -241,6 +241,52 @@ export class DriveClient {
     return JSON.parse(buf.toString('utf8'));
   }
 
+  async searchFiles(query = '', limit = 25) {
+    const cleanQ = String(query || '').trim();
+    const parts = ['trashed = false'];
+    if (cleanQ) {
+      parts.push(`name contains '${escapeQuery(cleanQ)}'`);
+    }
+    const q = encodeURIComponent(parts.join(' and '));
+    const fields = encodeURIComponent('files(id,name,mimeType,modifiedTime,webViewLink,size)');
+    const orderBy = encodeURIComponent('modifiedTime desc');
+    const pageSize = Math.max(1, Math.min(50, Number(limit) || 25));
+    const res = await this.apiFetch(`${DRIVE_API}/files?q=${q}&fields=${fields}&orderBy=${orderBy}&pageSize=${pageSize}`);
+    const data = await res.json();
+    return (data.files || []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType || '',
+      modifiedTime: f.modifiedTime || '',
+      webViewLink: f.webViewLink || (
+        f.mimeType === FOLDER_MIME
+          ? `https://drive.google.com/drive/folders/${f.id}`
+          : `https://drive.google.com/file/d/${f.id}/view?usp=drivesdk`
+      ),
+      isFolder: f.mimeType === FOLDER_MIME,
+    }));
+  }
+
+  async getFileMetadata(fileId) {
+    const cleanId = String(fileId || '').trim();
+    if (!cleanId) return null;
+    const fields = encodeURIComponent('id,name,mimeType,modifiedTime,webViewLink');
+    const res = await this.apiFetch(`${DRIVE_API}/files/${encodeURIComponent(cleanId)}?fields=${fields}`);
+    const f = await res.json();
+    return {
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType || '',
+      modifiedTime: f.modifiedTime || '',
+      webViewLink: f.webViewLink || (
+        f.mimeType === FOLDER_MIME
+          ? `https://drive.google.com/drive/folders/${f.id}`
+          : `https://drive.google.com/file/d/${f.id}/view?usp=drivesdk`
+      ),
+      isFolder: f.mimeType === FOLDER_MIME,
+    };
+  }
+
   /**
    * Google Drive Changes API: gets initial startPageToken for ultra-lightweight polling (1 call / 7s).
    */
