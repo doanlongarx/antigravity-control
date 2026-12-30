@@ -18,8 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.HorizontalDivider
@@ -36,10 +39,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -347,6 +356,42 @@ fun MarkdownText(
     val blockquoteStyle = remember(proseColor) { desktopTextStyle(13.5f, 20f, color = proseColor.copy(alpha = 0.92f)) }
     val tableHeaderStyle = remember(brightColor) { desktopTextStyle(12.5f, 18f, fontWeight = FontWeight.SemiBold, color = brightColor) }
     val tableCellStyle = remember(proseColor) { desktopTextStyle(12.5f, 18f, color = proseColor) }
+    val inlineLinkIcons = remember(linkColor) {
+        mapOf(
+            INLINE_GITHUB_ICON_ID to InlineTextContent(
+                Placeholder(
+                    width = 16.sp,
+                    height = 14.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = GitHubOctocatIcon,
+                        contentDescription = "GitHub",
+                        tint = linkColor,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            },
+            INLINE_EXT_LINK_ICON_ID to InlineTextContent(
+                Placeholder(
+                    width = 15.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(start = 2.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = "Mở liên kết ngoài",
+                        tint = linkColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        )
+    }
 
     SelectionContainer {
         Column(modifier = modifier) {
@@ -366,6 +411,7 @@ fun MarkdownText(
                         }
                         Text(
                             text = styledMap[idx] ?: AnnotatedString(block.text),
+                            inlineContent = inlineLinkIcons,
                             style = desktopTextStyle(size, lh, fontWeight = FontWeight.SemiBold, color = brightColor)
                         )
                     }
@@ -383,6 +429,7 @@ fun MarkdownText(
                             )
                             Text(
                                 text = styledMap[idx] ?: AnnotatedString(block.text),
+                                inlineContent = inlineLinkIcons,
                                 style = proseStyle,
                                 modifier = Modifier.weight(1f)
                             )
@@ -402,6 +449,7 @@ fun MarkdownText(
                             )
                             Text(
                                 text = styledMap[idx] ?: AnnotatedString(block.text),
+                                inlineContent = inlineLinkIcons,
                                 style = proseStyle,
                                 modifier = Modifier.weight(1f)
                             )
@@ -427,6 +475,7 @@ fun MarkdownText(
                             )
                             Text(
                                 text = styledMap[idx] ?: AnnotatedString(block.text),
+                                inlineContent = inlineLinkIcons,
                                 style = blockquoteStyle,
                                 modifier = Modifier.weight(1f)
                             )
@@ -460,6 +509,7 @@ fun MarkdownText(
                                 styledHeaders.forEach { h ->
                                     Text(
                                         text = h,
+                                        inlineContent = inlineLinkIcons,
                                         style = tableHeaderStyle,
                                         modifier = Modifier.width(120.dp)
                                     )
@@ -476,6 +526,7 @@ fun MarkdownText(
                                     r.forEach { cell ->
                                         Text(
                                             text = cell,
+                                            inlineContent = inlineLinkIcons,
                                             style = tableCellStyle,
                                             modifier = Modifier.width(120.dp)
                                         )
@@ -488,6 +539,7 @@ fun MarkdownText(
                     is MdBlock.Paragraph -> {
                         Text(
                             text = styledMap[idx] ?: AnnotatedString(block.text),
+                            inlineContent = inlineLinkIcons,
                             style = proseStyle
                         )
                     }
@@ -641,6 +693,60 @@ private fun highlightCode(code: String, isDark: Boolean): AnnotatedString {
     }
 }
 
+private const val INLINE_GITHUB_ICON_ID = "gh_octocat"
+private const val INLINE_EXT_LINK_ICON_ID = "ext_link"
+
+private fun isGitHubUrl(url: String): Boolean {
+    val low = url.lowercase()
+    return low.startsWith("https://github.com") ||
+        low.startsWith("http://github.com") ||
+        low.startsWith("https://www.github.com") ||
+        low.startsWith("https://gist.github.com")
+}
+
+private val GitHubOctocatIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "GitHubOctocat",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.White),
+            pathFillType = PathFillType.EvenOdd
+        ) {
+            moveTo(12f, 0.3f)
+            curveTo(5.37f, 0.3f, 0f, 5.67f, 0f, 12.3f)
+            curveTo(0f, 17.6f, 3.44f, 22.1f, 8.21f, 23.69f)
+            curveTo(8.81f, 23.8f, 9.03f, 23.43f, 9.03f, 23.11f)
+            curveTo(9.03f, 22.83f, 9.02f, 22.07f, 9.01f, 21.07f)
+            curveTo(5.67f, 21.79f, 4.97f, 19.46f, 4.97f, 19.46f)
+            curveTo(4.42f, 18.07f, 3.63f, 17.7f, 3.63f, 17.7f)
+            curveTo(2.55f, 16.96f, 3.72f, 16.97f, 3.72f, 16.97f)
+            curveTo(4.92f, 17.06f, 5.56f, 18.21f, 5.56f, 18.21f)
+            curveTo(6.63f, 20.04f, 8.36f, 19.51f, 9.05f, 19.2f)
+            curveTo(9.16f, 18.43f, 9.47f, 17.9f, 9.81f, 17.6f)
+            curveTo(7.15f, 17.3f, 4.34f, 16.27f, 4.34f, 11.67f)
+            curveTo(4.34f, 10.36f, 4.81f, 9.29f, 5.58f, 8.45f)
+            curveTo(5.46f, 8.15f, 5.04f, 6.92f, 5.7f, 5.27f)
+            curveTo(5.7f, 5.27f, 6.71f, 4.95f, 9f, 6.5f)
+            curveTo(9.96f, 6.23f, 10.98f, 6.1f, 12f, 6.09f)
+            curveTo(13.02f, 6.1f, 14.05f, 6.23f, 15f, 6.5f)
+            curveTo(17.29f, 4.95f, 18.3f, 5.27f, 18.3f, 5.27f)
+            curveTo(18.96f, 6.92f, 18.54f, 8.15f, 18.42f, 8.45f)
+            curveTo(19.19f, 9.29f, 19.66f, 10.36f, 19.66f, 11.67f)
+            curveTo(19.66f, 16.28f, 16.85f, 17.29f, 14.18f, 17.59f)
+            curveTo(14.61f, 17.96f, 14.99f, 18.69f, 14.99f, 19.81f)
+            curveTo(14.99f, 21.41f, 14.98f, 22.71f, 14.98f, 23.11f)
+            curveTo(14.98f, 23.43f, 15.2f, 23.81f, 15.8f, 23.69f)
+            curveTo(20.57f, 22.1f, 24f, 17.6f, 24f, 12.3f)
+            curveTo(24f, 5.67f, 18.63f, 0.3f, 12f, 0.3f)
+            close()
+        }
+    }.build()
+}
+
 private val BARE_URL_REGEX = Regex("https?://[^\\s<>()\\]]+")
 
 private fun buildStyledInline(
@@ -692,12 +798,15 @@ private fun AnnotatedString.Builder.appendStyledInline(
                             val linkStyle = TextLinkStyles(
                                 style = SpanStyle(
                                     color = linkColor,
-                                    fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal,
-                                    textDecoration = TextDecoration.Underline
+                                    fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal
                                 )
                             )
                             pushLink(LinkAnnotation.Url(url = target, styles = linkStyle))
+                            if (isGitHubUrl(target)) {
+                                appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                            }
                             append(label.replace("`", ""))
+                            appendInlineContent(INLINE_EXT_LINK_ICON_ID, "↗")
                             pop()
                         } else {
                             withStyle(SpanStyle(color = linkColor)) { append(label) }
@@ -791,19 +900,22 @@ private fun AnnotatedString.Builder.appendStyledInline(
                 }
             }
 
-            // Bare URL: https://... or http://...
+            // Bare URL: https://... or http://... (shows GitHub Octocat icon + external-link arrow like Antigravity Zin!)
             input.startsWith("https://", i) || input.startsWith("http://", i) -> {
                 val m = BARE_URL_REGEX.find(input, i)
                 if (m != null && m.range.first == i) {
                     val rawUrl = m.value.trimEnd('.', ',', ';', ':', ')', ']')
                     val linkStyle = TextLinkStyles(
                         style = SpanStyle(
-                            color = linkColor,
-                            textDecoration = TextDecoration.Underline
+                            color = linkColor
                         )
                     )
                     pushLink(LinkAnnotation.Url(url = rawUrl, styles = linkStyle))
+                    if (isGitHubUrl(rawUrl)) {
+                        appendInlineContent(INLINE_GITHUB_ICON_ID, "[GitHub]")
+                    }
                     append(rawUrl)
+                    appendInlineContent(INLINE_EXT_LINK_ICON_ID, "↗")
                     pop()
                     i += rawUrl.length
                 } else {
