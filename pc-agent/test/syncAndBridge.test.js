@@ -649,7 +649,7 @@ test('NativeTranscriptWatcher parses Antigravity steps/focus/activities and publ
   assert.equal(s.steps[0].done, true);
   assert.equal(s.steps[1].active, true);
   assert.equal(s.liveFocus, 'Pushing v1.11.0 to GitHub and publishing parallel release assets');
-  assert.ok(s.activities.some((a) => a.label === 'Ran commit, push main, and publish GitHub Release v1.11.0'));
+  assert.ok(s.activities.some((a) => a.label === 'Running commit, push main, and publish GitHub Release v1.11.0' && a.status === 'running'));
 
   // Verify DriveSyncEngine publishes live_sessions/index.json & session JSON
   const drive = new MockDriveClient();
@@ -742,7 +742,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 18);
+  assert.equal(hb.protocolVersion, 19);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 

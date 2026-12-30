@@ -59,6 +59,7 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,6 +115,7 @@ import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.RunningTaskItem
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.ThreadStatus
 import com.antigravity.control.data.model.ToolCallRecord
@@ -121,7 +123,9 @@ import com.antigravity.control.ui.components.ComposerBar
 import com.antigravity.control.ui.components.FourDotPulseGlyph
 import com.antigravity.control.ui.components.MarkdownText
 import com.antigravity.control.ui.components.ShimmerFocusText
+import com.antigravity.control.ui.components.StepProgressPieGlyph
 import com.antigravity.control.ui.components.formatLiveElapsed
+import com.antigravity.control.ui.components.formatWorkedDuration
 import com.antigravity.control.ui.theme.AgyColors
 import kotlinx.coroutines.delay
 
@@ -335,16 +339,18 @@ fun ThreadScreen(
                 )
             }
 
-            // Official Antigravity Desktop Live Progress Block (1:1 with Google Antigravity PC!):
-            // 1) Bordered Steps Checklist Card (`✓` done · `∷` animated 4-dot active · `○` pending)
-            // 2) Collapsible Activity Summary Row (`Ran commit, push main... >`)
-            // 3) Live Focus Line (`Pushing v1.11.0 to GitHub... 14s >`)
+            // Official Antigravity Zin Live Progress Block:
+            // - Finished background task notifications ("... finished ›")
+            // - Bordered Steps Checklist Card (shown while running/active; collapses to "Worked for Xm › ✓ N/N steps" once done!)
+            // - Live CLI execution line ("Running ... ›" / "Ran ... ›" with expandable dark CLI terminal drawer!)
+            // - Bottom "Working" / Live focus line + synced elapsed timer
             val isThreadRunning = thread.statusEnum() == ThreadStatus.RUNNING
-            val hasStepsToShow = thread.steps.isNotEmpty() && (isThreadRunning || thread.steps.any { it.isDone() })
-            val hasActivitiesToShow = thread.activities.isNotEmpty()
-            val hasFocusToShow = isThreadRunning && !thread.liveFocus.isNullOrBlank()
+            val hasActiveSteps = thread.steps.isNotEmpty() && isThreadRunning
+            val hasActivitiesToShow = isThreadRunning && thread.activities.isNotEmpty()
+            val hasFocusToShow = isThreadRunning
+            val hasRunningTasks = thread.runningTasks.isNotEmpty()
 
-            if (hasStepsToShow || hasActivitiesToShow || hasFocusToShow) {
+            if (hasActiveSteps || hasActivitiesToShow || hasFocusToShow) {
                 item(key = "live_official_progress") {
                     val syncedRunStartedAtMs = remember(
                         thread.isLiveNative,
@@ -358,12 +364,22 @@ fun ThreadScreen(
                         if (timerFresh) liveTimerState.liveRunStartedAtMs else thread.runStartedAtMs
                     }
                     OfficialAntigravityProgressBlock(
-                        steps = if (hasStepsToShow) thread.steps else emptyList(),
+                        steps = if (hasActiveSteps) thread.steps else emptyList(),
                         activities = thread.activities,
                         liveFocus = if (isThreadRunning) thread.liveFocus else null,
                         runStartedAtMs = syncedRunStartedAtMs,
                         serverClockOffsetMs = if (thread.isLiveNative) serverClockOffsetMs else 0L,
                         isRunning = isThreadRunning
+                    )
+                }
+            }
+
+            // Official Antigravity Zin "1 task running" / "2 tasks running" expandable CLI strip!
+            if (hasRunningTasks) {
+                item(key = "running_tasks_strip") {
+                    OfficialRunningTasksStrip(
+                        tasks = thread.runningTasks,
+                        serverClockOffsetMs = if (thread.isLiveNative) serverClockOffsetMs else 0L
                     )
                 }
             }
@@ -787,9 +803,15 @@ private fun MessageItemView(
                 }
             }
         } else {
-            // Grouped Tool Execution Summary — matches Antigravity Zin ("Explored files, ran commands ›")
-            if (message.toolCalls.isNotEmpty()) {
-                GroupedToolCallsRow(toolCalls = message.toolCalls)
+            // 1:1 Antigravity Zin turn header: "Worked for 43s ›" / "Worked for 14m ›  ◔ 4/5 steps"
+            // Tapping expands the CLI & tool call inspector!
+            if (message.workedDurationMs > 0L || message.toolCalls.isNotEmpty() || message.stepsTotal > 0) {
+                WorkedForTurnHeader(
+                    workedDurationMs = message.workedDurationMs,
+                    stepsDone = message.stepsDone,
+                    stepsTotal = message.stepsTotal,
+                    toolCalls = message.toolCalls
+                )
             }
 
             // Selectable Markdown reply (supports finger long-press word-by-word copy!)
@@ -856,48 +878,43 @@ private fun MessageItemView(
                 }
             }
 
-            // Official Antigravity Desktop assistant action bar: "[Copy]  [Regenerate]  5m ago"
+            // Official Antigravity Zin assistant action bar: "[Copy]  [Regenerate]  just now" (clean icon-only style)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.padding(top = 2.dp)
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(7.dp))
                         .clickable(onClick = onCopyFull)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
                 ) {
                     Icon(
                         Icons.Outlined.ContentCopy,
                         contentDescription = "Sao chép phản hồi",
-                        tint = cs.onSurfaceVariant,
+                        tint = cs.onSurfaceVariant.copy(alpha = 0.8f),
                         modifier = Modifier.size(14.dp)
                     )
-                    Text("Copy", fontSize = 11.sp, color = cs.onSurfaceVariant)
                 }
-                Row(
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(7.dp))
                         .clickable(onClick = onRegenerate)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Refresh,
                         contentDescription = "Chạy lại",
-                        tint = cs.onSurfaceVariant,
+                        tint = cs.onSurfaceVariant.copy(alpha = 0.8f),
                         modifier = Modifier.size(14.dp)
                     )
-                    Text("Chạy lại", fontSize = 11.sp, color = cs.onSurfaceVariant)
                 }
+                Spacer(Modifier.width(2.dp))
                 Text(
                     text = formatMessageAge(message.timestampMs),
                     style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant
+                    color = cs.onSurfaceVariant.copy(alpha = 0.78f)
                 )
             }
         }
@@ -926,11 +943,60 @@ private fun OfficialAntigravityProgressBlock(
 ) {
     val cs = MaterialTheme.colorScheme
     var activitiesExpanded by remember { mutableStateOf(false) }
+    var expandedTaskId by remember { mutableStateOf<String?>(null) }
+
+    val finishedTasks = remember(activities) {
+        activities.filter { it.kind == "task_finished" }.takeLast(3)
+    }
+    val nonTaskActivities = remember(activities) {
+        activities.filterNot { it.kind == "task_finished" }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 0. Finished Background Task Notifications above Steps Card ("Install Windows v1.21.0 ... finished ›")
+        finishedTasks.forEach { ft ->
+            val isOpen = expandedTaskId == ft.id
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { expandedTaskId = if (isOpen) null else ft.id }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = ft.label,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 13.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = if (isOpen) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (isOpen) {
+                    CliCommandTerminalCard(
+                        summary = ft.label,
+                        command = ft.command.ifBlank { ft.detail },
+                        output = ft.cliOutput,
+                        exitCode = ft.exitCode,
+                        isRunning = false
+                    )
+                }
+            }
+        }
+
         // 1. Bordered Steps Checklist Card
         if (steps.isNotEmpty()) {
             Column(
@@ -998,16 +1064,16 @@ private fun OfficialAntigravityProgressBlock(
             }
         }
 
-        // 2. Collapsible Activity Summary Line ("Ran commit, push main... >")
-        if (activities.isNotEmpty()) {
-            val latest = activities.last()
+        // 2. Live CLI / Activity Line right below Steps Card ("Running ... ›" / "Ran ... ›")
+        if (nonTaskActivities.isNotEmpty()) {
+            val latest = nonTaskActivities.last()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { activitiesExpanded = !activitiesExpanded }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -1023,7 +1089,7 @@ private fun OfficialAntigravityProgressBlock(
                             text = latest.label,
                             style = MaterialTheme.typography.bodyMedium,
                             fontSize = 13.sp,
-                            color = cs.onSurfaceVariant.copy(alpha = 0.88f),
+                            color = cs.onSurfaceVariant.copy(alpha = 0.86f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -1032,31 +1098,33 @@ private fun OfficialAntigravityProgressBlock(
                     Icon(
                         imageVector = if (activitiesExpanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = cs.onSurfaceVariant.copy(alpha = 0.75f),
+                        tint = cs.onSurfaceVariant.copy(alpha = 0.72f),
                         modifier = Modifier.size(16.dp)
                     )
-                    if (activities.size > 1 && !activitiesExpanded) {
-                        Text(
-                            text = "(${activities.size})",
-                            fontSize = 11.sp,
-                            color = cs.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
-                    }
                 }
 
                 if (activitiesExpanded) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(cs.surface.copy(alpha = 0.75f))
-                            .border(1.dp, cs.outline.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        activities.forEach { act ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        nonTaskActivities.takeLast(12).forEach { act ->
+                            if (act.kind == "command" || act.command.isNotBlank() || act.cliOutput.isNotBlank()) {
+                                CliCommandTerminalCard(
+                                    summary = act.label,
+                                    command = act.command.ifBlank { act.detail },
+                                    output = act.cliOutput,
+                                    exitCode = act.exitCode,
+                                    isRunning = isRunning && act.status == "running"
+                                )
+                            } else {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(cs.surface.copy(alpha = 0.65f))
+                                        .border(1.dp, cs.outline.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
@@ -1070,22 +1138,22 @@ private fun OfficialAntigravityProgressBlock(
                                             modifier = Modifier.size(12.dp)
                                         )
                                     }
-                                    Text(
-                                        text = act.label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (act.status == "running") cs.onSurface else cs.onSurfaceVariant
-                                    )
-                                }
-                                if (act.detail.isNotBlank()) {
-                                    SelectionContainer {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = act.detail.take(240),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 10.5.sp,
-                                            lineHeight = 14.sp,
-                                            color = cs.onSurfaceVariant.copy(alpha = 0.72f),
-                                            modifier = Modifier.padding(start = 19.dp)
+                                            text = act.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (act.status == "running") cs.onSurface else cs.onSurfaceVariant
                                         )
+                                        if (act.detail.isNotBlank()) {
+                                            Text(
+                                                text = act.detail.take(180),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.5.sp,
+                                                color = cs.onSurfaceVariant.copy(alpha = 0.65f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1095,15 +1163,13 @@ private fun OfficialAntigravityProgressBlock(
             }
         }
 
-        // 3. Live Focus Line ("Pushing v1.11.0 to GitHub and publishing parallel release assets   2m 18s")
-        val focusText = liveFocus?.takeIf { it.isNotBlank() }
-            ?: if (isRunning) steps.firstOrNull { it.isInProgress() }?.title else null
-
-        if (isRunning && !focusText.isNullOrBlank()) {
+        // 3. Bottom Live Focus / "Working" line matching Antigravity Zin!
+        if (isRunning) {
+            val focusText = liveFocus?.takeIf { it.isNotBlank() } ?: "Working"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1118,6 +1184,152 @@ private fun OfficialAntigravityProgressBlock(
                     serverClockOffsetMs = serverClockOffsetMs,
                     isRunning = isRunning
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Official Antigravity Zin dark CLI Terminal Card showing exact `$ command`, exit badge, and selectable stdout/stderr!
+ */
+@Composable
+private fun CliCommandTerminalCard(
+    summary: String,
+    command: String,
+    output: String,
+    exitCode: Int?,
+    isRunning: Boolean
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF0A0C10))
+            .border(1.dp, cs.outline.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (isRunning) {
+                FourDotPulseGlyph(color = cs.primary, size = 12.dp)
+            } else {
+                Icon(
+                    Icons.Outlined.Terminal,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFE5E9F0),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            when {
+                isRunning -> Text(
+                    text = "RUNNING",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.primary
+                )
+                exitCode != null -> Text(
+                    text = "exit $exitCode",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (exitCode == 0) AgyColors.ConnectedGreen else AgyColors.DangerRed
+                )
+            }
+        }
+        if (command.isNotBlank()) {
+            SelectionContainer {
+                Text(
+                    text = "$ $command",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = Color(0xFF93C5FD),
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (output.isNotBlank() && output != command) {
+            SelectionContainer {
+                Text(
+                    text = output.take(1000),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.5.sp,
+                    color = Color(0xFFB7C0CE)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Exact 1:1 reproduction of Antigravity Zin's "1 task running" / "2 tasks running" line below the turn summary.
+ */
+@Composable
+private fun OfficialRunningTasksStrip(
+    tasks: List<RunningTaskItem>,
+    serverClockOffsetMs: Long
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    val label = if (tasks.size == 1) "1 task running" else "${tasks.size} tasks running"
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 2.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FourDotPulseGlyph(color = cs.onSurfaceVariant, size = 12.dp)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 13.sp,
+                color = cs.onSurfaceVariant.copy(alpha = 0.88f)
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                tasks.forEach { t ->
+                    val elapsed = if (t.startedAtMs > 0L) {
+                        formatLiveElapsed(t.startedAtMs, System.currentTimeMillis() + serverClockOffsetMs)
+                    } else ""
+                    CliCommandTerminalCard(
+                        summary = if (elapsed.isNotBlank()) "${t.summary} · $elapsed" else t.summary,
+                        command = t.command,
+                        output = "",
+                        exitCode = null,
+                        isRunning = true
+                    )
+                }
             }
         }
     }
@@ -1278,108 +1490,146 @@ private fun OfficialQueuedMessagesCard(
 }
 
 /**
- * Groups completed tool calls into a single clean, borderless Antigravity-Zin-style collapsible line
- * (e.g. "Explored files, ran commands ›") instead of noisy individual green-checkmark pills!
+ * Exact 1:1 reproduction of Antigravity Zin's per-turn header above every assistant reply:
+ *   "Worked for 43s ›"
+ *   "Worked for 14m ›  ◔ 4/5 steps"
+ *   "Worked for 15m ›  ✓ 5/5 steps"
+ * Tapping expands the CLI terminal cards & file action list for that turn!
  */
 @Composable
-private fun GroupedToolCallsRow(toolCalls: List<ToolCallRecord>) {
+private fun WorkedForTurnHeader(
+    workedDurationMs: Long,
+    stepsDone: Int,
+    stepsTotal: Int,
+    toolCalls: List<ToolCallRecord>
+) {
     val cs = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
 
-    val summaryLabel = remember(toolCalls) {
-        if (toolCalls.size == 1) {
-            toolCalls.first().summary
-        } else {
-            val hasRead = toolCalls.any { it.name.contains("read", true) || it.summary.startsWith("Analyzed", true) }
-            val hasEdit = toolCalls.any { it.name.contains("edit", true) || it.name.contains("write", true) || it.summary.startsWith("Edited", true) || it.summary.startsWith("Created", true) }
-            val hasCmd = toolCalls.any { it.name.contains("command", true) || it.name.contains("shell", true) || it.summary.startsWith("Ran ", true) }
-            val parts = mutableListOf<String>()
-            if (hasRead) parts.add("Explored files")
-            if (hasEdit) parts.add("edited files")
-            if (hasCmd) parts.add("ran commands")
-            val base = if (parts.isNotEmpty()) {
-                parts.joinToString(", ").replaceFirstChar { it.uppercase() }
-            } else {
-                toolCalls.last().summary
-            }
-            "$base (${toolCalls.size})"
+    val primaryLabel = remember(workedDurationMs, toolCalls) {
+        val worked = formatWorkedDuration(workedDurationMs)
+        when {
+            worked.isNotBlank() -> worked
+            toolCalls.size == 1 -> toolCalls.first().summary
+            toolCalls.isNotEmpty() -> "Worked (${toolCalls.size} actions)"
+            else -> "Worked"
         }
     }
+    val canExpand = toolCalls.isNotEmpty()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 2.dp, vertical = 3.dp),
+                .clickable(enabled = canExpand) { expanded = !expanded }
+                .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
-                text = summaryLabel,
+                text = primaryLabel,
                 style = MaterialTheme.typography.bodySmall,
-                fontSize = 13.sp,
-                color = cs.onSurfaceVariant.copy(alpha = 0.85f),
+                fontSize = 12.5.sp,
+                color = cs.onSurfaceVariant.copy(alpha = 0.82f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                overflow = TextOverflow.Ellipsis
             )
-            Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = null,
-                tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(16.dp)
-            )
+            if (canExpand) {
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant.copy(alpha = 0.68f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            if (stepsTotal > 0) {
+                Spacer(Modifier.width(4.dp))
+                if (stepsDone >= stepsTotal) {
+                    Icon(
+                        Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else {
+                    StepProgressPieGlyph(
+                        done = stepsDone,
+                        total = stepsTotal,
+                        color = cs.onSurfaceVariant,
+                        size = 13.dp
+                    )
+                }
+                Text(
+                    text = "$stepsDone/$stepsTotal steps",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.sp,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.78f)
+                )
+            }
         }
 
-        if (expanded) {
+        if (expanded && toolCalls.isNotEmpty()) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(cs.surface.copy(alpha = 0.72f))
-                    .border(1.dp, cs.outline.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 toolCalls.forEach { tc ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    val isCli = tc.kind == "command" || tc.name == "run_command" || tc.command.isNotBlank() || tc.exitCode != null
+                    if (isCli) {
+                        CliCommandTerminalCard(
+                            summary = tc.summary,
+                            command = tc.command,
+                            output = tc.output,
+                            exitCode = tc.exitCode,
+                            isRunning = tc.status == "running"
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(cs.surface.copy(alpha = 0.68f))
+                                .border(1.dp, cs.outline.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = if (tc.status == "done") Icons.Outlined.CheckCircle else Icons.Outlined.Build,
-                                contentDescription = null,
-                                tint = when (tc.status) {
-                                    "done" -> cs.onSurfaceVariant.copy(alpha = 0.65f)
-                                    "denied" -> AgyColors.NeedsYouOrange
-                                    else -> cs.primary
-                                },
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = tc.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (tc.output.isNotBlank()) {
-                            SelectionContainer {
-                                Text(
-                                    text = tc.output.take(400),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 14.sp,
-                                    color = cs.onSurfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.padding(start = 18.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (tc.status == "done") Icons.Outlined.CheckCircle else Icons.Outlined.Build,
+                                    contentDescription = null,
+                                    tint = when (tc.status) {
+                                        "done" -> cs.onSurfaceVariant.copy(alpha = 0.65f)
+                                        "denied" -> AgyColors.NeedsYouOrange
+                                        else -> cs.primary
+                                    },
+                                    modifier = Modifier.size(12.dp)
                                 )
+                                Text(
+                                    text = tc.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (tc.output.isNotBlank()) {
+                                SelectionContainer {
+                                    Text(
+                                        text = tc.output.take(400),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                        color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier.padding(start = 18.dp)
+                                    )
+                                }
                             }
                         }
                     }

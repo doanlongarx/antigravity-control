@@ -363,8 +363,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.21.0',
-        protocolVersion: 18,
+        appVersion: '1.22.0',
+        protocolVersion: 19,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -386,7 +386,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.21.0',
+        appVersion: '1.22.0',
       });
       return;
     }
@@ -524,8 +524,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.21.0',
-          protocolVersion: 18,
+          appVersion: '1.22.0',
+          protocolVersion: 19,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -807,7 +807,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.21.0',
+          appVersion: '1.22.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);

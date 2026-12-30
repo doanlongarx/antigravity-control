@@ -180,14 +180,14 @@ async function initEngine() {
       nativeWindowTitle: desktopInjector?.getStatusSync?.().nativeWindowTitle || null,
       livePrefs: bridgeServer ? bridgeServer.getLivePrefs() : (config.livePrefs || {}),
       appVersion: pkg.version,
-      protocolVersion: 18,
+      protocolVersion: 19,
     }),
     onCommand: async (cmd) => {
       if (cmd.type === 'ping') {
         return {
           deviceName: config.deviceName,
           appVersion: pkg.version,
-          protocolVersion: 18,
+          protocolVersion: 19,
           nativeWindowOpen: Boolean(desktopInjector?.getStatusSync?.().nativeWindowOpen),
           rdpEnabled: Boolean(cachedRdpState?.enabled),
           tunnelUrl: internetTunnel?.tunnelUrl || null,

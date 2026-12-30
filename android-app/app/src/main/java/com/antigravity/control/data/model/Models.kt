@@ -149,9 +149,12 @@ data class StepItem(
 data class ActivityItem(
     val id: String,
     val label: String,
-    val kind: String = "tool", // command, read, edit, write, search, thinking, agent, tool
+    val kind: String = "tool", // command, task_finished, read, edit, write, search, thinking, agent, tool
     val status: String = "done", // running, done, error
-    val detail: String = ""
+    val detail: String = "",
+    val command: String = "",
+    val exitCode: Int? = null,
+    val cliOutput: String = ""
 )
 
 @Serializable
@@ -160,7 +163,18 @@ data class ToolCallRecord(
     val name: String,
     val summary: String,
     val output: String = "",
-    val status: String = "done" // running, waiting, done, denied, error
+    val status: String = "done", // running, waiting, done, denied, error
+    val kind: String = "tool",
+    val command: String = "",
+    val exitCode: Int? = null
+)
+
+@Serializable
+data class RunningTaskItem(
+    val id: String,
+    val summary: String,
+    val command: String = "",
+    val startedAtMs: Long = 0L
 )
 
 @Serializable
@@ -211,6 +225,9 @@ data class ChatMessage(
     val role: String, // user, assistant, system
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
+    val workedDurationMs: Long = 0L,
+    val stepsDone: Int = 0,
+    val stepsTotal: Int = 0,
     val toolCalls: List<ToolCallRecord> = emptyList(),
     val artifactPath: String? = null,
     val artifactTitle: String? = null,
@@ -255,6 +272,7 @@ data class ConversationThread(
     val messages: List<ChatMessage> = emptyList(),
     val steps: List<StepItem> = emptyList(),
     val activities: List<ActivityItem> = emptyList(),
+    val runningTasks: List<RunningTaskItem> = emptyList(),
     val pendingApproval: PendingApproval? = null
 ) {
     fun statusEnum(): ThreadStatus = runCatching { ThreadStatus.valueOf(status) }.getOrDefault(ThreadStatus.IDLE)

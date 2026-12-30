@@ -13,7 +13,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
@@ -115,6 +117,54 @@ fun ShimmerFocusText(
             alpha = 0.54f + 0.46f * wave
         }
     )
+}
+
+/**
+ * Exact 1:1 tiny circular progress pie glyph (`◔`) from Antigravity Zin (`Worked for 14m › ◔ 4/5 steps`).
+ */
+@Composable
+fun StepProgressPieGlyph(
+    done: Int,
+    total: Int,
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    val fraction = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+    Canvas(modifier = modifier.size(size)) {
+        val strokeW = this.size.minDimension * 0.13f
+        val inset = strokeW * 0.6f
+        val arcSize = Size(this.size.width - inset * 2f, this.size.height - inset * 2f)
+        drawArc(
+            color = color.copy(alpha = 0.45f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = arcSize,
+            style = Stroke(width = strokeW)
+        )
+        if (fraction > 0f) {
+            drawArc(
+                color = color.copy(alpha = 0.85f),
+                startAngle = -90f,
+                sweepAngle = 360f * fraction,
+                useCenter = true,
+                topLeft = Offset(inset + strokeW * 0.6f, inset + strokeW * 0.6f),
+                size = Size(arcSize.width - strokeW * 1.2f, arcSize.height - strokeW * 1.2f)
+            )
+        }
+    }
+}
+
+fun formatWorkedDuration(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val sec = (durationMs / 1000L).coerceAtLeast(1L)
+    return when {
+        sec < 60L -> "Worked for ${sec}s"
+        sec < 3600L -> "Worked for ${sec / 60L}m"
+        else -> "Worked for ${sec / 3600L}h ${(sec % 3600L) / 60L}m"
+    }
 }
 
 fun formatLiveElapsed(startedAtMs: Long, nowMs: Long): String {

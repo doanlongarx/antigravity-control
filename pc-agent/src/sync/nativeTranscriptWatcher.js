@@ -167,39 +167,49 @@ function describeToolCall(tc) {
         const lowerFirst = summary.charAt(0).toLowerCase() + summary.slice(1);
         return {
           kind: 'command',
+          summaryRaw: summary,
           label: `Ran ${lowerFirst}`,
+          runningLabel: `Running ${lowerFirst}`,
+          command: cmdFull.slice(0, 400),
           detail: cmdFull.slice(0, 320),
         };
       }
       const cmd = cmdFull.trim().slice(0, 52);
-      return { kind: 'command', label: `Ran ${cmd || 'command'}`, detail: cmdFull.slice(0, 320) };
+      return {
+        kind: 'command',
+        summaryRaw: cmd || 'command',
+        label: `Ran ${cmd || 'command'}`,
+        runningLabel: `Running ${cmd || 'command'}`,
+        command: cmdFull.slice(0, 400),
+        detail: cmdFull.slice(0, 320),
+      };
     }
     case 'read_file': {
       const fullPath = unwrapJsonArg(args.Path || args.path);
       const base = basenameSafe(fullPath);
-      return { kind: 'read', label: `Analyzed ${base || 'file'}`, detail: fullPath };
+      return { kind: 'read', summaryRaw: base || 'file', label: `Analyzed ${base || 'file'}`, detail: fullPath };
     }
     case 'edit_file': {
       const fullPath = unwrapJsonArg(args.Path || args.path);
       const base = basenameSafe(fullPath);
-      return { kind: 'edit', label: `Edited ${base || 'file'}`, detail: fullPath };
+      return { kind: 'edit', summaryRaw: base || 'file', label: `Edited ${base || 'file'}`, detail: fullPath };
     }
     case 'write_file': {
       const fullPath = unwrapJsonArg(args.Path || args.path);
       const base = basenameSafe(fullPath);
-      return { kind: 'write', label: `Created ${base || 'file'}`, detail: fullPath };
+      return { kind: 'write', summaryRaw: base || 'file', label: `Created ${base || 'file'}`, detail: fullPath };
     }
     case 'search_web': {
       const q = unwrapJsonArg(args.query);
-      return { kind: 'search', label: `Searched web: ${q.slice(0, 48)}`, detail: q };
+      return { kind: 'search', summaryRaw: q.slice(0, 48), label: `Searched web: ${q.slice(0, 48)}`, detail: q };
     }
     case 'invoke_subagent': {
       const role = unwrapJsonArg(args.Role || args.TypeName || 'subagent');
       const prompt = unwrapJsonArg(args.Prompt);
-      return { kind: 'agent', label: `Delegated to ${role}`, detail: prompt.slice(0, 200) };
+      return { kind: 'agent', summaryRaw: role, label: `Delegated to ${role}`, detail: prompt.slice(0, 200) };
     }
     case 'manage_task':
-      return { kind: 'command', label: `Managed task (${unwrapJsonArg(args.Action) || 'status'})`, detail: unwrapJsonArg(args.TaskId) };
+      return { kind: 'command', summaryRaw: `task (${unwrapJsonArg(args.Action) || 'status'})`, label: `Managed task (${unwrapJsonArg(args.Action) || 'status'})`, detail: unwrapJsonArg(args.TaskId) };
     default:
       return null;
   }
@@ -252,8 +262,11 @@ export function parseTranscriptText(conversationId, text, options = {}) {
   let latestType = '';
   let latestTsMs = mtimeMs;
   let runStartedAtMs = 0;
+  let segmentStartedAtMs = 0;
   let currentTurnActivities = [];
   let pendingToolCalls = [];
+  let pendingDispatchQueue = [];
+  const activeBgTasks = new Map(); // taskId -> { id, summary, command, startedAtMs }
   let hasActiveToolCallsAfterContent = false;
 
   for (const rawLine of lines) {
@@ -296,13 +309,57 @@ export function parseTranscriptText(conversationId, text, options = {}) {
         // Reset per-turn activity tracking on new user prompt
         currentTurnActivities = [];
         pendingToolCalls = [];
+        pendingDispatchQueue = [];
         runStartedAtMs = tsMs;
+        segmentStartedAtMs = tsMs;
         hasActiveToolCallsAfterContent = true;
       }
       continue;
     }
 
+    if (entry.type === 'SYSTEM_MESSAGE' && typeof entry.content === 'string') {
+      const sysText = entry.content;
+      const doneMatch = sysText.match(/Task id\s+"([^"]+)"\s+(finished with result|was canceled)/i);
+      if (doneMatch) {
+        const tid = doneMatch[1];
+        const wasCanceled = /canceled/i.test(doneMatch[2]);
+        const bg = activeBgTasks.get(tid);
+        activeBgTasks.delete(tid);
+        const exitMatch = sysText.match(/Command exited with code\s+(-?\d+)/i);
+        const exitCode = exitMatch ? Number(exitMatch[1]) : null;
+        const outMatch = sysText.match(/Command output:\s*([\s\S]*?)(?:\nLog:|$)/i);
+        const cliOut = outMatch ? outMatch[1].trim().slice(0, 1200) : '';
+        const summary = bg?.summary || `Task ${tid.split('/').pop() || tid}`;
+        const finishedAct = {
+          id: `bgdone-${entry.step_index ?? currentTurnActivities.length}`,
+          kind: 'task_finished',
+          label: wasCanceled ? `${summary} canceled` : `${summary} finished`,
+          status: (exitCode !== null && exitCode !== 0) ? 'error' : 'done',
+          detail: bg?.command || '',
+          command: bg?.command || '',
+          exitCode,
+          cliOutput: cliOut,
+        };
+        currentTurnActivities.push(finishedAct);
+        pendingToolCalls.push({
+          id: finishedAct.id,
+          name: 'run_command',
+          kind: 'command',
+          summary: finishedAct.label,
+          command: bg?.command || '',
+          output: cliOut || bg?.command || '',
+          exitCode,
+          status: finishedAct.status,
+        });
+      }
+      if (!segmentStartedAtMs) segmentStartedAtMs = tsMs;
+      continue;
+    }
+
     if (entry.source === 'MODEL' && entry.type === 'PLANNER_RESPONSE') {
+      if (!segmentStartedAtMs) segmentStartedAtMs = tsMs;
+      if (!runStartedAtMs) runStartedAtMs = tsMs;
+
       if (entry.model) {
         const parsed = parseModelAndEffort(entry.model);
         model = parsed.model;
@@ -320,6 +377,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
         });
       }
 
+      pendingDispatchQueue = [];
       const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
       for (let idx = 0; idx < calls.length; idx++) {
         const tc = calls[idx];
@@ -351,11 +409,13 @@ export function parseTranscriptText(conversationId, text, options = {}) {
           } catch {
             // ignore malformed steps JSON
           }
+          pendingDispatchQueue.push(null);
           continue;
         }
 
         if (tcName === 'update_focus' && args.focus) {
           liveFocus = unwrapJsonArg(args.focus).trim();
+          pendingDispatchQueue.push(null);
           continue;
         }
 
@@ -367,29 +427,52 @@ export function parseTranscriptText(conversationId, text, options = {}) {
             label: desc.label,
             status: 'done',
             detail: desc.detail,
+            command: desc.command || '',
+            exitCode: null,
+            cliOutput: '',
           };
-          currentTurnActivities.push(act);
-          pendingToolCalls.push({
+          const tcRec = {
             id: act.id,
             name: tcName,
+            kind: desc.kind,
             summary: desc.label,
+            command: desc.command || '',
             output: desc.detail,
+            exitCode: null,
             status: 'done',
+          };
+          currentTurnActivities.push(act);
+          pendingToolCalls.push(tcRec);
+          pendingDispatchQueue.push({
+            name: tcName,
+            desc,
+            act,
+            tcRec,
+            tsMs,
           });
+        } else {
+          pendingDispatchQueue.push(null);
         }
       }
 
       const contentText = typeof entry.content === 'string' ? entry.content.trim() : '';
       if (contentText) {
+        const workedMs = segmentStartedAtMs > 0 ? Math.max(1000, tsMs - segmentStartedAtMs) : 0;
+        const stepsDone = steps.filter((s) => s.done).length;
+        const stepsTotal = steps.length;
         messages.push({
           id: `a-${entry.step_index ?? messages.length}-${messages.length}`,
           role: 'assistant',
           text: contentText.slice(0, 32000),
           timestampMs: tsMs,
-          toolCalls: pendingToolCalls.slice(-10),
+          workedDurationMs: workedMs,
+          stepsDone,
+          stepsTotal,
+          toolCalls: pendingToolCalls.slice(-16),
           attachmentLabels: [],
         });
         pendingToolCalls = [];
+        segmentStartedAtMs = 0;
       }
 
       // If this planner response had tool calls, the turn is still working; if it had ONLY content (no tool calls), the turn finished!
@@ -403,9 +486,54 @@ export function parseTranscriptText(conversationId, text, options = {}) {
       continue;
     }
 
-    if (entry.type === 'GENERIC' && entry.status === 'RUNNING') {
-      if (currentTurnActivities.length > 0) {
-        currentTurnActivities[currentTurnActivities.length - 1].status = 'running';
+    if (entry.type === 'GENERIC') {
+      const dispatched = pendingDispatchQueue.length > 0 ? pendingDispatchQueue.shift() : null;
+      const rawOut = typeof entry.content === 'string' ? entry.content.trim() : '';
+      const exitCode = Number.isFinite(Number(entry.exit_code)) ? Number(entry.exit_code) : null;
+
+      if (dispatched && dispatched.act && dispatched.tcRec) {
+        const { desc, act, tcRec } = dispatched;
+        if (entry.status === 'RUNNING') {
+          act.status = 'running';
+          tcRec.status = 'running';
+          if (desc.runningLabel) {
+            act.label = desc.runningLabel;
+            tcRec.summary = desc.runningLabel;
+          }
+        } else {
+          const isErr = exitCode !== null && exitCode !== 0;
+          act.status = isErr ? 'error' : 'done';
+          tcRec.status = act.status;
+          act.label = desc.label;
+          tcRec.summary = desc.label;
+        }
+        if (exitCode !== null) {
+          act.exitCode = exitCode;
+          tcRec.exitCode = exitCode;
+        }
+        if (rawOut) {
+          const trimmedOut = rawOut.slice(0, 1200);
+          act.cliOutput = trimmedOut;
+          tcRec.output = trimmedOut;
+        }
+
+        // Detect background task launch ("Tool is running as a background task with task id: ...")
+        const bgMatch = rawOut.match(/background task with task id:\s*([^\r\n]+)/i);
+        if (bgMatch) {
+          const tid = bgMatch[1].trim();
+          activeBgTasks.set(tid, {
+            id: tid,
+            summary: desc.summaryRaw || desc.label,
+            command: desc.command || '',
+            startedAtMs: tsMs,
+          });
+        }
+      } else if (entry.status === 'RUNNING' && currentTurnActivities.length > 0) {
+        const lastAct = currentTurnActivities[currentTurnActivities.length - 1];
+        lastAct.status = 'running';
+        if (lastAct.kind === 'command' && lastAct.label.startsWith('Ran ')) {
+          lastAct.label = 'Running ' + lastAct.label.slice(4);
+        }
       }
     }
   }
@@ -420,12 +548,18 @@ export function parseTranscriptText(conversationId, text, options = {}) {
   // If not running anymore, make sure no activity stays marked 'running'
   const finalActivities = currentTurnActivities.slice(-MAX_ACTIVITIES_PER_SESSION).map((a) => ({
     ...a,
-    status: isRunning ? a.status : 'done',
+    status: isRunning ? a.status : (a.status === 'running' ? 'done' : a.status),
   }));
 
   const finalSteps = isRunning
     ? steps
     : steps.map((s) => (s.active ? { ...s, active: false } : s));
+
+  // Prune stale background tasks (> 25 min old) when session is idle
+  const nowCheck = Date.now();
+  const runningTasks = Array.from(activeBgTasks.values())
+    .filter((t) => (nowCheck - (t.startedAtMs || 0)) < 25 * 60_000)
+    .slice(-6);
 
   const title = lastUserTitle || `Antigravity PC · ${conversationId.slice(0, 8)}`;
 
@@ -450,6 +584,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
     sourceKind: 'pc_native',
     steps: finalSteps,
     activities: finalActivities,
+    runningTasks,
     messages: messages.slice(-MAX_MESSAGES_PER_SESSION),
   };
 }

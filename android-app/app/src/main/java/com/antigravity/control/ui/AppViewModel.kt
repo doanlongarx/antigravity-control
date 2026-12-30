@@ -223,6 +223,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 messages = if (incoming.messages.isNotEmpty()) incoming.messages else (existing?.messages ?: emptyList()),
                 steps = if (incoming.steps.isNotEmpty()) incoming.steps else (existing?.steps ?: emptyList()),
                 activities = if (incoming.activities.isNotEmpty()) incoming.activities else (existing?.activities ?: emptyList()),
+                runningTasks = incoming.runningTasks,
                 isLiveNative = true,
                 sourceKind = "pc_native"
             )
