@@ -361,6 +361,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onSessionUpdate: (ConversationThread) -> Unit,
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
         onLiveDraftUpdate: (text: String, cursorStart: Int, cursorEnd: Int, chips: List<ComposerLinkChip>, source: String) -> Unit = { _, _, _, _, _ -> },
+        onLiveDraftCleared: () -> Unit = {},
         onLiveDraftAttachmentsUpdate: (List<RemoteDraftAttachment>) -> Unit = {},
         onQueuedMessagesUpdate: (List<QueuedMessageItem>) -> Unit = {},
         onQueuedMessageAck: (action: String, index: Int, text: String, ok: Boolean, error: String?) -> Unit = { _, _, _, _, _ -> },
@@ -464,7 +465,12 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                                 runCatching { json.decodeFromJsonElement<ComposerLinkChip>(elem) }.getOrNull()
                             }.orEmpty()
                             val src = obj["source"]?.jsonPrimitive?.content ?: "pc"
-                            onLiveDraftUpdate(draftText, cStart, cEnd, chips, src)
+                            val cleared = obj["cleared"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+                            if (cleared && draftText.isEmpty()) {
+                                onLiveDraftCleared()
+                            } else {
+                                onLiveDraftUpdate(draftText, cStart, cEnd, chips, src)
+                            }
                         }
                         "live_draft_attachments_update" -> {
                             val arr = obj["attachments"]?.jsonArray

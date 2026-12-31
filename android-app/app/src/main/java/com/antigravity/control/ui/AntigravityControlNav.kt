@@ -145,6 +145,16 @@ fun AntigravityControlRoot(
         }
     }
 
+    // Instant PC submit-clear: when Antigravity Zin sends the prompt, clear Android composer immediately (bypass 2.6s typing guard!)
+    LaunchedEffect(ui.remoteLiveDraftClearSeq) {
+        if (ui.remoteLiveDraftClearSeq > 0L) {
+            if (composerValue.text.isNotEmpty()) {
+                composerValue = TextFieldValue("")
+                lastLocalTypeAtMs = 0L
+            }
+        }
+    }
+
     // Real-time 2-way typing + exact text cursor mirror: PC Antigravity zin -> Android ComposerBar!
     // STRICT ANTI-OVERWRITE GUARD: never disturb active typing or Vietnamese Telex/VNI IME composition!
     LaunchedEffect(ui.remoteLiveDraftSeq) {

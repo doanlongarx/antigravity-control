@@ -103,6 +103,7 @@ data class UiState(
     val remoteLiveDraftCursorEnd: Int = 0,
     val remoteLiveDraftChips: List<ComposerLinkChip> = emptyList(),
     val remoteLiveDraftSeq: Long = 0L,
+    val remoteLiveDraftClearSeq: Long = 0L,
     val driveSearchResults: List<DriveSearchItem> = emptyList(),
     val isSearchingDriveFiles: Boolean = false,
     val resolvedDriveLabels: Map<String, String> = emptyMap(),
@@ -343,6 +344,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
                 applyRemoteLiveDraft(draftText, cStart, cEnd, chips, source)
             },
+            onLiveDraftCleared = {
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
+                forceClearComposerFromPc()
+            },
             onLiveDraftAttachmentsUpdate = { atts ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
                 _ui.update { it.copy(remoteDraftAttachments = atts) }
@@ -355,6 +360,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     queued.filterNot { it.text.trim() == lastRemovedQueuedText?.trim() }
                 } else queued
                 _ui.update { it.copy(queuedMessages = filtered) }
+                // If PC just queued the exact text sitting in our composer (user hit Enter on Antigravity Zin), clear Android composer too!
+                val pending = lastSentDraftText?.trim().orEmpty()
+                if (pending.isNotEmpty() && filtered.any { it.text.trim() == pending }) {
+                    forceClearComposerFromPc()
+                }
             },
             onQueuedMessageAck = { action, _, _, ok, error ->
                 if (!ok) {
@@ -528,6 +538,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (settings.value.isDriveSignedIn()) {
                 app.driveSyncManager.pushLivePrefs(payload)
             }
+        }
+    }
+
+    private fun forceClearComposerFromPc() {
+        lastSentDraftText = ""
+        lastSentDraftCursorStart = 0
+        lastSentDraftCursorEnd = 0
+        lastSentDraftMs = 0L
+        draftSendJob?.cancel()
+        _ui.update { cur ->
+            cur.copy(
+                remoteLiveDraft = "",
+                remoteLiveDraftCursorStart = 0,
+                remoteLiveDraftCursorEnd = 0,
+                remoteLiveDraftChips = emptyList(),
+                remoteLiveDraftSeq = cur.remoteLiveDraftSeq + 1L,
+                remoteLiveDraftClearSeq = cur.remoteLiveDraftClearSeq + 1L
+            )
         }
     }
 

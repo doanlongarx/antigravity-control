@@ -135,6 +135,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.pendingDraftPayload = null;
     this.draftInFlight = false;
     this.suppressPcDraftUntilMs = 0;
+    this.lastSetDraftAtMs = 0;
     this.restartTimer = null;
     this.tempScriptPath = null;
   }
@@ -198,7 +199,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1283.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1291.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -269,9 +270,15 @@ export class AntigravityDesktopInjector extends EventEmitter {
       return;
     }
     if (msg.event === 'pc_draft_fast') {
-      // Never bounce stale PC drafts back to Android while Android is actively typing!
-      if (Date.now() < this.suppressPcDraftUntilMs) return;
       const nextDraft = String(msg.draft ?? '');
+      const isSubmitClear = Boolean(msg.draftCleared) || (
+        nextDraft.trim().length === 0 &&
+        this.lastDraft.trim().length > 0 &&
+        (Date.now() - this.lastSetDraftAtMs) >= 450
+      );
+      // Never bounce stale PC drafts back to Android while Android is actively typing — EXCEPT genuine PC submit-clear!
+      if (!isSubmitClear && Date.now() < this.suppressPcDraftUntilMs) return;
+      if (isSubmitClear) this.suppressPcDraftUntilMs = 0;
       const nextCStart = Number.isFinite(Number(msg.draftCursorStart))
         ? Math.max(0, Math.min(nextDraft.length, Number(msg.draftCursorStart)))
         : nextDraft.length;
@@ -290,8 +297,9 @@ export class AntigravityDesktopInjector extends EventEmitter {
       const nextChipsSig = nextChips.map((c) => `${c.provider}:${c.label}:${c.url}`).join(';');
       if (
         !msg.draftSuppressed &&
-        Date.now() >= this.suppressPcDraftUntilMs &&
+        (isSubmitClear || Date.now() >= this.suppressPcDraftUntilMs) &&
         (
+          isSubmitClear ||
           nextDraft !== this.lastDraft ||
           nextCStart !== this.lastDraftCursorStart ||
           nextCEnd !== this.lastDraftCursorEnd ||
@@ -310,6 +318,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
           cursorStart: nextCStart,
           cursorEnd: nextCEnd,
           chips: nextChips,
+          cleared: isSubmitClear,
           source: 'pc',
           updatedAtMs: this.lastDraftUpdatedAtMs,
           conversationTitle: this.lastConversationTitle || null,
@@ -344,10 +353,17 @@ export class AntigravityDesktopInjector extends EventEmitter {
           }))
         : [];
       const nextChipsSig = nextChips.map((c) => `${c.provider}:${c.label}:${c.url}`).join(';');
+      const isSubmitClear = Boolean(msg.draftCleared) || (
+        nextDraft.trim().length === 0 &&
+        this.lastDraft.trim().length > 0 &&
+        (Date.now() - this.lastSetDraftAtMs) >= 450
+      );
+      if (isSubmitClear) this.suppressPcDraftUntilMs = 0;
       if (
         !msg.draftSuppressed &&
-        Date.now() >= this.suppressPcDraftUntilMs &&
+        (isSubmitClear || Date.now() >= this.suppressPcDraftUntilMs) &&
         (
+          isSubmitClear ||
           nextDraft !== this.lastDraft ||
           nextCStart !== this.lastDraftCursorStart ||
           nextCEnd !== this.lastDraftCursorEnd ||
@@ -366,6 +382,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
           cursorStart: nextCStart,
           cursorEnd: nextCEnd,
           chips: nextChips,
+          cleared: isSubmitClear,
           source: 'pc',
           updatedAtMs: this.lastDraftUpdatedAtMs,
           conversationTitle: msg.conversationTitle || this.lastConversationTitle || null,
@@ -544,8 +561,9 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.lastDraftSource = 'android';
     this.lastDraftProject = project || null;
     this.lastDraftUpdatedAtMs = Math.round(Number(updatedAtMs) || Date.now());
+    this.lastSetDraftAtMs = Date.now();
     // Immediately block PC->Android draft echoes for 2.4s so Android typing is NEVER overwritten!
-    this.suppressPcDraftUntilMs = Date.now() + 2400;
+    this.suppressPcDraftUntilMs = this.lastSetDraftAtMs + 2400;
 
     if (!pushToNative || !this.isDirectInjectEnabled() || process.platform !== 'win32') return;
     this.pendingDraftPayload = { text: clean, cursorStart: cStart, cursorEnd: cEnd };

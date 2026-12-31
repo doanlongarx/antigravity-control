@@ -1,4 +1,4 @@
-﻿# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
+# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
 # Communicates via UTF-8 NDJSON on stdin (commands from Node) and stdout (live PC events + command replies).
 
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -1611,6 +1611,8 @@ $lastSidebarPollMs = 0
 $lastFullPollMs = 0
 $lastInjectedDraft = $null
 $lastInjectedCursor = ""
+$lastSetDraftAtMs = 0
+$prevRealDraft = ""
 $suppressPcDraftUntilMs = 0
 $suppressReviewUntilMs = 0
 $suppressQueueUntilMs = 0
@@ -1658,8 +1660,9 @@ while ($running) {
           $lastInjectedDraft = $txt
           $lastInjectedCursor = "$cStart`:$cEnd"
           $lastDraftOnlySig = "$txt|$cStart`:$cEnd|"
+          $lastSetDraftAtMs = Get-NowMs
           # Hard suppression window so stale PC reads NEVER bounce back and overwrite active Android typing!
-          $suppressPcDraftUntilMs = (Get-NowMs) + 2200
+          $suppressPcDraftUntilMs = $lastSetDraftAtMs + 2200
           $res = Set-ComposerText $txt $true $cStart $cEnd $false $false
         }
         "submit_prompt" {
@@ -1784,8 +1787,20 @@ while ($running) {
     $attSig = if ($null -ne $snap.draftAttachments -and $snap.draftAttachments.Count -gt 0) {
       ($snap.draftAttachments | ForEach-Object { "$($_.id):$($_.name):$(([string]$_.thumbBase64).Length)" }) -join ","
     } else { "" }
-    $lastDraftOnlySig = "$($snap.draft)|$curKey|$chipSig"
+    $realDraft = [string]$snap.draft
+    $draftClearedByPc = $false
     $inDraftSuppress = ($now -lt $suppressPcDraftUntilMs)
+    # Detect genuine submit-clear on Antigravity Zin EVEN during the 2.2s suppression window!
+    if ($inDraftSuppress -and $null -ne $lastInjectedDraft -and $lastInjectedDraft.Trim().Length -gt 0 -and ($now - $lastSetDraftAtMs) -ge 450 -and $realDraft.Trim().Length -eq 0) {
+      $suppressPcDraftUntilMs = 0
+      $lastInjectedDraft = ""
+      $inDraftSuppress = $false
+      $draftClearedByPc = $true
+    } elseif (-not $inDraftSuppress -and $prevRealDraft.Trim().Length -gt 0 -and $realDraft.Trim().Length -eq 0) {
+      $draftClearedByPc = $true
+    }
+    if (-not $inDraftSuppress) { $prevRealDraft = $realDraft }
+    $lastDraftOnlySig = "$realDraft|$curKey|$chipSig"
     if ($inDraftSuppress) {
       $emitDraft = if ($null -ne $lastInjectedDraft) { $lastInjectedDraft } else { $snap.draft }
       $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$fcSig|$attSig|$emitDraft|$lastInjectedCursor|$chipSig"
@@ -1835,6 +1850,7 @@ while ($running) {
           draftChips = $snap.draftChips
           draftAttachments = $snap.draftAttachments
           draftSuppressed = $false
+          draftCleared = $draftClearedByPc
           modelText = $snap.modelText
           permissionText = $snap.permissionText
           conversationTitle = $snap.conversationTitle
@@ -1852,24 +1868,44 @@ while ($running) {
         Emit-Json $payload
       }
     }
-  } elseif (-not $hasQueued -and $script:msgInput -ne $null -and ($now -ge $suppressPcDraftUntilMs) -and ($now - $lastPollMs) -ge 90) {
-    $lastPollMs = $now
-    $st = Read-MessageInputState
-    if ($null -ne $st) {
-      $curKey = "$($st.cursorStart):$($st.cursorEnd)"
-      $chipSig = if ($null -ne $st.chips -and $st.chips.Count -gt 0) {
-        ($st.chips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
-      } else { "" }
-      $dSig = "$($st.text)|$curKey|$chipSig"
-      if ($dSig -ne $lastDraftOnlySig) {
-        $lastDraftOnlySig = $dSig
-        Emit-Json @{
-          event = "pc_draft_fast"
-          ts = $now
-          draft = $st.text
-          draftCursorStart = $st.cursorStart
-          draftCursorEnd = $st.cursorEnd
-          draftChips = $st.chips
+  } elseif (-not $hasQueued -and $script:msgInput -ne $null -and ($now - $lastPollMs) -ge 90) {
+    $inFastSuppress = ($now -lt $suppressPcDraftUntilMs)
+    # During suppression, still allow fast detection of a genuine PC submit-clear after 450ms!
+    if (-not $inFastSuppress -or ($null -ne $lastInjectedDraft -and $lastInjectedDraft.Trim().Length -gt 0 -and ($now - $lastSetDraftAtMs) -ge 450)) {
+      $lastPollMs = $now
+      $st = Read-MessageInputState
+      if ($null -ne $st) {
+        $fastText = [string]$st.text
+        $fastCleared = $false
+        if ($inFastSuppress) {
+          if ($fastText.Trim().Length -eq 0) {
+            $suppressPcDraftUntilMs = 0
+            $lastInjectedDraft = ""
+            $fastCleared = $true
+            $inFastSuppress = $false
+          }
+        } elseif ($prevRealDraft.Trim().Length -gt 0 -and $fastText.Trim().Length -eq 0) {
+          $fastCleared = $true
+        }
+        if (-not $inFastSuppress) {
+          $prevRealDraft = $fastText
+          $curKey = "$($st.cursorStart):$($st.cursorEnd)"
+          $chipSig = if ($null -ne $st.chips -and $st.chips.Count -gt 0) {
+            ($st.chips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
+          } else { "" }
+          $dSig = "$fastText|$curKey|$chipSig"
+          if ($fastCleared -or $dSig -ne $lastDraftOnlySig) {
+            $lastDraftOnlySig = $dSig
+            Emit-Json @{
+              event = "pc_draft_fast"
+              ts = $now
+              draft = $fastText
+              draftCursorStart = $st.cursorStart
+              draftCursorEnd = $st.cursorEnd
+              draftChips = $st.chips
+              draftCleared = $fastCleared
+            }
+          }
         }
       }
     }
