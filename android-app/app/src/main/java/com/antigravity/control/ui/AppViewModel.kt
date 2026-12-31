@@ -154,6 +154,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val finishedResetJobs = mutableMapOf<String, Job>()
     private val stoppedResetJobs = mutableMapOf<String, Job>()
     private var lastFailedAttachments: List<ComposerAttachment> = emptyList()
+    @Volatile private var reviewDismissedLockUntilMs: Long = 0L
+    @Volatile private var lastAppliedReviewTimestampMs: Long = 0L
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -349,8 +351,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
             onPendingChangesUpdate = { pending ->
-                lastLiveMirrorPacketMs = System.currentTimeMillis()
-                _ui.update { it.copy(pendingReviewChanges = pending) }
+                val now = System.currentTimeMillis()
+                lastLiveMirrorPacketMs = now
+                val hasItems = pending.hasAcceptAll || pending.hasRejectAll || pending.files.isNotEmpty()
+                // Anti-flicker lock: drop stale polling re-emissions right after Accept all / Reject all!
+                if (hasItems && now < reviewDismissedLockUntilMs) return@connectLiveMirror
+                // Drop out-of-order older snapshots
+                if (pending.updatedAtMs > 0L && pending.updatedAtMs < lastAppliedReviewTimestampMs) return@connectLiveMirror
+                if (pending.updatedAtMs > 0L) lastAppliedReviewTimestampMs = pending.updatedAtMs
+                _ui.update { cur ->
+                    val curP = cur.pendingReviewChanges
+                    if (curP.hasAcceptAll == pending.hasAcceptAll &&
+                        curP.hasRejectAll == pending.hasRejectAll &&
+                        curP.headerText == pending.headerText &&
+                        curP.files == pending.files
+                    ) cur
+                    else cur.copy(pendingReviewChanges = pending)
+                }
             },
             onQuotaUpdate = { rawQuotaJson ->
                 val remoteInterval = app.quotaRepository.ingestQuotaSnapshotJson(rawQuotaJson)
@@ -576,16 +593,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendReviewChangesAction(action: String, projectName: String?) {
+    fun finalizeClearReviewDock() {
+        reviewDismissedLockUntilMs = System.currentTimeMillis() + 6000L
+        lastAppliedReviewTimestampMs = System.currentTimeMillis()
+        _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges(), currentDiffs = emptyList()) }
+    }
+
+    fun sendReviewChangesAction(action: String, projectName: String?, clearLocalImmediately: Boolean = true) {
+        val isResolveAll = action == "accept_all" || action == "reject_all"
+        if (isResolveAll) {
+            // Immediately lock out stale PC polls & out-of-order snapshots (single pass, zero flicker!)
+            reviewDismissedLockUntilMs = System.currentTimeMillis() + 6000L
+            lastAppliedReviewTimestampMs = System.currentTimeMillis()
+        }
         val ws = liveMirrorSocket
         if (ws != null) {
             ws.send(app.desktopBridgeClient.buildReviewChangesActionWsPayload(action, projectName))
-            _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges()) }
+            if (clearLocalImmediately) {
+                _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges(), currentDiffs = emptyList()) }
+            }
             showMessage(if (action == "accept_all") "Đã gửi Accept all trực tiếp lên Antigravity zin!" else "Đã gửi Reject all lên Antigravity zin!")
             return
         }
         val onlineDuoPc = settings.value.pairedComputers.firstOrNull { it.isOnline && it.isDuoRelayActive }
         if (onlineDuoPc != null) {
+            if (clearLocalImmediately) {
+                _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges(), currentDiffs = emptyList()) }
+            }
             viewModelScope.launch {
                 val res = app.duoRelayClient.sendEncryptedCommand(
                     onlineDuoPc,
@@ -597,7 +631,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     timeoutMs = 8000L
                 )
                 if (res != null && res["ok"]?.jsonPrimitive?.content == "true") {
-                    _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges()) }
                     showMessage(if (action == "accept_all") "Đã gửi Accept all qua DUO Internet Relay!" else "Đã gửi Reject all qua DUO Internet Relay!")
                 } else {
                     showMessage("Không tìm thấy nút ${if (action == "accept_all") "Accept all" else "Reject all"} trên Antigravity zin.")
@@ -609,13 +642,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!projectName.isNullOrBlank()) {
             if (action == "accept_all") {
                 pushProjectToDrive(projectName)
-                _ui.update { it.copy(currentDiffs = emptyList(), pendingReviewChanges = PendingReviewChanges()) }
+                if (clearLocalImmediately) {
+                    _ui.update { it.copy(currentDiffs = emptyList(), pendingReviewChanges = PendingReviewChanges()) }
+                }
             } else if (action == "reject_all") {
                 val diffs = _ui.value.currentDiffs
                 diffs.forEach { d -> runCatching { app.workspaceStorage.revertFile(projectName, d.path) } }
                 refreshLocalProjects()
-                loadProjectDiffs(projectName)
-                _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges()) }
+                if (clearLocalImmediately) {
+                    _ui.update { it.copy(currentDiffs = emptyList(), pendingReviewChanges = PendingReviewChanges()) }
+                }
                 showMessage("Đã hoàn tác toàn bộ thay đổi cục bộ ($projectName)")
             }
         }

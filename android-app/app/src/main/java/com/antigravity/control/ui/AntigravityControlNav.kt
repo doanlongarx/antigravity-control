@@ -705,10 +705,13 @@ private fun SecondaryPaneContent(
                     pendingReviewChanges = ui.pendingReviewChanges,
                     localProjectDiffs = if (!thread.projectName.isNullOrBlank()) ui.currentDiffs else emptyList(),
                     onAcceptAllChanges = {
-                        viewModel.sendReviewChangesAction("accept_all", ui.pendingReviewChanges.projectName ?: thread.projectName)
+                        viewModel.sendReviewChangesAction("accept_all", ui.pendingReviewChanges.projectName ?: thread.projectName, clearLocalImmediately = false)
                     },
                     onRejectAllChanges = {
-                        viewModel.sendReviewChangesAction("reject_all", ui.pendingReviewChanges.projectName ?: thread.projectName)
+                        viewModel.sendReviewChangesAction("reject_all", ui.pendingReviewChanges.projectName ?: thread.projectName, clearLocalImmediately = false)
+                    },
+                    onReviewDockDismissed = {
+                        viewModel.finalizeClearReviewDock()
                     },
                     getCachedBitmap = { att -> viewModel.getCachedAttachmentBitmap(att) },
                     onLoadAttachmentBitmap = { att -> viewModel.loadAttachmentBitmap(att) },

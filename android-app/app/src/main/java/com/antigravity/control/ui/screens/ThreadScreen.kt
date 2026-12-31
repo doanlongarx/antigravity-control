@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -103,6 +104,11 @@ import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.ai.ApprovalDecision
 import com.antigravity.control.data.model.ActivityItem
 import com.antigravity.control.data.model.ChatMessage
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.runtime.mutableIntStateOf
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ComposerLinkChip
 import com.antigravity.control.data.model.ComposerStatusState
@@ -179,6 +185,7 @@ fun ThreadScreen(
     localProjectDiffs: List<DiffFile> = emptyList(),
     onAcceptAllChanges: () -> Unit = {},
     onRejectAllChanges: () -> Unit = {},
+    onReviewDockDismissed: () -> Unit = {},
     getCachedBitmap: (MessageAttachment) -> Bitmap? = { null },
     onLoadAttachmentBitmap: suspend (MessageAttachment) -> Bitmap? = { null },
     onOpenAttachmentExternal: (MessageAttachment) -> Unit = {},
@@ -407,7 +414,8 @@ fun ThreadScreen(
         }
 
         // Official Antigravity Desktop "N Files With Changes  |  Reject all  [Accept all]" Dock!
-        val effectiveReviewFiles = remember(pendingReviewChanges, localProjectDiffs) {
+        // Single-pass sequential top-to-bottom resolve & dismiss (zero flicker / no stale poll resurrection)
+        val liveReviewFiles = remember(pendingReviewChanges, localProjectDiffs) {
             if (pendingReviewChanges.files.isNotEmpty()) {
                 pendingReviewChanges.files
             } else {
@@ -423,23 +431,66 @@ fun ThreadScreen(
                 }
             }
         }
-        val showAcceptDock = pendingReviewChanges.hasAcceptAll ||
+        val liveShouldShow = pendingReviewChanges.hasAcceptAll ||
             pendingReviewChanges.hasRejectAll ||
-            effectiveReviewFiles.isNotEmpty()
+            liveReviewFiles.isNotEmpty()
 
-        if (showAcceptDock) {
+        // Snapshot state owned by the dock so sequential dismissal finishes cleanly in ONE pass
+        var resolvingAction by remember { mutableStateOf<String?>(null) } // "accept_all" | "reject_all" | null
+        var snapshotFiles by remember { mutableStateOf<List<PendingReviewFile>>(emptyList()) }
+        var snapshotHeader by remember { mutableStateOf("") }
+        var panelDismissedUntilNew by remember { mutableStateOf(false) }
+
+        // Only allow re-opening once PC legitimately reports a fresh non-empty batch after previous dismissal cleared
+        LaunchedEffect(liveShouldShow, liveReviewFiles.size, pendingReviewChanges.updatedAtMs) {
+            if (!liveShouldShow && resolvingAction == null) {
+                panelDismissedUntilNew = false
+            }
+        }
+
+        val showAcceptDock = resolvingAction != null || (liveShouldShow && !panelDismissedUntilNew)
+        val dockFiles = if (resolvingAction != null) snapshotFiles else liveReviewFiles
+        val dockHeader = if (resolvingAction != null) {
+            snapshotHeader
+        } else {
+            val cnt = liveReviewFiles.size
+            if (cnt > 0) {
+                if (cnt == 1) "1 File With Changes" else "$cnt Files With Changes"
+            } else pendingReviewChanges.headerText.ifBlank { "Files With Changes" }
+        }
+
+        AnimatedVisibility(
+            visible = showAcceptDock,
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(160))
+        ) {
             OfficialFilesWithChangesDock(
-                headerText = pendingReviewChanges.headerText.ifBlank {
-                    val cnt = effectiveReviewFiles.size
-                    if (cnt == 1) "1 File With Changes" else "$cnt Files With Changes"
-                },
-                files = effectiveReviewFiles,
+                headerText = dockHeader,
+                files = dockFiles,
+                resolvingAction = resolvingAction,
                 onOpenDiff = {
                     val p = pendingReviewChanges.projectName ?: thread.projectName
                     if (!p.isNullOrBlank()) onOpenDiff(p)
                 },
-                onRejectAll = onRejectAllChanges,
-                onAcceptAll = onAcceptAllChanges
+                onRejectAll = {
+                    if (resolvingAction != null) return@OfficialFilesWithChangesDock
+                    snapshotFiles = liveReviewFiles
+                    snapshotHeader = dockHeader
+                    resolvingAction = "reject_all"
+                    onRejectAllChanges()
+                },
+                onAcceptAll = {
+                    if (resolvingAction != null) return@OfficialFilesWithChangesDock
+                    snapshotFiles = liveReviewFiles
+                    snapshotHeader = dockHeader
+                    resolvingAction = "accept_all"
+                    onAcceptAllChanges()
+                },
+                onSequentialDismissDone = {
+                    panelDismissedUntilNew = true
+                    resolvingAction = null
+                    snapshotFiles = emptyList()
+                    onReviewDockDismissed()
+                }
             )
         }
 
@@ -513,12 +564,58 @@ fun ThreadScreen(
 private fun OfficialFilesWithChangesDock(
     headerText: String,
     files: List<PendingReviewFile>,
+    resolvingAction: String?,
     onOpenDiff: () -> Unit,
     onRejectAll: () -> Unit,
-    onAcceptAll: () -> Unit
+    onAcceptAll: () -> Unit,
+    onSequentialDismissDone: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    var expanded by remember(files.size) { mutableStateOf(files.isNotEmpty()) }
+    var expanded by remember(files.isNotEmpty()) { mutableStateOf(files.isNotEmpty()) }
+    var resolvedCount by remember(resolvingAction) { mutableIntStateOf(0) }
+    var dismissedCount by remember(resolvingAction) { mutableIntStateOf(0) }
+
+    // Sequential top-to-bottom resolve & dismiss loop (runs ONCE per click, then closes panel!)
+    LaunchedEffect(resolvingAction) {
+        if (resolvingAction == null) return@LaunchedEffect
+        val total = files.size
+        if (total == 0) {
+            delay(120L)
+            onSequentialDismissDone()
+            return@LaunchedEffect
+        }
+        expanded = true
+        // Fast enough for large lists (~1.2s total for 14 files), crisp enough to see every row resolve top-to-bottom!
+        val checkDelayMs = when {
+            total <= 3 -> 150L
+            total <= 7 -> 95L
+            else -> 65L
+        }
+        val collapseDelayMs = when {
+            total <= 3 -> 130L
+            total <= 7 -> 80L
+            else -> 55L
+        }
+        for (i in 0 until total) {
+            resolvedCount = i + 1
+            delay(checkDelayMs)
+            dismissedCount = i + 1
+            delay(collapseDelayMs)
+        }
+        delay(160L)
+        onSequentialDismissDone()
+    }
+
+    val isResolving = resolvingAction != null
+    val isAccepting = resolvingAction == "accept_all"
+    val remaining = (files.size - dismissedCount).coerceAtLeast(0)
+    val dynamicHeader = if (isResolving) {
+        when {
+            remaining == 0 -> if (isAccepting) "All changes accepted" else "All changes rejected"
+            remaining == 1 -> "1 File With Changes"
+            else -> "$remaining Files With Changes"
+        }
+    } else headerText
 
     Column(
         modifier = Modifier
@@ -528,77 +625,110 @@ private fun OfficialFilesWithChangesDock(
             .background(Color(0xFF12141A))
             .border(1.dp, cs.outline.copy(alpha = 0.85f), RoundedCornerShape(11.dp))
     ) {
-        if (expanded && files.isNotEmpty()) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 196.dp),
-                contentPadding = PaddingValues(vertical = 6.dp)
-            ) {
-                itemsIndexed(files, key = { idx, f -> "chg_${f.path}_$idx" }) { _, f ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenDiff)
-                            .padding(horizontal = 11.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .border(1.2.dp, Color(0xFFE58A3C), CircleShape),
-                            contentAlignment = Alignment.Center
+        AnimatedVisibility(
+            visible = expanded && files.isNotEmpty() && remaining > 0,
+            exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(130))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 196.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp)
+                ) {
+                    files.forEachIndexed { idx, f ->
+                        val isRowResolved = isResolving && idx < resolvedCount
+                        val isRowDismissed = isResolving && idx < dismissedCount
+                        AnimatedVisibility(
+                            visible = !isRowDismissed,
+                            exit = shrinkVertically(animationSpec = tween(150)) + fadeOut(animationSpec = tween(115))
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(4.5.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFE58A3C))
-                            )
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isResolving, onClick = onOpenDiff)
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                if (isRowResolved) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isAccepting) Color(0xFF22C55E).copy(alpha = 0.22f)
+                                                else Color(0xFFEF4444).copy(alpha = 0.22f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isAccepting) Color(0xFF22C55E) else Color(0xFFEF4444))
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .border(1.2.dp, Color(0xFFE58A3C), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.5.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFE58A3C))
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "+${f.additions}",
+                                    color = if (isRowResolved) AgyColors.DiffAddText.copy(alpha = 0.55f) else AgyColors.DiffAddText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "-${f.deletions}",
+                                    color = if (isRowResolved) AgyColors.DiffDelText.copy(alpha = 0.55f) else AgyColors.DiffDelText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = f.name,
+                                    color = if (isRowResolved) Color(0xFFF3F5F8).copy(alpha = 0.58f) else Color(0xFFF3F5F8),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = f.fullPath.ifBlank { f.path },
+                                    color = cs.onSurfaceVariant.copy(alpha = if (isRowResolved) 0.42f else 0.72f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                        Text(
-                            text = "+${f.additions}",
-                            color = AgyColors.DiffAddText,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "-${f.deletions}",
-                            color = AgyColors.DiffDelText,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = f.name,
-                            color = Color(0xFFF3F5F8),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = f.fullPath.ifBlank { f.path },
-                            color = cs.onSurfaceVariant.copy(alpha = 0.72f),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(cs.outline.copy(alpha = 0.55f))
+                )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(cs.outline.copy(alpha = 0.55f))
-            )
         }
 
-        // Bottom bar: "📄 14 Files With Changes ⌃        Reject all   [Accept all]"
+        // Bottom bar: "📄 N Files With Changes ⌃        Reject all   [Accept all]"
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -610,7 +740,7 @@ private fun OfficialFilesWithChangesDock(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable {
+                    .clickable(enabled = !isResolving) {
                         if (files.isNotEmpty()) expanded = !expanded else onOpenDiff()
                     }
                     .padding(horizontal = 4.dp, vertical = 3.dp),
@@ -620,46 +750,58 @@ private fun OfficialFilesWithChangesDock(
                 Icon(
                     Icons.Outlined.Description,
                     contentDescription = null,
-                    tint = cs.onSurfaceVariant,
+                    tint = if (isResolving && remaining == 0) {
+                        if (isAccepting) Color(0xFF22C55E) else Color(0xFFEF4444)
+                    } else cs.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = headerText,
-                    color = Color(0xFFE5E8EF),
+                    text = dynamicHeader,
+                    color = if (isResolving && remaining == 0) {
+                        if (isAccepting) Color(0xFF4ADE80) else Color(0xFFF87171)
+                    } else Color(0xFFE5E8EF),
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
-                    contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
+                if (!isResolving) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
 
             Text(
                 text = "Reject all",
-                color = cs.onSurfaceVariant,
+                color = cs.onSurfaceVariant.copy(alpha = if (isResolving) 0.4f else 1f),
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onRejectAll)
+                    .clickable(enabled = !isResolving, onClick = onRejectAll)
                     .padding(horizontal = 8.dp, vertical = 5.dp)
             )
 
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF1A73E8))
-                    .clickable(onClick = onAcceptAll)
+                    .background(
+                        when {
+                            isAccepting && remaining == 0 -> Color(0xFF16A34A)
+                            isResolving -> Color(0xFF1A73E8).copy(alpha = 0.55f)
+                            else -> Color(0xFF1A73E8)
+                        }
+                    )
+                    .clickable(enabled = !isResolving, onClick = onAcceptAll)
                     .padding(horizontal = 11.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Accept all",
+                    text = if (isAccepting) (if (remaining == 0) "Done" else "Accepting…") else "Accept all",
                     color = Color.White,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold

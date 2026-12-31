@@ -118,6 +118,8 @@ export class AntigravityDesktopInjector extends EventEmitter {
       headerText: '',
       updatedAtMs: 0,
     };
+    this.suppressReviewUntilMs = 0;
+    this.reviewRevision = 0;
     this.sidebarCachePath = opts.sidebarCachePath || path.join(os.homedir(), '.antigravity-control', 'sidebar-cache.json');
     this.sidebarItems = this.loadSidebarCache();
     this.lastSidebarSig = '';
@@ -191,7 +193,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1250.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1251.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -408,14 +410,19 @@ export class AntigravityDesktopInjector extends EventEmitter {
         }
       }
 
-      const nextAccept = Boolean(msg.hasAcceptAll);
-      const nextReject = Boolean(msg.hasRejectAll);
-      const nextHeader = String(msg.pendingFilesHeader || '');
+      const rawAccept = Boolean(msg.hasAcceptAll);
+      const rawReject = Boolean(msg.hasRejectAll);
+      const rawHeader = String(msg.pendingFilesHeader || '');
+      const reviewSuppressed = Date.now() < this.suppressReviewUntilMs;
+      const nextAccept = reviewSuppressed ? false : rawAccept;
+      const nextReject = reviewSuppressed ? false : rawReject;
+      const nextHeader = reviewSuppressed ? '' : rawHeader;
       if (
         nextAccept !== this.pendingReviewState.hasAcceptAll ||
         nextReject !== this.pendingReviewState.hasRejectAll ||
         nextHeader !== this.pendingReviewState.headerText
       ) {
+        this.reviewRevision++;
         this.pendingReviewState = {
           hasAcceptAll: nextAccept,
           hasRejectAll: nextReject,
@@ -581,6 +588,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       queuedMessages: this.queuedMessages,
       liveTimerState: this.liveTimerState,
       pendingReviewState: this.pendingReviewState,
+      reviewRevision: this.reviewRevision,
       sidebarCount: this.sidebarItems.length,
     };
   }
@@ -590,19 +598,29 @@ export class AntigravityDesktopInjector extends EventEmitter {
     return this.sendWorkerOp({ op: 'new_conversation' }, 5000);
   }
 
-  async invokeReviewChangesAction(action = 'accept_all') {
+  async invokeReviewChangesAction(action = 'accept_all', { emitChange = true } = {}) {
     if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
     const cleanAction = ['accept_all', 'reject_all', 'open_review'].includes(action) ? action : 'accept_all';
+    if (cleanAction === 'accept_all' || cleanAction === 'reject_all') {
+      // Lock out stale UIA polling immediately (before IPC finishes) so no race brings the panel back!
+      this.suppressReviewUntilMs = Date.now() + 4500;
+    }
     const res = await this.sendWorkerOp({ op: 'review_changes_action', action: cleanAction }, 6000);
-    if (res?.ok && (cleanAction === 'accept_all' || cleanAction === 'reject_all')) {
+    if (cleanAction === 'accept_all' || cleanAction === 'reject_all') {
+      this.suppressReviewUntilMs = Date.now() + 4500;
+      this.reviewRevision++;
       this.pendingReviewState = {
         hasAcceptAll: false,
         hasRejectAll: false,
         headerText: '',
         updatedAtMs: Date.now(),
       };
-      this.emit('pcPendingChangesChanged', this.pendingReviewState);
-      log.info(`Đã thực thi [${cleanAction}] trực tiếp trên Antigravity zin (${res.invoked || 'OK'})`);
+      if (emitChange) {
+        this.emit('pcPendingChangesChanged', this.pendingReviewState);
+      }
+      if (res?.ok) {
+        log.info(`Đã thực thi [${cleanAction}] trực tiếp trên Antigravity zin (${res.invoked || 'OK'})`);
+      }
     }
     return res;
   }

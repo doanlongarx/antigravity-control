@@ -1107,6 +1107,7 @@ $lastFullPollMs = 0
 $lastInjectedDraft = $null
 $lastInjectedCursor = ""
 $suppressPcDraftUntilMs = 0
+$suppressReviewUntilMs = 0
 $lastPollMs = 0
 
 Emit-Json @{ event = "bridge_ready"; ts = (Get-NowMs) }
@@ -1184,7 +1185,11 @@ while ($running) {
           $res = Select-PermissionInUi ([string]$cmd.preset)
         }
         "review_changes_action" {
-          $res = Invoke-ReviewChangesButton ([string]$cmd.action)
+          $act = [string]$cmd.action
+          $res = Invoke-ReviewChangesButton $act
+          if ($res.ok -and ($act -eq "accept_all" -or $act -eq "reject_all")) {
+            $suppressReviewUntilMs = (Get-NowMs) + 4500
+          }
         }
         "snapshot" {
           $snap = Read-PcUiSnapshot $true
@@ -1214,6 +1219,13 @@ while ($running) {
     $wantSidebar = (($now - $lastSidebarPollMs) -ge 1600) -or ($lastSidebarPollMs -eq 0)
     if ($wantSidebar) { $lastSidebarPollMs = $now }
     $snap = Read-PcUiSnapshot $wantSidebar
+
+    # Anti-flicker settle window: suppress stale Accept all / Reject all flags while Antigravity zin closes its panel!
+    if ($now -lt $suppressReviewUntilMs) {
+      $snap.hasAcceptAll = $false
+      $snap.hasRejectAll = $false
+      $snap.pendingFilesHeader = ""
+    }
 
     $sidebarChanged = $false
     $emitSidebar = $null
