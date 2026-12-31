@@ -392,6 +392,13 @@ data class PendingReviewChanges(
 )
 
 @Serializable
+data class ProjectModelPref(
+    val model: String = "gemini-4-neon",
+    val effort: String = "xhigh",
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class LiveSyncedPrefs(
     val defaultModel: String = "gemini-4-neon",
     val defaultEffort: String = "xhigh",
@@ -399,6 +406,7 @@ data class LiveSyncedPrefs(
     val selectedProject: String? = null,
     val activeConversationId: String? = null,
     val activeConversationTitle: String? = null,
+    val projectModels: Map<String, ProjectModelPref> = emptyMap(),
     val updatedAtMs: Long = 0L,
     val updatedBy: String = "android"
 )

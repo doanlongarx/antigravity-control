@@ -11,14 +11,19 @@ const log = createLogger('DesktopInjector');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const MODEL_NAME_TO_ID = [
+  ['orchestrator gemini neon', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator (gemini neon)', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator (neon)', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator neon', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator gemini carbon', 'gemini-pro-orchestrator'],
+  ['orchestrator (gemini carbon)', 'gemini-pro-orchestrator'],
+  ['orchestrator (carbon)', 'gemini-pro-orchestrator'],
+  ['orchestrator carbon', 'gemini-pro-orchestrator'],
+  ['orchestrator claude opus', 'gemini-pro-orchestrator-opus'],
   ['gemini neon', 'gemini-4-neon'],
   ['gemini carbon', 'gemini-4-carbon'],
   ['gemini helium', 'gemini-helium'],
   ['gemini hydrogen', 'gemini-4-hydrogen'],
-  ['orchestrator (gemini neon)', 'gemini-pro-orchestrator-neon'],
-  ['orchestrator (neon)', 'gemini-pro-orchestrator-neon'],
-  ['orchestrator (gemini carbon)', 'gemini-pro-orchestrator'],
-  ['orchestrator (carbon)', 'gemini-pro-orchestrator'],
   ['claude opus 5.5', 'claude-opus-5-5'],
   ['claude sonnet 5.5', 'claude-sonnet-5-5'],
 ];
@@ -30,8 +35,15 @@ const MODEL_ID_TO_DISPLAY = {
   'gemini-4-hydrogen': 'Gemini Hydrogen',
   'gemini-pro-orchestrator-neon': 'Orchestrator',
   'gemini-pro-orchestrator': 'Orchestrator',
+  'gemini-pro-orchestrator-opus': 'Orchestrator',
   'claude-opus-5-5': 'Claude Opus 5.5',
   'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+};
+
+const ORCHESTRATOR_ID_TO_SUB = {
+  'gemini-pro-orchestrator-neon': 'Gemini Neon',
+  'gemini-pro-orchestrator': 'Gemini Carbon',
+  'gemini-pro-orchestrator-opus': 'Claude Opus 5.5',
 };
 
 const EFFORT_TO_LABEL = {
@@ -199,7 +211,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1291.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1292.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -773,11 +785,24 @@ export class AntigravityDesktopInjector extends EventEmitter {
     }
 
     const op = autoSubmit ? 'submit_prompt' : 'set_draft';
-    const timeoutMs = cleanAtts.length > 0 ? 22_000 : 12_000;
-    const res = await this.sendWorkerOp(
+    const timeoutMs = cleanAtts.length > 0 ? 28_000 : 18_000;
+    let res = await this.sendWorkerOp(
       { op, text: cleanPrompt, attachmentPaths: cleanAtts, verifyExact },
       timeoutMs
     );
+    // Automatic single internal retry on transient first-focus verify_mismatch / stale handle!
+    if (
+      autoSubmit &&
+      !res?.ok &&
+      (res?.error === 'verify_mismatch' || res?.error === 'message_input_not_found' || res?.error === 'timeout')
+    ) {
+      log.warn(`Gửi lần 1 gặp lỗi tạm (${res?.error}, expected=${res?.expectedLength}, actual=${res?.actualLength}, fgOk=${res?.fgOk}) — tự thử lại lần 2…`);
+      await new Promise((r) => setTimeout(r, 320));
+      res = await this.sendWorkerOp(
+        { op, text: cleanPrompt, attachmentPaths: cleanAtts, verifyExact },
+        timeoutMs
+      );
+    }
     if (res?.ok) {
       this.lastInjectedAtMs = Date.now();
       if (autoSubmit) this.lastDraft = '';
@@ -794,6 +819,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
         pid: res.pid,
       };
     }
+    log.warn(`Gửi lệnh sang Antigravity zin thất bại: err=${res?.error || 'inject_failed'} expected=${res?.expectedLength} actual=${res?.actualLength} fgOk=${res?.fgOk}`);
     return {
       ok: false,
       verified: false,
@@ -820,11 +846,19 @@ export class AntigravityDesktopInjector extends EventEmitter {
     if (prefs.defaultModel) {
       const displayName = MODEL_ID_TO_DISPLAY[prefs.defaultModel] || prefs.defaultModel;
       const effortLabel = EFFORT_TO_LABEL[prefs.defaultEffort] || 'High';
+      const subModelName = ORCHESTRATOR_ID_TO_SUB[prefs.defaultModel] || '';
       results.model = await this.sendWorkerOp({
         op: 'select_model',
         displayName,
         effortLabel,
-      }, 5000);
+        subModelName,
+      }, 8000);
+      if (results.model?.ok) {
+        if (results.model.modelText) this.lastModelText = results.model.modelText;
+        log.info(`Đồng bộ mô hình lên Antigravity zin OK: ${displayName}${subModelName ? ` (${subModelName})` : ''} ${effortLabel} [${results.model.picked || 'already'}]`);
+      } else {
+        log.warn(`Đồng bộ mô hình lên Antigravity zin thất bại: ${displayName} ${effortLabel} err=${results.model?.error || 'unknown'}`);
+      }
     }
     if (prefs.permissionPreset) {
       results.permission = await this.sendWorkerOp({

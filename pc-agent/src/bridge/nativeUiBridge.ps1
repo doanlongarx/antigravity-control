@@ -1,4 +1,4 @@
-# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
+﻿# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
 # Communicates via UTF-8 NDJSON on stdin (commands from Node) and stdout (live PC events + command replies).
 
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -18,6 +18,7 @@ using System.Runtime.InteropServices;
 
 public class AgyBridgeWin32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
@@ -820,32 +821,52 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
   try {
     if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
       [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
-      Start-Sleep -Milliseconds 90
+      Start-Sleep -Milliseconds 120
     }
     [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
-    Start-Sleep -Milliseconds 45
+    $fgDeadline = (Get-NowMs) + 450
+    while ([AgyBridgeWin32]::GetForegroundWindow() -ne $script:cachedHwnd -and (Get-NowMs) -lt $fgDeadline) {
+      Start-Sleep -Milliseconds 25
+      [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    }
+    $fgOk = ([AgyBridgeWin32]::GetForegroundWindow() -eq $script:cachedHwnd)
     try { $script:msgInput.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 30
+    Start-Sleep -Milliseconds $(if ($fgOk) { 65 } else { 110 })
 
     $prevClip = $null
     try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
 
     [System.Windows.Forms.SendKeys]::SendWait("^a")
-    Start-Sleep -Milliseconds 20
+    Start-Sleep -Milliseconds 35
     if ($text.Length -eq 0) {
       [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
+      Start-Sleep -Milliseconds 50
     } else {
       [System.Windows.Forms.Clipboard]::SetText($text)
-      Start-Sleep -Milliseconds 25
+      Start-Sleep -Milliseconds 45
       [System.Windows.Forms.SendKeys]::SendWait("^v")
+      # Electron/Chromium reads clipboard asynchronously after Ctrl+V — wait 200ms (or until text appears) BEFORE restoring previous clipboard!
+      $waitDeadline = (Get-NowMs) + 260
+      while ((Get-NowMs) -lt $waitDeadline) {
+        Start-Sleep -Milliseconds 35
+        try {
+          $vpNow = $null
+          if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpNow)) {
+            $valNow = [string]$vpNow.Current.Value
+            if ($valNow.Trim().Length -gt 0 -and ($valNow -eq $text -or $valNow.Length -ge [int]($text.Length * 0.7))) {
+              break
+            }
+          }
+        } catch {}
+      }
+      Start-Sleep -Milliseconds 40
     }
-    Start-Sleep -Milliseconds 45
     try { if ($null -ne $prevClip) { [System.Windows.Forms.Clipboard]::SetText($prevClip) } } catch {}
     if ($cursorStart -ge 0 -and $text.Length -gt 0) {
       $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
       $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
     }
-    return @{ ok = $true; method = "uia_focus_paste" }
+    return @{ ok = $true; method = "uia_focus_paste"; fgOk = $fgOk }
   } catch {
     return @{ ok = $false; error = $_.Exception.Message }
   }
@@ -979,13 +1000,24 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
     }
   }
 
-  # 2. Write complete prompt text (prefer clipboard paste when Drive URLs or multi-line/Unicode present)
-  $forcePaste = ($effectiveText -match 'https?://(drive|docs)\.google\.com/') -or ($effectiveText -match "`n") -or ($attachedCount -gt 0)
-  $setRes = Set-ComposerText $effectiveText $true -1 -1 $forcePaste $false
-  if (-not $setRes.ok) { return $setRes }
+  # 2. Check if Antigravity zin already holds exact complete prompt (via live_draft sync) — skip rewrite if so!
+  $alreadyMatches = $false
+  if ($attachedCount -eq 0 -and $effectiveText.Trim().Length -gt 0) {
+    $preState = Read-MessageInputState
+    if (Test-PromptMatchesComposer $effectiveText $preState) {
+      $alreadyMatches = $true
+    }
+  }
+
+  # Prefer atomic ValuePattern when no Drive URLs/newlines/attachments (zero focus/clipboard race!)
+  $needsPaste = ($effectiveText -match 'https?://(drive|docs)\.google\.com/') -or ($effectiveText -match "`n") -or ($attachedCount -gt 0)
+  if (-not $alreadyMatches) {
+    $setRes = Set-ComposerText $effectiveText $true -1 -1 $needsPaste $false
+    if (-not $setRes.ok) { return $setRes }
+  }
 
   # 3. STRICT VERIFICATION GATE: Do NOT press Enter / click Send until Antigravity zin's composer ACTUALLY holds the complete text!
-  if ($verifyExact -and $effectiveText.Trim().Length -gt 0) {
+  if ($verifyExact -and $effectiveText.Trim().Length -gt 0 -and -not $alreadyMatches) {
     $verified = $false
     $lastState = $null
     for ($attempt = 0; $attempt -lt 8; $attempt++) {
@@ -994,20 +1026,22 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
         $verified = $true
         break
       }
-      if ($attempt -eq 2 -or $attempt -eq 5) {
-        # Retry write via clipboard paste to guarantee full exact transfer
-        $null = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -eq 5)
+      if ($attempt -eq 1 -or $attempt -eq 4 -or $attempt -eq 6) {
+        # Retry write with fresh handles & confirmed foreground clipboard paste
+        $null = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -ge 4)
       }
-      Start-Sleep -Milliseconds 140
+      Start-Sleep -Milliseconds 160
     }
     if (-not $verified) {
       $actualLen = if ($null -ne $lastState -and $null -ne $lastState.text) { ([string]$lastState.text).Length } else { 0 }
+      $fgNow = ([AgyBridgeWin32]::GetForegroundWindow() -eq $script:cachedHwnd)
       return @{
         ok = $false
         verified = $false
         error = "verify_mismatch"
         expectedLength = $effectiveText.Length
         actualLength = $actualLen
+        fgOk = $fgNow
         attachedCount = $attachedCount
       }
     }
@@ -1017,44 +1051,58 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
   try {
     if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
       [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
-      Start-Sleep -Milliseconds 90
+      Start-Sleep -Milliseconds 120
     }
     [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    $fgWait = (Get-NowMs) + 350
+    while ([AgyBridgeWin32]::GetForegroundWindow() -ne $script:cachedHwnd -and (Get-NowMs) -lt $fgWait) {
+      Start-Sleep -Milliseconds 25
+      [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    }
     try { $script:msgInput.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 45
+    Start-Sleep -Milliseconds 55
 
-    $sent = $false
-    try {
-      $btnCond = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Button
-      )
-      $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-      foreach ($b in $btns) {
-        $nm = [string]$b.Current.Name
-        if ($nm -match '^Send(\s|$|\()') {
-          $inv = $null
-          if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-            $inv.Invoke()
-            $sent = $true
-            break
+    $invokeSend = {
+      $clicked = $false
+      try {
+        $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::Button
+        )
+        $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+        foreach ($b in $btns) {
+          $nm = [string]$b.Current.Name
+          if ($nm -match '^Send(\s|$|\()') {
+            $inv = $null
+            if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+              $inv.Invoke()
+              $clicked = $true
+              break
+            }
           }
         }
+      } catch {}
+      if (-not $clicked) {
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
       }
-    } catch {}
-
-    if (-not $sent) {
-      [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+      return $clicked
     }
 
-    # Confirm composer drained/submitted (bounded fast check up to 600ms)
+    $null = & $invokeSend
+
+    # Confirm composer drained/submitted (retry Send/Enter ONCE if still populated after 500ms!)
     $cleared = $false
-    for ($c = 0; $c -lt 6; $c++) {
+    for ($c = 0; $c -lt 8; $c++) {
       Start-Sleep -Milliseconds 100
       $afterState = Read-MessageInputState
       if ($null -eq $afterState -or ([string]$afterState.text).Trim().Length -eq 0) {
         $cleared = $true
         break
+      }
+      if ($c -eq 4) {
+        try { $script:msgInput.SetFocus() } catch {}
+        Start-Sleep -Milliseconds 30
+        $null = & $invokeSend
       }
     }
     return @{
@@ -1138,10 +1186,73 @@ function Invoke-NewConversation {
   return @{ ok = $false; error = "new_conversation_button_not_found" }
 }
 
-function Select-ModelInUi([string]$modelName, [string]$effortLabel) {
+function Find-AndHoverOrClickMenuItem([System.Windows.Automation.AutomationElement]$searchRoot, [string]$needle, [bool]$exactMatch = $false, [bool]$hoverOnly = $false) {
+  $cond = New-Object System.Windows.Automation.OrCondition(
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)),
+    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))
+  )
+  $els = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  $best = $null
+  foreach ($el in $els) {
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+    $nm = ([string]$el.Current.Name).Trim()
+    if (-not $nm -or $nm.StartsWith("Select model, current:")) { continue }
+    $matched = if ($exactMatch) {
+      ($nm -ieq $needle) -or ($needle -ieq "Extra High" -and ($nm -ieq "Extra" -or $nm -ieq "Extra High"))
+    } else {
+      $nm.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    }
+    if (-not $matched) { continue }
+    # Prefer MenuItem / Button over plain Text
+    $ct = $el.Current.ControlType.ProgrammaticName
+    if ($null -eq $best -or $ct -match 'MenuItem|Button') {
+      $best = [PSCustomObject]@{ el = $el; r = $r; nm = $nm; ct = $ct }
+      if ($ct -match 'MenuItem') { break }
+    }
+  }
+  if ($null -eq $best) { return $null }
+  $cx = [int][Math]::Round($best.r.Left + ($best.r.Width / 2))
+  $cy = [int][Math]::Round($best.r.Top + ($best.r.Height / 2))
+  if ($hoverOnly) {
+    if ($cx -gt 0 -and $cy -gt 0) {
+      [AgyBridgeWin32]::SetCursorPos($cx, $cy) | Out-Null
+    }
+    try {
+      $exp = $null
+      if ($best.el.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$exp)) {
+        $exp.Expand()
+      }
+    } catch {}
+    return $best.nm
+  }
+  try {
+    $inv = $null
+    if ($best.el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+      $inv.Invoke()
+      return $best.nm
+    }
+  } catch {}
+  if ($cx -gt 0 -and $cy -gt 0) {
+    [AgyBridgeWin32]::ClickAt($cx, $cy, $true)
+    return $best.nm
+  }
+  return $null
+}
+
+function Select-ModelInUi([string]$modelName, [string]$effortLabel, [string]$subModelName = "") {
   if (-not $modelName) { return @{ ok = $false; error = "empty_model" } }
   if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
   try {
+    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
+      [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
+      Start-Sleep -Milliseconds 120
+    }
+    [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    Start-Sleep -Milliseconds 60
+
     $btnCond = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
       [System.Windows.Automation.ControlType]::Button
@@ -1152,45 +1263,77 @@ function Select-ModelInUi([string]$modelName, [string]$effortLabel) {
       if (([string]$b.Current.Name).StartsWith("Select model, current:")) { $modelBtn = $b; break }
     }
     if (-not $modelBtn) { return @{ ok = $false; error = "model_button_not_found" } }
-    if (([string]$modelBtn.Current.Name).IndexOf("$modelName $effortLabel", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-      return @{ ok = $true; alreadySelected = $true }
+    $curBtnName = [string]$modelBtn.Current.Name
+    if ($subModelName) {
+      if ($curBtnName -match 'Orchestrator' -and $curBtnName.IndexOf($subModelName, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+          (-not $effortLabel -or $curBtnName.IndexOf($effortLabel, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+        return @{ ok = $true; alreadySelected = $true; modelText = $curBtnName }
+      }
+    } elseif ($curBtnName.IndexOf("$modelName $effortLabel", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $curBtnName -notmatch 'Orchestrator') {
+      return @{ ok = $true; alreadySelected = $true; modelText = $curBtnName }
     }
-    $exp = $null
-    if ($modelBtn.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$exp)) {
-      $exp.Expand()
-    } else {
-      $inv = $null
-      if ($modelBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) { $inv.Invoke() }
-    }
-    Start-Sleep -Milliseconds 180
-    $all = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    $pickedModel = $false
-    foreach ($el in $all) {
-      $nm = [string]$el.Current.Name
-      if ($nm -and $nm.IndexOf($modelName, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and -not $nm.StartsWith("Select model")) {
+
+    # Open the Model dropdown
+    $opened = $false
+    try {
+      $exp = $null
+      if ($modelBtn.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$exp)) {
+        $exp.Expand()
+        $opened = $true
+      }
+    } catch {}
+    if (-not $opened) {
+      try {
         $inv = $null
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+        if ($modelBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
           $inv.Invoke()
-          $pickedModel = $true
-          break
+          $opened = $true
+        }
+      } catch {}
+    }
+    if (-not $opened) {
+      $br = $modelBtn.Current.BoundingRectangle
+      [AgyBridgeWin32]::ClickAt([int]($br.Left + $br.Width / 2), [int]($br.Top + $br.Height / 2), $true)
+    }
+    Start-Sleep -Milliseconds 220
+
+    # Search WHOLE Antigravity window ($winRoot) because base-ui renders floating popovers as portals outside $agentDoc!
+    $winRoot = [System.Windows.Automation.AutomationElement]::FromHandle($script:cachedHwnd)
+    $pickedModel = $null
+
+    if ($modelName -ieq "Orchestrator" -and $subModelName) {
+      $null = Find-AndHoverOrClickMenuItem $winRoot "Orchestrator" $false $true
+      Start-Sleep -Milliseconds 220
+      $null = Find-AndHoverOrClickMenuItem $winRoot $subModelName $false $true
+      Start-Sleep -Milliseconds 220
+      if ($effortLabel) {
+        $pickedModel = Find-AndHoverOrClickMenuItem $winRoot $effortLabel $true $false
+      }
+    } elseif ($effortLabel) {
+      # Hover/expand model row first to open the Thinking effort submenu, then click exact effort!
+      $hovered = Find-AndHoverOrClickMenuItem $winRoot $modelName $false $true
+      if ($null -ne $hovered) {
+        Start-Sleep -Milliseconds 220
+        $pickedEffort = Find-AndHoverOrClickMenuItem $winRoot $effortLabel $true $false
+        if ($null -ne $pickedEffort) {
+          $pickedModel = "$hovered->$pickedEffort"
+        } else {
+          $pickedModel = Find-AndHoverOrClickMenuItem $winRoot $modelName $false $false
         }
       }
+    } else {
+      $pickedModel = Find-AndHoverOrClickMenuItem $winRoot $modelName $false $false
     }
-    if ($pickedModel -and $effortLabel) {
-      Start-Sleep -Milliseconds 140
-      $all2 = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-      foreach ($el in $all2) {
-        $nm = ([string]$el.Current.Name).Trim()
-        if ($nm -ieq $effortLabel -or ($effortLabel -eq "Extra High" -and $nm -ieq "Extra")) {
-          $inv = $null
-          if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-            $inv.Invoke()
-            break
-          }
-        }
-      }
+
+    Start-Sleep -Milliseconds 180
+    # Verify actual model button text after switching
+    $afterBtns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $afterName = ""
+    foreach ($ab in $afterBtns) {
+      $anm = [string]$ab.Current.Name
+      if ($anm.StartsWith("Select model, current:")) { $afterName = $anm; break }
     }
-    return @{ ok = $pickedModel }
+    return @{ ok = ($null -ne $pickedModel); picked = $pickedModel; modelText = $afterName }
   } catch {
     return @{ ok = $false; error = $_.Exception.Message }
   }
@@ -1697,7 +1840,7 @@ while ($running) {
           $res = Invoke-NewConversation
         }
         "select_model" {
-          $res = Select-ModelInUi ([string]$cmd.displayName) ([string]$cmd.effortLabel)
+          $res = Select-ModelInUi ([string]$cmd.displayName) ([string]$cmd.effortLabel) ([string]$cmd.subModelName)
         }
         "select_permission" {
           $res = Select-PermissionInUi ([string]$cmd.preset)

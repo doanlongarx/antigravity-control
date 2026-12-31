@@ -33,6 +33,7 @@ import com.antigravity.control.data.model.PendingReviewChanges
 import com.antigravity.control.data.model.PendingReviewFile
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
+import com.antigravity.control.data.model.ProjectModelPref
 import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
 import com.antigravity.control.data.model.RemoteDraftAttachment
@@ -142,6 +143,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var liveMirrorReceivedOverLan = false
     private var lastLiveMirrorPacketMs = 0L
     private var lastSyncedPrefsMs = 0L
+    private var syncedProjectModels: Map<String, ProjectModelPref> = emptyMap()
     private var lastSentDraftText: String? = null
     private var lastSentDraftCursorStart: Int = -1
     private var lastSentDraftCursorEnd: Int = -1
@@ -463,30 +465,97 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyRemoteLivePrefs(remote: LiveSyncedPrefs) {
-        if (remote.updatedAtMs <= lastSyncedPrefsMs) return
-        lastSyncedPrefsMs = remote.updatedAtMs
+        val isAuthoritativePc = remote.updatedBy == "pc_native"
+        if (!isAuthoritativePc && remote.updatedAtMs <= lastSyncedPrefsMs) return
+        lastSyncedPrefsMs = maxOf(lastSyncedPrefsMs, remote.updatedAtMs, System.currentTimeMillis() - 1L)
+
+        // Merge per-project/conversation AI model map
+        if (remote.projectModels.isNotEmpty()) {
+            val merged = syncedProjectModels.toMutableMap()
+            remote.projectModels.forEach { (k, v) ->
+                val prev = merged[k]
+                if (isAuthoritativePc || prev == null || v.updatedAtMs >= prev.updatedAtMs) {
+                    merged[k] = v
+                }
+            }
+            syncedProjectModels = merged
+            // Update every thread whose project or title matches a synced entry!
+            merged.forEach { (scopeKey, pref) ->
+                val matches = app.conversationStore.threads.value.filter { t ->
+                    t.projectName.equals(scopeKey, ignoreCase = true) ||
+                        t.title.equals(scopeKey, ignoreCase = true)
+                }
+                matches.forEach { t ->
+                    if (t.model != pref.model || t.effort != pref.effort) {
+                        app.conversationStore.updateById(t.id) { cur ->
+                            cur.copy(model = pref.model, effort = pref.effort)
+                        }
+                    }
+                }
+            }
+        }
+
+        val nextModel = remote.defaultModel.ifBlank { settings.value.defaultModel }
+        val nextEffort = remote.defaultEffort.ifBlank { settings.value.defaultEffort }
+        val nextPerm = remote.permissionPreset.ifBlank { settings.value.defaultPermission }
+
         app.prefs.update { cur ->
             cur.copy(
-                defaultModel = remote.defaultModel.ifBlank { cur.defaultModel },
-                defaultEffort = remote.defaultEffort.ifBlank { cur.defaultEffort },
-                defaultPermission = remote.permissionPreset.ifBlank { cur.defaultPermission }
+                defaultModel = nextModel,
+                defaultEffort = nextEffort,
+                defaultPermission = nextPerm
             )
         }
         val activeTid = _ui.value.activeThreadId
         if (!activeTid.isNullOrBlank()) {
             app.conversationStore.updateById(activeTid) { cur ->
                 cur.copy(
-                    model = remote.defaultModel.ifBlank { cur.model },
-                    effort = remote.defaultEffort.ifBlank { cur.effort },
-                    permissionPreset = remote.permissionPreset.ifBlank { cur.permissionPreset }
+                    model = nextModel,
+                    effort = nextEffort,
+                    permissionPreset = nextPerm
                 )
             }
+        }
+        if (!remote.activeConversationTitle.isNullOrBlank()) {
+            val targetTitle = remote.activeConversationTitle.trim()
+            app.conversationStore.threads.value
+                .filter { it.title.equals(targetTitle, ignoreCase = true) }
+                .forEach { t ->
+                    if (t.model != nextModel || t.effort != nextEffort || t.permissionPreset != nextPerm) {
+                        app.conversationStore.updateById(t.id) { cur ->
+                            cur.copy(model = nextModel, effort = nextEffort, permissionPreset = nextPerm)
+                        }
+                    }
+                }
         }
         if (!remote.selectedProject.isNullOrBlank() &&
             _ui.value.projects.any { it.name.equals(remote.selectedProject, ignoreCase = true) }
         ) {
             _ui.update { it.copy(selectedProjectName = remote.selectedProject) }
         }
+    }
+
+    fun selectGlobalOrProjectModel(projectName: String?, model: String, effort: String) {
+        app.prefs.update { it.copy(defaultModel = model, defaultEffort = effort) }
+        val now = System.currentTimeMillis()
+        val projKey = projectName?.trim()?.takeIf { it.isNotBlank() }
+        if (projKey != null) {
+            syncedProjectModels = syncedProjectModels + (projKey to ProjectModelPref(model = model, effort = effort, updatedAtMs = now))
+            app.conversationStore.threads.value
+                .filter { it.projectName.equals(projKey, ignoreCase = true) }
+                .forEach { t ->
+                    app.conversationStore.updateById(t.id) { cur ->
+                        cur.copy(model = model, effort = effort)
+                    }
+                }
+        }
+        val activeTid = _ui.value.activeThreadId
+        if (!activeTid.isNullOrBlank()) {
+            app.conversationStore.updateById(activeTid) { cur ->
+                cur.copy(model = model, effort = effort)
+            }
+        }
+        broadcastLocalPrefsChange(model = model, effort = effort, project = projKey ?: _ui.value.selectedProjectName)
     }
 
     private fun broadcastLocalPrefsChange(
@@ -499,6 +568,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val now = System.currentTimeMillis()
         lastSyncedPrefsMs = now
+        val nextMap = syncedProjectModels.toMutableMap()
+        if (!project.isNullOrBlank()) {
+            nextMap[project.trim()] = ProjectModelPref(model = model, effort = effort, updatedAtMs = now)
+        }
+        if (!conversationTitle.isNullOrBlank()) {
+            nextMap[conversationTitle.trim()] = ProjectModelPref(model = model, effort = effort, updatedAtMs = now)
+        }
+        syncedProjectModels = nextMap
         val payload = LiveSyncedPrefs(
             defaultModel = model,
             defaultEffort = effort,
@@ -506,6 +583,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             selectedProject = project,
             activeConversationId = conversationId,
             activeConversationTitle = conversationTitle,
+            projectModels = nextMap,
             updatedAtMs = now,
             updatedBy = "android"
         )

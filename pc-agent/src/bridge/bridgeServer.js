@@ -146,19 +146,55 @@ export class DesktopBridgeServer {
   applyLivePrefsUpdate(patch, { sourceWs = null, publishDrive = true } = {}) {
     if (!patch || typeof patch !== 'object') return this.getLivePrefs();
     const cur = this.getLivePrefs();
-    const incomingTs = Number(patch.updatedAtMs || Date.now());
-    if (cur.updatedAtMs && incomingTs < cur.updatedAtMs) {
+    const updatedBy = String(patch.updatedBy || 'unknown');
+    // Authoritative real-time events from PC native UI or live Android WS bypass cross-device clock skew!
+    const isAuthoritativeLive = updatedBy === 'pc_native' || Boolean(sourceWs);
+    const incomingTs = isAuthoritativeLive ? Date.now() : Number(patch.updatedAtMs || Date.now());
+    if (!isAuthoritativeLive && cur.updatedAtMs && incomingTs < cur.updatedAtMs) {
       return cur;
     }
+    const nextModel = patch.defaultModel ? String(patch.defaultModel) : cur.defaultModel;
+    const nextEffort = patch.defaultEffort ? String(patch.defaultEffort) : cur.defaultEffort;
+    const nextProject = patch.selectedProject !== undefined ? (patch.selectedProject || null) : cur.selectedProject;
+    const nextTitle = patch.activeConversationTitle !== undefined ? (patch.activeConversationTitle || null) : cur.activeConversationTitle;
+
+    // Merge per-project / per-conversation AI model map so every project stays synced across both devices!
+    const nextProjectModels = { ...(cur.projectModels && typeof cur.projectModels === 'object' ? cur.projectModels : {}) };
+    if (patch.projectModels && typeof patch.projectModels === 'object') {
+      for (const [k, v] of Object.entries(patch.projectModels)) {
+        if (k && v && v.model) {
+          const prevEntry = nextProjectModels[k];
+          if (isAuthoritativeLive || !prevEntry || Number(v.updatedAtMs || incomingTs) >= Number(prevEntry.updatedAtMs || 0)) {
+            nextProjectModels[k] = {
+              model: String(v.model),
+              effort: String(v.effort || nextEffort || 'high'),
+              updatedAtMs: Math.round(Number(v.updatedAtMs || incomingTs)),
+            };
+          }
+        }
+      }
+    }
+    if (patch.defaultModel) {
+      const scopeKeys = [nextProject, nextTitle].filter((s) => s && String(s).trim());
+      for (const sk of scopeKeys) {
+        nextProjectModels[String(sk).trim()] = {
+          model: nextModel,
+          effort: nextEffort,
+          updatedAtMs: Math.round(incomingTs),
+        };
+      }
+    }
+
     const next = {
-      defaultModel: patch.defaultModel ? String(patch.defaultModel) : cur.defaultModel,
-      defaultEffort: patch.defaultEffort ? String(patch.defaultEffort) : cur.defaultEffort,
+      defaultModel: nextModel,
+      defaultEffort: nextEffort,
       permissionPreset: patch.permissionPreset ? String(patch.permissionPreset) : cur.permissionPreset,
-      selectedProject: patch.selectedProject !== undefined ? (patch.selectedProject || null) : cur.selectedProject,
+      selectedProject: nextProject,
       activeConversationId: patch.activeConversationId !== undefined ? (patch.activeConversationId || null) : cur.activeConversationId,
-      activeConversationTitle: patch.activeConversationTitle !== undefined ? (patch.activeConversationTitle || null) : cur.activeConversationTitle,
+      activeConversationTitle: nextTitle,
+      projectModels: nextProjectModels,
       updatedAtMs: Math.round(incomingTs),
-      updatedBy: String(patch.updatedBy || 'unknown'),
+      updatedBy,
     };
     this.config.livePrefs = next;
     const payload = JSON.stringify({ type: 'live_prefs_update', prefs: next });
@@ -372,7 +408,7 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.29.1',
+        appVersion: '1.29.2',
         protocolVersion: 23,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
@@ -395,7 +431,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.29.1',
+        appVersion: '1.29.2',
       });
       return;
     }
@@ -582,7 +618,7 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.29.1',
+          appVersion: '1.29.2',
           protocolVersion: 23,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
@@ -955,7 +991,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.29.1',
+          appVersion: '1.29.2',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);

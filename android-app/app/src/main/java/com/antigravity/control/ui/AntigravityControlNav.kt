@@ -286,7 +286,7 @@ fun AntigravityControlRoot(
                                 onSelectModelAndEffort = { model, eff ->
                                     selectedModel = model
                                     selectedEffort = eff
-                                    viewModel.updateSettings { it.copy(defaultModel = model, defaultEffort = eff) }
+                                    viewModel.selectGlobalOrProjectModel(activeProjectName.takeIf { it.isNotBlank() }, model, eff)
                                 },
                                 permissionPreset = permissionPreset,
                                 onSelectPermission = { next ->
@@ -416,7 +416,7 @@ fun AntigravityControlRoot(
                             onSelectModelAndEffort = { model, eff ->
                                 selectedModel = model
                                 selectedEffort = eff
-                                viewModel.updateSettings { it.copy(defaultModel = model, defaultEffort = eff) }
+                                viewModel.selectGlobalOrProjectModel(activeProjectName.takeIf { it.isNotBlank() }, model, eff)
                             },
                             permissionPreset = permissionPreset,
                             onSelectPermission = { next ->
