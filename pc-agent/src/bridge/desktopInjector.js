@@ -130,6 +130,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.draftDebounceTimer = null;
     this.pendingDraftPayload = null;
     this.draftInFlight = false;
+    this.suppressPcDraftUntilMs = 0;
     this.restartTimer = null;
     this.tempScriptPath = null;
   }
@@ -193,7 +194,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1251.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1270.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -264,6 +265,8 @@ export class AntigravityDesktopInjector extends EventEmitter {
       return;
     }
     if (msg.event === 'pc_draft_fast') {
+      // Never bounce stale PC drafts back to Android while Android is actively typing!
+      if (Date.now() < this.suppressPcDraftUntilMs) return;
       const nextDraft = String(msg.draft ?? '');
       const nextCStart = Number.isFinite(Number(msg.draftCursorStart))
         ? Math.max(0, Math.min(nextDraft.length, Number(msg.draftCursorStart)))
@@ -282,10 +285,14 @@ export class AntigravityDesktopInjector extends EventEmitter {
         : [];
       const nextChipsSig = nextChips.map((c) => `${c.provider}:${c.label}:${c.url}`).join(';');
       if (
-        nextDraft !== this.lastDraft ||
-        nextCStart !== this.lastDraftCursorStart ||
-        nextCEnd !== this.lastDraftCursorEnd ||
-        nextChipsSig !== this.lastDraftChipsSig
+        !msg.draftSuppressed &&
+        Date.now() >= this.suppressPcDraftUntilMs &&
+        (
+          nextDraft !== this.lastDraft ||
+          nextCStart !== this.lastDraftCursorStart ||
+          nextCEnd !== this.lastDraftCursorEnd ||
+          nextChipsSig !== this.lastDraftChipsSig
+        )
       ) {
         this.lastDraft = nextDraft;
         this.lastDraftCursorStart = nextCStart;
@@ -334,10 +341,14 @@ export class AntigravityDesktopInjector extends EventEmitter {
         : [];
       const nextChipsSig = nextChips.map((c) => `${c.provider}:${c.label}:${c.url}`).join(';');
       if (
-        nextDraft !== this.lastDraft ||
-        nextCStart !== this.lastDraftCursorStart ||
-        nextCEnd !== this.lastDraftCursorEnd ||
-        nextChipsSig !== this.lastDraftChipsSig
+        !msg.draftSuppressed &&
+        Date.now() >= this.suppressPcDraftUntilMs &&
+        (
+          nextDraft !== this.lastDraft ||
+          nextCStart !== this.lastDraftCursorStart ||
+          nextCEnd !== this.lastDraftCursorEnd ||
+          nextChipsSig !== this.lastDraftChipsSig
+        )
       ) {
         this.lastDraft = nextDraft;
         this.lastDraftCursorStart = nextCStart;
@@ -496,6 +507,8 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.lastDraftSource = 'android';
     this.lastDraftProject = project || null;
     this.lastDraftUpdatedAtMs = Math.round(Number(updatedAtMs) || Date.now());
+    // Immediately block PC->Android draft echoes for 2.4s so Android typing is NEVER overwritten!
+    this.suppressPcDraftUntilMs = Date.now() + 2400;
 
     if (!pushToNative || !this.isDirectInjectEnabled() || process.platform !== 'win32') return;
     this.pendingDraftPayload = { text: clean, cursorStart: cStart, cursorEnd: cEnd };

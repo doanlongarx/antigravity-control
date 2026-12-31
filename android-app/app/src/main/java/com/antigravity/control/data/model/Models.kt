@@ -578,6 +578,17 @@ data class QuotaAccount(
     val updatedAtIso: String = ""
 )
 
+data class RemoteQuotaSwitchSession(
+    val sessionId: String,
+    val targetEmail: String,
+    val authUrl: String,
+    val baseUrl: String = "",
+    val token: String = "",
+    val duoPcId: String? = null,
+    val isSubmittingCode: Boolean = false,
+    val errorMessage: String? = null
+)
+
 data class DiscoveredQuotaHost(
     val host: String,
     val port: Int,

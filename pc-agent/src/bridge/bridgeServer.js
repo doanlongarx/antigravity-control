@@ -64,7 +64,7 @@ function safeResolveInProject(projectRoot, relPath) {
 }
 
 export class DesktopBridgeServer {
-  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, desktopInjector = null, duoRelay = null, onQuotaRefreshRequested = null, onQuotaSwitchRequested = null, onQuotaPrefsUpdated = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
+  constructor({ config, watcher, syncEngine, agyRunner, driveAuth, quotaStore = null, modelCatalog = null, nativeWatcher = null, internetTunnel = null, desktopInjector = null, duoRelay = null, onQuotaRefreshRequested = null, onQuotaSwitchRequested = null, onQuotaSwitchRemoteStart = null, onQuotaSwitchRemoteCode = null, onQuotaSwitchRemoteCancel = null, onQuotaPrefsUpdated = null, onAndroidReplyReceived = null, onLivePrefsUpdated = null }) {
     this.config = config;
     this.watcher = watcher;
     this.syncEngine = syncEngine;
@@ -78,6 +78,9 @@ export class DesktopBridgeServer {
     this.duoRelay = duoRelay;
     this.onQuotaRefreshRequested = onQuotaRefreshRequested;
     this.onQuotaSwitchRequested = onQuotaSwitchRequested;
+    this.onQuotaSwitchRemoteStart = onQuotaSwitchRemoteStart;
+    this.onQuotaSwitchRemoteCode = onQuotaSwitchRemoteCode;
+    this.onQuotaSwitchRemoteCancel = onQuotaSwitchRemoteCancel;
     this.onQuotaPrefsUpdated = onQuotaPrefsUpdated;
     this.onAndroidReplyReceived = onAndroidReplyReceived;
     this.onLivePrefsUpdated = onLivePrefsUpdated;
@@ -369,8 +372,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.26.0',
-        protocolVersion: 21,
+        appVersion: '1.27.0',
+        protocolVersion: 22,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -392,7 +395,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.26.0',
+        appVersion: '1.27.0',
       });
       return;
     }
@@ -478,6 +481,55 @@ export class DesktopBridgeServer {
       return;
     }
 
+    if (pathname === '/api/quota/switch-remote/start' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const email = String(body.email || '').trim().toLowerCase();
+        const r = this.onQuotaSwitchRemoteStart
+          ? await this.onQuotaSwitchRemoteStart(email)
+          : { ok: false, error: 'PC chưa hỗ trợ đổi tài khoản từ xa (--no-browser)' };
+        const snap = this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] };
+        sendJson(res, r?.ok ? 200 : 500, { ...r, quota: snap });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/quota/switch-remote/code' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const r = this.onQuotaSwitchRemoteCode
+          ? await this.onQuotaSwitchRemoteCode(body.sessionId || '', body.code || '')
+          : { ok: false, error: 'PC chưa hỗ trợ nhận mã xác nhận từ xa' };
+        const snap = this.quotaStore ? this.quotaStore.getSnapshot() : { accounts: [] };
+        if (r?.ok) this.broadcast({ type: 'quota_update', quota: snap });
+        sendJson(res, r?.ok ? 200 : 400, { ...r, quota: snap });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
+      return;
+    }
+
+    if (pathname === '/api/quota/switch-remote/cancel' && req.method === 'POST') {
+      if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+      const body = await readJsonBody(req).catch(() => ({}));
+      const r = this.onQuotaSwitchRemoteCancel ? this.onQuotaSwitchRemoteCancel(body.sessionId || '') : { ok: true };
+      sendJson(res, 200, r || { ok: true });
+      return;
+    }
+
     if (pathname === '/api/quota/prefs' && req.method === 'POST') {
       if (!isLocalhostRequest(req) && !this.isAuthorized(req, urlObj)) {
         sendJson(res, 401, { error: 'Unauthorized' });
@@ -530,8 +582,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.26.0',
-          protocolVersion: 21,
+          appVersion: '1.27.0',
+          protocolVersion: 22,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -903,7 +955,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.26.0',
+          appVersion: '1.27.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);

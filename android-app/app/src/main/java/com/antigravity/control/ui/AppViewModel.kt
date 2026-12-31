@@ -35,6 +35,7 @@ import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.RemoteQuotaSwitchSession
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.StorageStats
 import com.antigravity.control.data.model.ToolCallRecord
@@ -88,6 +89,7 @@ data class UiState(
     val prefilledPrompt: String = "",
     val isRefreshingQuota: Boolean = false,
     val switchingQuotaEmail: String? = null,
+    val remoteSwitchSession: RemoteQuotaSwitchSession? = null,
     val isScanningLaptops: Boolean = false,
     val discoveredQuotaHosts: List<DiscoveredQuotaHost> = emptyList(),
     val isRefreshingModels: Boolean = false,
@@ -504,15 +506,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (source == "android") return
         val now = System.currentTimeMillis()
+        // HARD ANTI-OVERWRITE GUARD: never let stale PC drafts overwrite active Android typing or Vietnamese IME!
+        if ((now - lastSentDraftMs) < 2600L) return
         val cStart = cursorStart.coerceIn(0, text.length)
         val cEnd = cursorEnd.coerceIn(cStart, text.length)
-        // Suppress echo bounce right after Android pushed the exact same text & cursor
-        if (text == lastSentDraftText &&
-            cStart == lastSentDraftCursorStart &&
-            cEnd == lastSentDraftCursorEnd &&
-            chips.isEmpty() &&
-            (now - lastSentDraftMs) < 900L
-        ) return
         _ui.update { cur ->
             if (cur.remoteLiveDraft == text &&
                 cur.remoteLiveDraftCursorStart == cStart &&
@@ -3003,7 +3000,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isBlank() || _ui.value.switchingQuotaEmail != null) return
         viewModelScope.launch {
             _ui.update { it.copy(switchingQuotaEmail = clean) }
-            showMessage("⇄ Đang gửi lệnh đổi Antigravity zin sang $clean (mở trình duyệt hệ thống trên PC)…")
+            showMessage("⇄ Đang khởi tạo đổi tài khoản từ xa sang $clean (agy login --no-browser)…")
 
             // 1. Find an already-online PC, OR probe paired PCs immediately on LAN/Tailscale/Tunnel/DUO!
             var targetPc = settings.value.pairedComputers.firstOrNull { it.isOnline }
@@ -3035,11 +3032,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 .firstOrNull { it.lanHost == fallbackHost || it.tailscaleHost == fallbackHost }
                 ?.token.orEmpty()
 
+            var startedRemote = false
             val resultMsg = when {
                 targetPc != null && !targetPc.isDuoRelayActive -> {
-                    val res = app.quotaRepository.switchAccountOnPc(targetPc.activeBaseUrl(), targetPc.token, clean)
+                    val res = app.quotaRepository.startRemoteSwitchOnPc(targetPc.activeBaseUrl(), targetPc.token, clean)
                     res.fold(
-                        onSuccess = { msg -> "✓ $msg" },
+                        onSuccess = { st ->
+                            if (st.alreadyActive) {
+                                "✓ ${st.message.ifBlank { "Antigravity zin đang dùng sẵn $clean" }}"
+                            } else if (st.authUrl.isNotBlank()) {
+                                startedRemote = true
+                                val sess = RemoteQuotaSwitchSession(
+                                    sessionId = st.sessionId,
+                                    targetEmail = clean,
+                                    authUrl = st.authUrl,
+                                    baseUrl = targetPc.activeBaseUrl(),
+                                    token = targetPc.token
+                                )
+                                _ui.update { it.copy(remoteSwitchSession = sess) }
+                                openExternalAuthUrl(st.authUrl)
+                                "Mở Chrome trên điện thoại → chọn $clean → dán mã xác nhận vào hộp thoại."
+                            } else {
+                                "⚠️ PC chưa trả về đường dẫn đăng nhập Google."
+                            }
+                        },
                         onFailure = { err -> "⚠️ Đổi tài khoản thất bại: ${err.message}" }
                     )
                 }
@@ -3047,25 +3063,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val resp = app.duoRelayClient.sendEncryptedCommand(
                         targetPc,
                         buildJsonObject {
-                            put("type", "quota_switch_account")
+                            put("type", "quota_switch_remote_start")
                             put("email", clean)
                         },
-                        timeoutMs = 185_000L
+                        timeoutMs = 30_000L
                     )
                     val qElem = resp?.get("quota")?.toString()
                     if (!qElem.isNullOrBlank() && qElem != "null") {
                         app.quotaRepository.ingestQuotaSnapshotJson(qElem)
                     }
                     if (resp?.get("ok")?.jsonPrimitive?.content == "true") {
-                        "✓ Đã chuyển tài khoản Antigravity zin sang $clean qua Internet!"
+                        val already = resp["alreadyActive"]?.jsonPrimitive?.content == "true"
+                        val authUrl = resp["authUrl"]?.jsonPrimitive?.content.orEmpty()
+                        val sessionId = resp["sessionId"]?.jsonPrimitive?.content.orEmpty()
+                        if (already) {
+                            "✓ Antigravity zin đang dùng sẵn $clean"
+                        } else if (authUrl.isNotBlank()) {
+                            startedRemote = true
+                            val sess = RemoteQuotaSwitchSession(
+                                sessionId = sessionId,
+                                targetEmail = clean,
+                                authUrl = authUrl,
+                                duoPcId = targetPc.id
+                            )
+                            _ui.update { it.copy(remoteSwitchSession = sess) }
+                            openExternalAuthUrl(authUrl)
+                            "Mở Chrome trên điện thoại → chọn $clean → dán mã xác nhận vào hộp thoại."
+                        } else {
+                            "⚠️ PC chưa trả về đường dẫn đăng nhập Google."
+                        }
                     } else {
-                        "⚠️ ${resp?.get("error")?.jsonPrimitive?.content ?: "Không thể chuyển tài khoản qua DUO Relay"}"
+                        "⚠️ ${resp?.get("error")?.jsonPrimitive?.content ?: "Không thể khởi tạo đổi tài khoản qua DUO Relay"}"
                     }
                 }
                 fallbackHost.isNotBlank() && fallbackPort != 47822 -> {
-                    val res = app.quotaRepository.switchAccountOnPc("http://$fallbackHost:$fallbackPort", fallbackToken, clean)
+                    val base = "http://$fallbackHost:$fallbackPort"
+                    val res = app.quotaRepository.startRemoteSwitchOnPc(base, fallbackToken, clean)
                     res.fold(
-                        onSuccess = { msg -> "✓ $msg" },
+                        onSuccess = { st ->
+                            if (st.alreadyActive) {
+                                "✓ ${st.message.ifBlank { "Antigravity zin đang dùng sẵn $clean" }}"
+                            } else if (st.authUrl.isNotBlank()) {
+                                startedRemote = true
+                                val sess = RemoteQuotaSwitchSession(
+                                    sessionId = st.sessionId,
+                                    targetEmail = clean,
+                                    authUrl = st.authUrl,
+                                    baseUrl = base,
+                                    token = fallbackToken
+                                )
+                                _ui.update { it.copy(remoteSwitchSession = sess) }
+                                openExternalAuthUrl(st.authUrl)
+                                "Mở Chrome trên điện thoại → chọn $clean → dán mã xác nhận vào hộp thoại."
+                            } else {
+                                "⚠️ PC chưa trả về đường dẫn đăng nhập Google."
+                            }
+                        },
                         onFailure = { err ->
                             if (err.message?.contains("401") == true) {
                                 "⚠️ Hãy quét mã QR ghép đôi PC 1 lần để cấp quyền đổi tài khoản từ xa."
@@ -3078,8 +3131,96 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> "⚠️ Không kết nối được máy tính Windows — hãy mở Antigravity Control Support trên PC và kiểm tra LAN/QR."
             }
             syncQuotaSurfaces()
-            _ui.update { it.copy(switchingQuotaEmail = null) }
+            if (!startedRemote) {
+                _ui.update { it.copy(switchingQuotaEmail = null) }
+            }
             showMessage(resultMsg)
+        }
+    }
+
+    fun openExternalAuthUrl(url: String) {
+        if (url.isBlank()) return
+        runCatching {
+            val intent = CustomTabsIntent.Builder().build()
+            intent.intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            intent.launchUrl(app, Uri.parse(url))
+        }.onFailure {
+            runCatching {
+                val i = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(i)
+            }
+        }
+    }
+
+    fun submitRemoteQuotaCode(code: String) {
+        val sess = _ui.value.remoteSwitchSession ?: return
+        val cleanCode = code.trim()
+        if (cleanCode.isBlank() || sess.isSubmittingCode) return
+        viewModelScope.launch {
+            _ui.update { it.copy(remoteSwitchSession = sess.copy(isSubmittingCode = true, errorMessage = null)) }
+            val resultMsg: Result<String> = if (!sess.duoPcId.isNullOrBlank()) {
+                val pc = settings.value.pairedComputers.find { it.id == sess.duoPcId }
+                if (pc == null) {
+                    Result.failure(Exception("Không tìm thấy PC đã ghép đôi."))
+                } else {
+                    val resp = app.duoRelayClient.sendEncryptedCommand(
+                        pc,
+                        buildJsonObject {
+                            put("type", "quota_switch_remote_code")
+                            put("sessionId", sess.sessionId)
+                            put("code", cleanCode)
+                        },
+                        timeoutMs = 45_000L
+                    )
+                    val qElem = resp?.get("quota")?.toString()
+                    if (!qElem.isNullOrBlank() && qElem != "null") {
+                        app.quotaRepository.ingestQuotaSnapshotJson(qElem)
+                    }
+                    if (resp?.get("ok")?.jsonPrimitive?.content == "true") {
+                        Result.success(resp["message"]?.jsonPrimitive?.content ?: "Đã chuyển tài khoản sang ${sess.targetEmail}!")
+                    } else {
+                        Result.failure(Exception(resp?.get("error")?.jsonPrimitive?.content ?: "Mã xác nhận không hợp lệ"))
+                    }
+                }
+            } else {
+                app.quotaRepository.submitRemoteSwitchCodeOnPc(sess.baseUrl, sess.token, sess.sessionId, cleanCode)
+            }
+
+            syncQuotaSurfaces()
+            resultMsg.fold(
+                onSuccess = { msg ->
+                    _ui.update { it.copy(remoteSwitchSession = null, switchingQuotaEmail = null) }
+                    showMessage("✓ $msg")
+                },
+                onFailure = { err ->
+                    _ui.update {
+                        it.copy(remoteSwitchSession = sess.copy(isSubmittingCode = false, errorMessage = err.message ?: "Lỗi xác nhận mã"))
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelRemoteQuotaSwitch() {
+        val sess = _ui.value.remoteSwitchSession
+        _ui.update { it.copy(remoteSwitchSession = null, switchingQuotaEmail = null) }
+        if (sess == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!sess.duoPcId.isNullOrBlank()) {
+                val pc = settings.value.pairedComputers.find { it.id == sess.duoPcId } ?: return@launch
+                app.duoRelayClient.sendEncryptedCommand(
+                    pc,
+                    buildJsonObject {
+                        put("type", "quota_switch_remote_cancel")
+                        put("sessionId", sess.sessionId)
+                    },
+                    timeoutMs = 6000L
+                )
+            } else if (sess.baseUrl.isNotBlank()) {
+                app.quotaRepository.cancelRemoteSwitchOnPc(sess.baseUrl, sess.token, sess.sessionId)
+            }
         }
     }
 

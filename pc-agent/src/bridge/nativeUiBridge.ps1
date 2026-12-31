@@ -1151,7 +1151,9 @@ while ($running) {
           $cEnd = if ($null -ne $cmd.cursorEnd) { [int]$cmd.cursorEnd } else { $cStart }
           $lastInjectedDraft = $txt
           $lastInjectedCursor = "$cStart`:$cEnd"
-          $suppressPcDraftUntilMs = (Get-NowMs) + 750
+          $lastDraftOnlySig = "$txt|$cStart`:$cEnd|"
+          # Hard suppression window so stale PC reads NEVER bounce back and overwrite active Android typing!
+          $suppressPcDraftUntilMs = (Get-NowMs) + 2200
           $res = Set-ComposerText $txt $true $cStart $cEnd $false $false
         }
         "submit_prompt" {
@@ -1165,7 +1167,8 @@ while ($running) {
           $verifyExact = if ($null -ne $cmd.verifyExact) { [bool]$cmd.verifyExact } else { $true }
           $lastInjectedDraft = ""
           $lastInjectedCursor = "0:0"
-          $suppressPcDraftUntilMs = (Get-NowMs) + 1200
+          $lastDraftOnlySig = "|0:0|"
+          $suppressPcDraftUntilMs = (Get-NowMs) + 2200
           $res = Submit-ComposerPrompt $txt $attPaths $verifyExact
         }
         "queued_message_action" {
@@ -1246,8 +1249,38 @@ while ($running) {
       ($snap.draftChips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
     } else { "" }
     $lastDraftOnlySig = "$($snap.draft)|$curKey|$chipSig"
-    if (-not $sidebarChanged -and $now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft -and ($lastInjectedCursor -eq "" -or $curKey -eq $lastInjectedCursor)) {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$lastInjectedDraft|$curKey|$chipSig"
+    $inDraftSuppress = ($now -lt $suppressPcDraftUntilMs)
+    if ($inDraftSuppress) {
+      $emitDraft = if ($null -ne $lastInjectedDraft) { $lastInjectedDraft } else { $snap.draft }
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$emitDraft|$lastInjectedCursor|$chipSig"
+      if ($sig -ne $lastSig -or $sidebarChanged) {
+        $lastSig = $sig
+        $payload = @{
+          event = "pc_state"
+          ts = $now
+          nativeWindowOpen = $snap.nativeWindowOpen
+          windowTitle = $snap.windowTitle
+          pid = $snap.pid
+          draft = $emitDraft
+          draftCursorStart = $snap.draftCursorStart
+          draftCursorEnd = $snap.draftCursorEnd
+          draftChips = $snap.draftChips
+          draftSuppressed = $true
+          modelText = $snap.modelText
+          permissionText = $snap.permissionText
+          conversationTitle = $snap.conversationTitle
+          hasAcceptAll = $snap.hasAcceptAll
+          hasRejectAll = $snap.hasRejectAll
+          pendingFilesHeader = $snap.pendingFilesHeader
+          queuedMessages = $snap.queuedMessages
+          liveElapsedText = $snap.liveElapsedText
+          liveElapsedMs = $snap.liveElapsedMs
+        }
+        if ($null -ne $emitSidebar) {
+          $payload.sidebarItems = $emitSidebar
+        }
+        Emit-Json $payload
+      }
     } else {
       $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$($snap.draft)|$curKey|$chipSig"
       if ($sig -ne $lastSig -or $sidebarChanged) {
@@ -1262,6 +1295,7 @@ while ($running) {
           draftCursorStart = $snap.draftCursorStart
           draftCursorEnd = $snap.draftCursorEnd
           draftChips = $snap.draftChips
+          draftSuppressed = $false
           modelText = $snap.modelText
           permissionText = $snap.permissionText
           conversationTitle = $snap.conversationTitle
@@ -1278,7 +1312,7 @@ while ($running) {
         Emit-Json $payload
       }
     }
-  } elseif (-not $hasQueued -and $script:msgInput -ne $null -and ($now - $lastPollMs) -ge 90) {
+  } elseif (-not $hasQueued -and $script:msgInput -ne $null -and ($now -ge $suppressPcDraftUntilMs) -and ($now - $lastPollMs) -ge 90) {
     $lastPollMs = $now
     $st = Read-MessageInputState
     if ($null -ne $st) {
@@ -1288,17 +1322,14 @@ while ($running) {
       } else { "" }
       $dSig = "$($st.text)|$curKey|$chipSig"
       if ($dSig -ne $lastDraftOnlySig) {
-        $suppressed = ($now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $st.text -eq $lastInjectedDraft -and ($lastInjectedCursor -eq "" -or $curKey -eq $lastInjectedCursor))
-        if (-not $suppressed) {
-          $lastDraftOnlySig = $dSig
-          Emit-Json @{
-            event = "pc_draft_fast"
-            ts = $now
-            draft = $st.text
-            draftCursorStart = $st.cursorStart
-            draftCursorEnd = $st.cursorEnd
-            draftChips = $st.chips
-          }
+        $lastDraftOnlySig = $dSig
+        Emit-Json @{
+          event = "pc_draft_fast"
+          ts = $now
+          draft = $st.text
+          draftCursorStart = $st.cursorStart
+          draftCursorEnd = $st.cursorEnd
+          draftChips = $st.chips
         }
       }
     }

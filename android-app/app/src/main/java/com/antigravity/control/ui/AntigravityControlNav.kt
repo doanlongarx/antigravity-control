@@ -100,8 +100,18 @@ fun AntigravityControlRoot(
         )
     }
     var composerValue by remember { mutableStateOf(TextFieldValue("")) }
+    var lastLocalTypeAtMs by remember { mutableStateOf(0L) }
     val setComposerPlainText: (String) -> Unit = { txt ->
+        lastLocalTypeAtMs = System.currentTimeMillis()
         composerValue = TextFieldValue(text = txt, selection = TextRange(txt.length))
+    }
+    val handleLocalComposerChange: (TextFieldValue) -> Unit = { next ->
+        val textChanged = next.text != composerValue.text
+        composerValue = next
+        if (textChanged) {
+            lastLocalTypeAtMs = System.currentTimeMillis()
+        }
+        viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
     }
     var selectedModel by remember(settings.defaultModel) { mutableStateOf(settings.defaultModel) }
     var selectedEffort by remember(settings.defaultEffort) { mutableStateOf(settings.defaultEffort) }
@@ -136,8 +146,12 @@ fun AntigravityControlRoot(
     }
 
     // Real-time 2-way typing + exact text cursor mirror: PC Antigravity zin -> Android ComposerBar!
+    // STRICT ANTI-OVERWRITE GUARD: never disturb active typing or Vietnamese Telex/VNI IME composition!
     LaunchedEffect(ui.remoteLiveDraftSeq) {
         if (ui.remoteLiveDraftSeq > 0L) {
+            val now = System.currentTimeMillis()
+            if (composerValue.composition != null) return@LaunchedEffect
+            if ((now - lastLocalTypeAtMs) < 2600L) return@LaunchedEffect
             val remote = ui.remoteLiveDraft ?: ""
             val cStart = ui.remoteLiveDraftCursorStart.coerceIn(0, remote.length)
             val cEnd = ui.remoteLiveDraftCursorEnd.coerceIn(cStart, remote.length)
@@ -254,10 +268,7 @@ fun AntigravityControlRoot(
                                 settings = settings,
                                 threads = threads,
                                 composerValue = if (route is ActiveRoute.Home) composerValue else TextFieldValue(""),
-                                onComposerValueChange = { next ->
-                                    composerValue = next
-                                    viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
-                                },
+                                onComposerValueChange = handleLocalComposerChange,
                                 modelCatalog = modelCatalog,
                                 selectedModel = selectedModel,
                                 selectedEffort = selectedEffort,
@@ -365,10 +376,7 @@ fun AntigravityControlRoot(
                                 activeProjectName = activeProjectName,
                                 mentionableFiles = mentionableFiles,
                                 composerValue = composerValue,
-                                onComposerValueChange = { next ->
-                                    composerValue = next
-                                    viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
-                                },
+                                onComposerValueChange = handleLocalComposerChange,
                                 onNavigate = { route = it },
                                 onVoiceInput = startVoiceDictation,
                                 onPickAttachment = openAttachmentPicker,
@@ -388,10 +396,7 @@ fun AntigravityControlRoot(
                             settings = settings,
                             threads = threads,
                             composerValue = composerValue,
-                            onComposerValueChange = { next ->
-                                composerValue = next
-                                viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
-                            },
+                            onComposerValueChange = handleLocalComposerChange,
                             modelCatalog = modelCatalog,
                             selectedModel = selectedModel,
                             selectedEffort = selectedEffort,
@@ -550,10 +555,7 @@ fun AntigravityControlRoot(
                             activeProjectName = activeProjectName,
                             mentionableFiles = mentionableFiles,
                             composerValue = composerValue,
-                            onComposerValueChange = { next ->
-                                composerValue = next
-                                viewModel.broadcastLiveDraft(next.text, next.selection.start, next.selection.end)
-                            },
+                            onComposerValueChange = handleLocalComposerChange,
                             onNavigate = { route = it },
                             onVoiceInput = startVoiceDictation,
                             onPickAttachment = openAttachmentPicker,
@@ -818,10 +820,14 @@ private fun SecondaryPaneContent(
                 settings = settings,
                 isRefreshing = ui.isRefreshingQuota,
                 switchingEmail = ui.switchingQuotaEmail,
+                remoteSwitchSession = ui.remoteSwitchSession,
                 isScanningLaptops = ui.isScanningLaptops,
                 discoveredHosts = ui.discoveredQuotaHosts,
                 onRefreshAll = { viewModel.refreshQuotaAll(silent = false, forcePcRefresh = true) },
                 onSwitchAccount = { email -> viewModel.switchQuotaAccount(email) },
+                onOpenRemoteAuthUrl = { url -> viewModel.openExternalAuthUrl(url) },
+                onSubmitRemoteAuthCode = { code -> viewModel.submitRemoteQuotaCode(code) },
+                onCancelRemoteSwitch = { viewModel.cancelRemoteQuotaSwitch() },
                 onChangeRefreshInterval = { sec -> viewModel.updateQuotaRefreshInterval(sec) },
                 onScanLaptops = { viewModel.scanLaptopsForQuota() },
                 onSyncFromHost = { host, port -> viewModel.syncQuotaFromHost(host, port) },

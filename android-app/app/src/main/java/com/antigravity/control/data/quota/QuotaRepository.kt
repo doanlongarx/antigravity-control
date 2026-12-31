@@ -137,6 +137,77 @@ class QuotaRepository(
         }.getOrNull()
     }
 
+    data class RemoteSwitchStartResponse(
+        val alreadyActive: Boolean = false,
+        val sessionId: String = "",
+        val authUrl: String = "",
+        val message: String = ""
+    )
+
+    suspend fun startRemoteSwitchOnPc(baseUrl: String, token: String, email: String): Result<RemoteSwitchStartResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = buildJsonObject { put("email", email.trim().lowercase()) }.toString()
+                val builder = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/quota/switch-remote/start")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                val http = fastHttp.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
+                http.newCall(builder.build()).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val quotaElem = obj?.get("quota")?.toString()
+                    if (!quotaElem.isNullOrBlank()) ingestQuotaSnapshotJson(quotaElem)
+                    if (!res.isSuccessful || obj?.get("ok")?.jsonPrimitive?.booleanOrNull == false) {
+                        error(obj?.str("error").orEmpty().ifBlank { "HTTP ${res.code}" })
+                    }
+                    RemoteSwitchStartResponse(
+                        alreadyActive = obj?.get("alreadyActive")?.jsonPrimitive?.booleanOrNull == true,
+                        sessionId = obj?.str("sessionId").orEmpty(),
+                        authUrl = obj?.str("authUrl").orEmpty(),
+                        message = obj?.str("message").orEmpty()
+                    )
+                }
+            }
+        }
+
+    suspend fun submitRemoteSwitchCodeOnPc(baseUrl: String, token: String, sessionId: String, code: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = buildJsonObject {
+                    put("sessionId", sessionId)
+                    put("code", code.trim())
+                }.toString()
+                val builder = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/quota/switch-remote/code")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                val http = fastHttp.newBuilder().readTimeout(45, TimeUnit.SECONDS).build()
+                http.newCall(builder.build()).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val quotaElem = obj?.get("quota")?.toString()
+                    if (!quotaElem.isNullOrBlank()) ingestQuotaSnapshotJson(quotaElem)
+                    if (!res.isSuccessful || obj?.get("ok")?.jsonPrimitive?.booleanOrNull == false) {
+                        error(obj?.str("error").orEmpty().ifBlank { "HTTP ${res.code}" })
+                    }
+                    obj?.str("message").orEmpty().ifBlank { "Đã chuyển tài khoản Antigravity thành công!" }
+                }
+            }
+        }
+
+    suspend fun cancelRemoteSwitchOnPc(baseUrl: String, token: String, sessionId: String) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = buildJsonObject { put("sessionId", sessionId) }.toString()
+                val builder = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/quota/switch-remote/cancel")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                fastHttp.newCall(builder.build()).execute().close()
+            }
+        }
+
     suspend fun switchAccountOnPc(baseUrl: String, token: String, email: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {

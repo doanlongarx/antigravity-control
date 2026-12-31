@@ -201,6 +201,19 @@ async function initEngine() {
         const r = await quotaRunner?.switchAccount(cmd.email);
         return { ...(r || { ok: false }), quota: quotaStore?.getSnapshot?.() || null };
       }
+      if (cmd.type === 'quota_switch_remote_start') {
+        const r = await quotaRunner?.startRemoteNoBrowserLogin(cmd.email);
+        return { ...(r || { ok: false }), quota: quotaStore?.getSnapshot?.() || null };
+      }
+      if (cmd.type === 'quota_switch_remote_code') {
+        const r = await quotaRunner?.submitRemoteLoginCode(cmd.sessionId || '', cmd.code || '');
+        updateTrayIconAndMenu();
+        notifyRendererState();
+        return { ...(r || { ok: false }), quota: quotaStore?.getSnapshot?.() || null };
+      }
+      if (cmd.type === 'quota_switch_remote_cancel') {
+        return quotaRunner?.cancelRemoteLogin(cmd.sessionId || '') || { ok: true };
+      }
       if (cmd.type === 'quota_update_prefs' && cmd.prefs) {
         quotaStore?.updatePreferences(cmd.prefs);
         if (cmd.prefs.refreshIntervalSeconds !== undefined) quotaRunner?.startPeriodicRefresh();
@@ -433,6 +446,18 @@ async function startBridgeServer() {
         updateTrayIconAndMenu();
         notifyRendererState();
         return r;
+      },
+      onQuotaSwitchRemoteStart: async (email) => {
+        return quotaRunner?.startRemoteNoBrowserLogin(email);
+      },
+      onQuotaSwitchRemoteCode: async (sessionId, code) => {
+        const r = await quotaRunner?.submitRemoteLoginCode(sessionId, code);
+        updateTrayIconAndMenu();
+        notifyRendererState();
+        return r;
+      },
+      onQuotaSwitchRemoteCancel: (sessionId) => {
+        return quotaRunner?.cancelRemoteLogin(sessionId);
       },
       onQuotaPrefsUpdated: (patch) => {
         if (patch?.refreshIntervalSeconds !== undefined) {

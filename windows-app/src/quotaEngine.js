@@ -66,6 +66,7 @@ class StandaloneQuotaRunner {
     this.soonRefreshTimer = null;
     this.lastActiveSignature = '';
     this.lastExpiredRefreshAt = new Map();
+    this.remoteLoginSession = null;
     this.legacyServers = [];
   }
 
@@ -572,7 +573,230 @@ class StandaloneQuotaRunner {
     }
   }
 
+  /**
+   * Remote Account Switch (Cách 2 — documented `agy login --no-browser` handoff):
+   * PC runs official `agy login --no-browser`, extracts Google's official OAuth URL,
+   * and keeps stdin open waiting for the authorization code pasted from the user's phone Chrome!
+   */
+  async startRemoteNoBrowserLogin(targetEmail = '') {
+    const email = String(targetEmail || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      return { ok: false, error: 'Email tài khoản Google không hợp lệ' };
+    }
+    const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
+    this.cancelRemoteLogin();
+
+    const currentEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
+    if (currentEmail && currentEmail.toLowerCase() === email) {
+      this.quotaStore.setActiveAccountEmail(email);
+      await this.quotaStore.refreshFromAgyCli(agyExe);
+      this.onUpdated?.();
+      return {
+        ok: true,
+        alreadyActive: true,
+        activeAccountEmail: email,
+        message: `Antigravity zin đang dùng sẵn tài khoản ${email}`,
+      };
+    }
+
+    // Clear previous account only right before starting the new official `--no-browser` login
+    if (currentEmail) {
+      this.log('INFO', 'RemoteSwitch', `Đăng xuất phiên cũ (${currentEmail}) để mở luồng --no-browser cho ${email}…`);
+      await execAgy(agyExe, ['logout'], 10_000).catch(() => {});
+    }
+
+    const sessionId = `rlog-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    this.isSwitching = true;
+    this.switchingEmail = email;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let child = null;
+      let combinedOut = '';
+
+      const settle = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(urlTimer);
+        resolve(payload);
+      };
+
+      const urlTimer = setTimeout(() => {
+        this.cancelRemoteLogin(sessionId);
+        settle({
+          ok: false,
+          error: 'Không nhận được đường dẫn đăng nhập từ agy login --no-browser (quá thời gian).',
+        });
+      }, 20_000);
+
+      try {
+        child = spawn(agyExe, ['login', '--no-browser'], {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        this.isSwitching = false;
+        this.switchingEmail = '';
+        settle({ ok: false, error: err.message });
+        return;
+      }
+
+      const sessionObj = {
+        sessionId,
+        email,
+        agyExe,
+        child,
+        authUrl: '',
+        output: '',
+        exited: false,
+        exitCode: null,
+        expireTimer: setTimeout(() => {
+          if (this.remoteLoginSession?.sessionId === sessionId) {
+            this.cancelRemoteLogin(sessionId);
+          }
+        }, 5 * 60_000),
+      };
+      this.remoteLoginSession = sessionObj;
+
+      const handleChunk = (chunk) => {
+        const txt = chunk.toString('utf8');
+        combinedOut += txt;
+        sessionObj.output += txt;
+        if (!settled) {
+          const m = combinedOut.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i);
+          if (m && m[0]) {
+            const authUrl = m[0].replace(/[).,;]+$/, '');
+            sessionObj.authUrl = authUrl;
+            this.log('INFO', 'RemoteSwitch', `Đã tạo đường dẫn Google OAuth chính thức (--no-browser) cho ${email}`);
+            settle({
+              ok: true,
+              mode: 'remote_code',
+              sessionId,
+              targetEmail: email,
+              authUrl,
+            });
+          }
+        }
+      };
+
+      child.stdout.on('data', handleChunk);
+      child.stderr.on('data', handleChunk);
+      child.on('exit', (code) => {
+        sessionObj.exited = true;
+        sessionObj.exitCode = code;
+        if (!settled) {
+          this.cancelRemoteLogin(sessionId);
+          settle({
+            ok: false,
+            error: `agy login --no-browser thoát sớm (code=${code}). ${combinedOut.trim().slice(0, 200)}`,
+          });
+        }
+      });
+      child.on('error', (err) => {
+        sessionObj.exited = true;
+        if (!settled) {
+          this.cancelRemoteLogin(sessionId);
+          settle({ ok: false, error: err.message });
+        }
+      });
+    });
+  }
+
+  /**
+   * Feeds the Google OAuth authorization code pasted by the user on Android back into
+   * the running official `agy login --no-browser` process on PC.
+   */
+  async submitRemoteLoginCode(sessionId, rawCode) {
+    const code = String(rawCode || '').trim();
+    if (!code) return { ok: false, error: 'Chưa nhập mã xác nhận Google' };
+    const sess = this.remoteLoginSession;
+    if (!sess || (sessionId && sess.sessionId !== sessionId)) {
+      return { ok: false, error: 'Phiên đổi tài khoản đã hết hạn hoặc bị hủy. Hãy bấm Đổi nhanh lại.' };
+    }
+    if (sess.exited || !sess.child?.stdin?.writable) {
+      this.cancelRemoteLogin(sess.sessionId);
+      return { ok: false, error: 'Tiến trình agy login --no-browser đã đóng. Hãy bấm Đổi nhanh lại.' };
+    }
+
+    const { agyExe, email } = sess;
+    const ok = await new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        clearTimeout(waitTimer);
+        resolve(v);
+      };
+      const waitTimer = setTimeout(() => finish(false), 30_000);
+      const onOut = (chunk) => {
+        const txt = chunk.toString('utf8');
+        if (/successfully signed in|signed in as|authentication complete/i.test(txt)) {
+          setTimeout(() => finish(true), 300);
+        }
+      };
+      sess.child.stdout.on('data', onOut);
+      sess.child.stderr.on('data', onOut);
+      sess.child.once('exit', (c) => finish(c === 0));
+      try {
+        sess.child.stdin.write(`${code}\n`, 'utf8');
+      } catch {
+        finish(false);
+      }
+    });
+
+    const verifiedEmail = await this.quotaStore.detectActiveAgyEmail(agyExe);
+    this.cancelRemoteLogin(sess.sessionId);
+
+    if (verifiedEmail) {
+      const cleanVerified = verifiedEmail.trim().toLowerCase();
+      const existing = (this.quotaStore.data.accounts || []).find(
+        (a) => a.email.toLowerCase() === cleanVerified || a.id.toLowerCase() === cleanVerified
+      );
+      this.quotaStore.setActiveAccountEmail(cleanVerified);
+      this.quotaStore.upsertAccount({
+        id: cleanVerified,
+        email: cleanVerified,
+        label: existing?.label || cleanVerified,
+        source: existing?.source && !existing.source.toLowerCase().includes('desktop') ? existing.source : 'Google',
+        profileKey: cleanVerified.replace(/[^a-z0-9._-]+/g, '_'),
+        hasStandaloneProfile: Boolean(existing?.hasStandaloneProfile),
+        needsRelogin: false,
+      });
+      await execAgy(agyExe, ['server', 'restart'], 10_000).catch(() => {});
+      await this.quotaStore.refreshFromAgyCli(agyExe);
+      this.onUpdated?.();
+      this.log('INFO', 'RemoteSwitch', `✓ Đổi tài khoản từ xa thành công sang ${cleanVerified}!`);
+      return {
+        ok: true,
+        activeAccountEmail: cleanVerified,
+        message: `Đã chuyển tài khoản Antigravity sang ${cleanVerified}`,
+      };
+    }
+
+    return {
+      ok: false,
+      error: ok
+        ? `Chưa xác nhận được email mới cho ${email}. Hãy thử lại.`
+        : 'Mã xác nhận Google không hợp lệ hoặc đã hết hạn. Hãy thử bấm Đổi nhanh lại.',
+    };
+  }
+
+  cancelRemoteLogin(sessionId = '') {
+    const sess = this.remoteLoginSession;
+    if (!sess) return { ok: true };
+    if (sessionId && sess.sessionId !== sessionId) return { ok: true };
+    clearTimeout(sess.expireTimer);
+    if (sess.child && !sess.exited) {
+      try { sess.child.kill(); } catch { /* ignore */ }
+    }
+    this.remoteLoginSession = null;
+    this.isSwitching = false;
+    this.switchingEmail = '';
+    return { ok: true };
+  }
+
   stop() {
+    this.cancelRemoteLogin();
     this.stopPeriodicRefresh();
     for (const s of this.legacyServers) {
       try { s.close(); } catch {}

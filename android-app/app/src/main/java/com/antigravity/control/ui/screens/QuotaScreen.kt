@@ -36,7 +36,11 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import com.antigravity.control.data.model.RemoteQuotaSwitchSession
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,10 +83,14 @@ fun QuotaScreen(
     settings: AppSettings,
     isRefreshing: Boolean,
     switchingEmail: String? = null,
+    remoteSwitchSession: RemoteQuotaSwitchSession? = null,
     isScanningLaptops: Boolean,
     discoveredHosts: List<DiscoveredQuotaHost>,
     onRefreshAll: () -> Unit,
     onSwitchAccount: (String) -> Unit = {},
+    onOpenRemoteAuthUrl: (String) -> Unit = {},
+    onSubmitRemoteAuthCode: (String) -> Unit = {},
+    onCancelRemoteSwitch: () -> Unit = {},
     onChangeRefreshInterval: (Int) -> Unit = {},
     onScanLaptops: () -> Unit,
     onSyncFromHost: (host: String, port: Int) -> Unit,
@@ -172,6 +180,98 @@ fun QuotaScreen(
             2 -> QuotaStandaloneWebTab(onWebQuotaCaptured = onWebQuotaCaptured)
         }
     }
+
+    if (remoteSwitchSession != null) {
+        RemoteAccountSwitchDialog(
+            session = remoteSwitchSession,
+            onOpenBrowser = { onOpenRemoteAuthUrl(remoteSwitchSession.authUrl) },
+            onSubmitCode = onSubmitRemoteAuthCode,
+            onCancel = onCancelRemoteSwitch
+        )
+    }
+}
+
+@Composable
+private fun RemoteAccountSwitchDialog(
+    session: RemoteQuotaSwitchSession,
+    onOpenBrowser: () -> Unit,
+    onSubmitCode: (String) -> Unit,
+    onCancel: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
+    var codeText by remember(session.sessionId) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!session.isSubmittingCode) onCancel() },
+        title = {
+            Text(
+                text = "Đổi tài khoản từ xa (không cần RDP)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Tài khoản đích: ${session.targetEmail}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.primary
+                )
+                Text(
+                    text = "1. Trên trình duyệt Chrome điện thoại, chọn đúng tài khoản và bấm Đăng nhập.\n2. Copy mã xác nhận Google hiển thị.\n3. Dán mã vào ô bên dưới để PC hoàn tất đổi tài khoản.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenBrowser, modifier = Modifier.weight(1f)) {
+                        Text("Mở lại Chrome", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val clip = clipboard.getText()?.text?.trim().orEmpty()
+                            if (clip.isNotBlank()) codeText = clip
+                        }
+                    ) {
+                        Text("Dán nhanh", maxLines = 1)
+                    }
+                }
+                OutlinedTextField(
+                    value = codeText,
+                    onValueChange = { codeText = it },
+                    label = { Text("Mã xác nhận từ Google") },
+                    singleLine = true,
+                    enabled = !session.isSubmittingCode,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!session.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = "⚠ ${session.errorMessage}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AgyColors.DangerRed
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmitCode(codeText) },
+                enabled = codeText.isNotBlank() && !session.isSubmittingCode
+            ) {
+                if (session.isSubmittingCode) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(if (session.isSubmittingCode) "Đang xác nhận…" else "Hoàn tất đổi")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, enabled = !session.isSubmittingCode) {
+                Text("Hủy")
+            }
+        }
+    )
 }
 
 @Composable
