@@ -246,6 +246,54 @@ data class ComposerAttachment(
     val textContent: String? = null
 )
 
+enum class ComposerStatusKind(val labelEn: String, val labelVi: String) {
+    READY("Ready", "Sẵn sàng"),
+    THINKING("Thinking...", "Đang suy nghĩ..."),
+    PLANNING("Planning...", "Đang lập kế hoạch..."),
+    EXECUTING("Executing...", "Đang thực thi..."),
+    REVIEW("Review", "Chờ duyệt"),
+    FINISHED("Finished", "Hoàn thành"),
+    SENDING("Sending...", "Đang gửi..."),
+    SENT("Sent", "Đã gửi"),
+    FAILED_TO_SEND("Failed to send", "Gửi thất bại"),
+    WAITING_APPROVAL("Waiting approval", "Chờ xác nhận"),
+    QUEUED("Queued", "Đang xếp hàng"),
+    STOPPING("Stopping...", "Đang dừng..."),
+    STOPPED("Stopped", "Đã dừng"),
+    SYNCING("Syncing...", "Đang đồng bộ..."),
+    RECONNECTING("Reconnecting...", "Đang kết nối lại..."),
+    OFFLINE("Offline", "Ngoại tuyến"),
+    ERROR("Error", "Lỗi")
+}
+
+data class ComposerStatusState(
+    val kind: ComposerStatusKind = ComposerStatusKind.READY,
+    val progressPercent: Int? = null,
+    val detail: String = "",
+    val canRetry: Boolean = false,
+    val failedThreadId: String? = null,
+    val failedPrompt: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+) {
+    fun shortLabel(): String = when (kind) {
+        ComposerStatusKind.SENDING -> if (progressPercent != null) "Đang gửi... (${progressPercent.coerceIn(0, 100)}%)" else "Đang gửi..."
+        else -> kind.labelVi
+    }
+
+    fun bilingualTitle(): String = when (kind) {
+        ComposerStatusKind.SENDING -> if (progressPercent != null) "Sending... ($progressPercent%) / Đang gửi... ($progressPercent%)" else "Sending... / Đang gửi..."
+        else -> "${kind.labelEn} / ${kind.labelVi}"
+    }
+}
+
+data class UploadedAttachmentRef(
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val localPath: String
+)
+
 @Serializable
 data class ConversationThread(
     val id: String,
@@ -257,6 +305,7 @@ data class ConversationThread(
     val effort: String = "xhigh",
     val permissionPreset: String = "REQUEST_REVIEW",
     val status: String = "IDLE", // NEEDS_YOU, RUNNING, UNREAD, IDLE
+    val agentPhase: String = "ready", // ready, thinking, planning, executing, review, error
     val pinned: Boolean = false,
     val archived: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),

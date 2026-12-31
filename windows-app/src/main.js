@@ -223,7 +223,12 @@ async function initEngine() {
         return { prefs: saved };
       }
       if (cmd.type === 'live_draft') {
-        desktopInjector?.setLiveDraft?.({ text: cmd.text || '', project: cmd.project || null });
+        desktopInjector?.setLiveDraft?.({
+          text: cmd.text || '',
+          cursorStart: Number.isFinite(Number(cmd.cursorStart)) ? Number(cmd.cursorStart) : -1,
+          cursorEnd: Number.isFinite(Number(cmd.cursorEnd)) ? Number(cmd.cursorEnd) : -1,
+          project: cmd.project || null,
+        });
         notifyRendererState();
         return { received: true };
       }
@@ -258,15 +263,20 @@ async function initEngine() {
             prompt: promptText,
             conversationTitle: cmd.title || cmd.project || '',
             model: cmd.model || '',
+            verifyExact: cmd.verifyExact !== false,
             autoSubmit: config.desktopControl?.autoSubmitPrompt !== false,
           });
           if (injectRes.ok) {
-            pushLog('INFO', 'DUO-Relay', `Đã nhập lệnh qua Internet vào Antigravity zin: ${promptText.slice(0, 70)}`);
+            pushLog('INFO', 'DUO-Relay', `Đã xác minh & nhập lệnh qua Internet vào Antigravity zin: ${promptText.slice(0, 70)}`);
             return {
               method: injectRes.method,
+              verified: Boolean(injectRes.verified),
               exitCode: 0,
-              output: `✓ Đã nhập trực tiếp câu lệnh vào **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}) qua kết nối DUO Internet Relay.`,
+              output: `✓ Đã xác minh & gửi hoàn chỉnh vào **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}) qua kết nối DUO Internet Relay.`,
             };
+          }
+          if (injectRes.error === 'verify_mismatch') {
+            return { ok: false, exitCode: 1, error: 'verify_mismatch', expectedLength: injectRes.expectedLength, actualLength: injectRes.actualLength };
           }
         }
         return new Promise((resolve) => {

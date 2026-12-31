@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.24.2",
-  "androidVersionCode": 36,
-  "protocolVersion": 20,
+  "appVersion": "1.25.0",
+  "androidVersionCode": 37,
+  "protocolVersion": 21,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -80,6 +80,9 @@
     "zin_worked_for_cli_inspector_and_running_tasks",
     "worked_completion_summary_notification",
     "official_zin_mentions_actions_drive_picker",
-    "two_way_composer_drive_link_chips"
+    "two_way_composer_drive_link_chips",
+    "fast_coalesced_uia_draft_sync",
+    "verified_atomic_prompt_attachment_delivery",
+    "composer_live_agent_delivery_status_pill"
   ]
 }

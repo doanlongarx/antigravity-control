@@ -544,16 +544,27 @@ function Set-ComposerCursor([int]$cursorStart, [int]$cursorEnd, [int]$textLen) {
   return $false
 }
 
-function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, [int]$cursorStart = -1, [int]$cursorEnd = -1) {
-  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
-  if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, [int]$cursorStart = -1, [int]$cursorEnd = -1, [bool]$forceClipboard = $false, [bool]$forceRefresh = $false) {
+  # Fast-path: reuse cached $script:msgInput handle to avoid slow 200ms-1000ms Electron UIA tree scans on every keystroke!
+  $needRefresh = $forceRefresh -or ($script:msgInput -eq $null) -or ($script:cachedHwnd -eq [IntPtr]::Zero)
+  if (-not $needRefresh) {
+    try {
+      $null = $script:msgInput.Current.Name
+    } catch {
+      $needRefresh = $true
+    }
+  }
+  if ($needRefresh) {
+    if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+    if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+  }
 
   # 0. Fast-path: if text is already identical and only cursor moved, move caret without rewriting text!
   try {
     $vpCheck = $null
     if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpCheck)) {
       $curVal = [string]$vpCheck.Current.Value
-      if ($curVal -eq $text) {
+      if ($curVal -eq $text -and -not $forceClipboard) {
         if ($cursorStart -ge 0) {
           $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
           $moved = Set-ComposerCursor $cursorStart $cEndEff $text.Length
@@ -562,18 +573,22 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
         return @{ ok = $true; method = "noop_same_text" }
       }
     }
-  } catch {}
+  } catch {
+    # Handle went stale; refresh once and retry
+    if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+    if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+  }
 
-  # 1. Try silent direct ValuePattern.SetValue (zero focus steal, < 20ms)
-  # Note: When text contains a Google Drive link, prefer clipboard paste so Antigravity zin converts it into an inline Drive chip!
+  # 1. Try silent direct ValuePattern.SetValue (zero focus steal, ~5-15ms!)
+  # Note: When submitting or text contains a Google Drive link with forceClipboard, use clipboard paste so Antigravity zin converts it into an inline Drive chip!
   $hasDriveUrl = ($text -match 'https?://(drive|docs)\.google\.com/')
-  if (-not $hasDriveUrl) {
+  if (-not $forceClipboard -and -not $hasDriveUrl) {
     try {
       $vp = $null
       if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
         if (-not $vp.Current.IsReadOnly) {
           $vp.SetValue($text)
-          Start-Sleep -Milliseconds 35
+          Start-Sleep -Milliseconds 10
           $verify = [string]$vp.Current.Value
           if ($verify -eq $text) {
             if ($cursorStart -ge 0) {
@@ -595,26 +610,26 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
   try {
     if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
       [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
-      Start-Sleep -Milliseconds 140
+      Start-Sleep -Milliseconds 90
     }
     [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
-    Start-Sleep -Milliseconds 90
+    Start-Sleep -Milliseconds 45
     try { $script:msgInput.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 60
+    Start-Sleep -Milliseconds 30
 
     $prevClip = $null
     try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
 
     [System.Windows.Forms.SendKeys]::SendWait("^a")
-    Start-Sleep -Milliseconds 35
+    Start-Sleep -Milliseconds 20
     if ($text.Length -eq 0) {
       [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
     } else {
       [System.Windows.Forms.Clipboard]::SetText($text)
-      Start-Sleep -Milliseconds 45
+      Start-Sleep -Milliseconds 25
       [System.Windows.Forms.SendKeys]::SendWait("^v")
     }
-    Start-Sleep -Milliseconds 70
+    Start-Sleep -Milliseconds 45
     try { if ($null -ne $prevClip) { [System.Windows.Forms.Clipboard]::SetText($prevClip) } } catch {}
     if ($cursorStart -ge 0 -and $text.Length -gt 0) {
       $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
@@ -626,9 +641,51 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
   }
 }
 
-function Submit-ComposerPrompt([string]$text) {
-  $setRes = Set-ComposerText $text $true
-  if (-not $setRes.ok) { return $setRes }
+function Normalize-CompareText([string]$s) {
+  if ($null -eq $s) { return "" }
+  return (($s -replace "\r\n", "`n" -replace "\r", "`n") -replace "[ \t]+\n", "`n").Trim()
+}
+
+function Test-PromptMatchesComposer([string]$expectedText, $state) {
+  if ($null -eq $state) { return $false }
+  $exp = Normalize-CompareText $expectedText
+  $act = Normalize-CompareText ([string]$state.text)
+  if ($exp.Length -eq 0) { return ($act.Length -eq 0) }
+  if ($act -eq $exp) { return $true }
+
+  # Strip whitespace differences (Electron/ProseMirror may turn newlines/spaces into single spaces or collapse Drive URLs into inline chips)
+  $expCompact = ($exp -replace '\s+', ' ').Trim()
+  $actCompact = ($act -replace '\s+', ' ').Trim()
+  if ($actCompact -eq $expCompact) { return $true }
+
+  # If prompt contains Google Drive URLs, Antigravity zin converts URLs into inline chip elements inside msgInput!
+  $driveMatches = [regex]::Matches($expCompact, 'https?://(?:drive|docs)\.google\.com/[^\s<>()]+')
+  if ($driveMatches.Count -gt 0) {
+    $expNoUrls = ($expCompact -replace 'https?://(?:drive|docs)\.google\.com/[^\s<>()]+', '').Trim()
+    $expNoUrls = ($expNoUrls -replace '\s+', ' ').Trim()
+    $chips = if ($null -ne $state.chips) { $state.chips } else { @() }
+    $chipCount = ($chips | Where-Object { $_.provider -eq "drive" -or $_.url -match '(drive|docs)\.google\.com' }).Count
+    if ($expNoUrls.Length -eq 0) {
+      return ($chipCount -ge $driveMatches.Count -or $actCompact.Contains($driveMatches[0].Value))
+    }
+    $textOk = ($actCompact.Contains($expNoUrls) -or ($expNoUrls.Length -ge 8 -and $actCompact.Length -ge [int]($expNoUrls.Length * 0.92)))
+    if ($textOk -and ($chipCount -ge $driveMatches.Count -or $actCompact.Contains($driveMatches[0].Value))) {
+      return $true
+    }
+  }
+
+  return $false
+}
+
+function Paste-AttachmentFiles([string[]]$paths) {
+  if ($null -eq $paths -or $paths.Count -eq 0) { return @{ ok = $true; attachedCount = 0; missing = @() } }
+  $valid = @()
+  $missing = @()
+  foreach ($p in $paths) {
+    if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { $valid += $p }
+    elseif ($p) { $missing += $p }
+  }
+  if ($valid.Count -eq 0) { return @{ ok = $false; attachedCount = 0; missing = $missing } }
 
   try {
     if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
@@ -636,10 +693,126 @@ function Submit-ComposerPrompt([string]$text) {
       Start-Sleep -Milliseconds 120
     }
     [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    Start-Sleep -Milliseconds 60
     try { $script:msgInput.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 80
+    Start-Sleep -Milliseconds 40
 
-    # Try invoking Send button first; fallback to Enter key inside Message input
+    $prevClipData = $null
+    try {
+      if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClipData = [System.Windows.Forms.Clipboard]::GetText() }
+    } catch {}
+
+    $beforeChips = 0
+    try {
+      $stBefore = Read-MessageInputState
+      if ($null -ne $stBefore -and $null -ne $stBefore.chips) { $beforeChips = $stBefore.chips.Count }
+    } catch {}
+
+    # Put actual files (images, audio, video, pdf, docs...) into Windows FileDropList & paste once via Ctrl+V
+    $col = New-Object System.Collections.Specialized.StringCollection
+    foreach ($fp in $valid) { $null = $col.Add($fp) }
+    [System.Windows.Forms.Clipboard]::SetFileDropList($col)
+    Start-Sleep -Milliseconds 60
+    [System.Windows.Forms.SendKeys]::SendWait("^v")
+
+    # Wait up to 2.2s for Antigravity zin to ingest attachments into composer
+    $afterChips = $beforeChips
+    $attachedDetected = $false
+    for ($i = 0; $i -lt 11; $i++) {
+      Start-Sleep -Milliseconds 200
+      $stNow = Read-MessageInputState
+      if ($null -ne $stNow -and $null -ne $stNow.chips) {
+        $afterChips = $stNow.chips.Count
+        if ($afterChips -gt $beforeChips) {
+          $attachedDetected = $true
+          break
+        }
+      }
+    }
+
+    try { if ($null -ne $prevClipData) { [System.Windows.Forms.Clipboard]::SetText($prevClipData) } } catch {}
+
+    return @{
+      ok = $true
+      attachedCount = $valid.Count
+      chipDelta = ($afterChips - $beforeChips)
+      chipsVerified = $attachedDetected
+      missing = $missing
+      validPaths = $valid
+    }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message; attachedCount = 0; missing = $missing }
+  }
+}
+
+function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), [bool]$verifyExact = $true) {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+
+  $effectiveText = [string]$text
+  $attachedCount = 0
+
+  # 1. Stage & paste real attachments (images, audio, video, documents...) FIRST so Antigravity zin renders them!
+  if ($null -ne $attachmentPaths -and $attachmentPaths.Count -gt 0) {
+    $attRes = Paste-AttachmentFiles $attachmentPaths
+    if (-not $attRes.ok) {
+      return @{ ok = $false; error = "attachment_paste_failed:$($attRes.error)"; missing = $attRes.missing }
+    }
+    if ($attRes.missing -and $attRes.missing.Count -gt 0) {
+      return @{ ok = $false; error = "attachment_missing_on_pc"; missing = $attRes.missing }
+    }
+    $attachedCount = [int]$attRes.attachedCount
+    # If Electron composer did not show UI chip count increase (e.g. non-image binary), also include exact verified PC path references in text so nothing is lost!
+    if (-not $attRes.chipsVerified -and $attRes.validPaths) {
+      $refs = ($attRes.validPaths | ForEach-Object { "[Tệp đính kèm: $_]" }) -join "`n"
+      $effectiveText = if ($effectiveText.Trim().Length -gt 0) { "$effectiveText`n$refs" } else { $refs }
+    }
+  }
+
+  # 2. Write complete prompt text (prefer clipboard paste when Drive URLs or multi-line/Unicode present)
+  $forcePaste = ($effectiveText -match 'https?://(drive|docs)\.google\.com/') -or ($effectiveText -match "`n") -or ($attachedCount -gt 0)
+  $setRes = Set-ComposerText $effectiveText $true -1 -1 $forcePaste $false
+  if (-not $setRes.ok) { return $setRes }
+
+  # 3. STRICT VERIFICATION GATE: Do NOT press Enter / click Send until Antigravity zin's composer ACTUALLY holds the complete text!
+  if ($verifyExact -and $effectiveText.Trim().Length -gt 0) {
+    $verified = $false
+    $lastState = $null
+    for ($attempt = 0; $attempt -lt 8; $attempt++) {
+      $lastState = Read-MessageInputState
+      if (Test-PromptMatchesComposer $effectiveText $lastState) {
+        $verified = $true
+        break
+      }
+      if ($attempt -eq 2 -or $attempt -eq 5) {
+        # Retry write via clipboard paste to guarantee full exact transfer
+        $null = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -eq 5)
+      }
+      Start-Sleep -Milliseconds 140
+    }
+    if (-not $verified) {
+      $actualLen = if ($null -ne $lastState -and $null -ne $lastState.text) { ([string]$lastState.text).Length } else { 0 }
+      return @{
+        ok = $false
+        verified = $false
+        error = "verify_mismatch"
+        expectedLength = $effectiveText.Length
+        actualLength = $actualLen
+        attachedCount = $attachedCount
+      }
+    }
+  }
+
+  # 4. Trigger Send / Enter ONLY AFTER 100% verification succeeds!
+  try {
+    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) {
+      [AgyBridgeWin32]::ShowWindowAsync($script:cachedHwnd, 9) | Out-Null
+      Start-Sleep -Milliseconds 90
+    }
+    [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
+    try { $script:msgInput.SetFocus() } catch {}
+    Start-Sleep -Milliseconds 45
+
     $sent = $false
     try {
       $btnCond = New-Object System.Windows.Automation.PropertyCondition(
@@ -663,9 +836,29 @@ function Submit-ComposerPrompt([string]$text) {
     if (-not $sent) {
       [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
     }
-    return @{ ok = $true; method = "desktop_uia_submit"; windowTitle = $script:cachedTitle; pid = $script:cachedPid }
+
+    # Confirm composer drained/submitted (bounded fast check up to 600ms)
+    $cleared = $false
+    for ($c = 0; $c -lt 6; $c++) {
+      Start-Sleep -Milliseconds 100
+      $afterState = Read-MessageInputState
+      if ($null -eq $afterState -or ([string]$afterState.text).Trim().Length -eq 0) {
+        $cleared = $true
+        break
+      }
+    }
+    return @{
+      ok = $true
+      verified = $true
+      cleared = $cleared
+      verifiedLength = $effectiveText.Length
+      attachedCount = $attachedCount
+      method = "desktop_uia_verified_submit"
+      windowTitle = $script:cachedTitle
+      pid = $script:cachedPid
+    }
   } catch {
-    return @{ ok = $false; error = $_.Exception.Message }
+    return @{ ok = $false; error = $_.Exception.Message; attachedCount = $attachedCount }
   }
 }
 
@@ -907,8 +1100,10 @@ function Invoke-QueuedMessageAction([string]$action, [int]$index = 0) {
 # True non-blocking background C# stdin reader thread (avoids .NET 4.8 SyncTextReader blocking!)
 [AgyBridgeWin32]::StartStdinReader()
 $lastSig = ""
+$lastDraftOnlySig = ""
 $lastSidebarSig = ""
 $lastSidebarPollMs = 0
+$lastFullPollMs = 0
 $lastInjectedDraft = $null
 $lastInjectedCursor = ""
 $suppressPcDraftUntilMs = 0
@@ -918,13 +1113,35 @@ Emit-Json @{ event = "bridge_ready"; ts = (Get-NowMs) }
 
 $running = $true
 while ($running) {
+  $drained = @()
   $line = $null
   while ([AgyBridgeWin32]::Lines.TryDequeue([ref]$line)) {
     $trimmed = ([string]$line).Trim()
-    if (-not $trimmed) { continue }
+    if ($trimmed) { $drained += $trimmed }
+  }
+
+  # Coalesce back-to-back `set_draft` commands: only execute the LATEST keystroke so typing Android->PC is instant!
+  $lastDraftIdx = -1
+  $parsedCmds = @()
+  for ($i = 0; $i -lt $drained.Count; $i++) {
     try {
-      $cmd = $trimmed | ConvertFrom-Json
-      $reqId = $cmd.reqId
+      $c = $drained[$i] | ConvertFrom-Json
+      $parsedCmds += $c
+      if ($c.op -eq "set_draft") { $lastDraftIdx = $parsedCmds.Count - 1 }
+    } catch {
+      Emit-Json @{ event = "error"; message = $_.Exception.Message }
+    }
+  }
+
+  for ($i = 0; $i -lt $parsedCmds.Count; $i++) {
+    $cmd = $parsedCmds[$i]
+    $reqId = $cmd.reqId
+    if ($cmd.op -eq "set_draft" -and $i -lt $lastDraftIdx) {
+      # Superseded by a newer keystroke already sitting in stdin queue!
+      Emit-Json @{ event = "reply"; reqId = $reqId; result = @{ ok = $true; coalesced = $true } }
+      continue
+    }
+    try {
       $res = @{ ok = $false; error = "unknown_op" }
       switch ($cmd.op) {
         "set_draft" {
@@ -933,15 +1150,22 @@ while ($running) {
           $cEnd = if ($null -ne $cmd.cursorEnd) { [int]$cmd.cursorEnd } else { $cStart }
           $lastInjectedDraft = $txt
           $lastInjectedCursor = "$cStart`:$cEnd"
-          $suppressPcDraftUntilMs = (Get-NowMs) + 1200
-          $res = Set-ComposerText $txt $true $cStart $cEnd
+          $suppressPcDraftUntilMs = (Get-NowMs) + 750
+          $res = Set-ComposerText $txt $true $cStart $cEnd $false $false
         }
         "submit_prompt" {
           $txt = [string]($cmd.text)
+          $attPaths = @()
+          if ($null -ne $cmd.attachmentPaths) {
+            foreach ($ap in $cmd.attachmentPaths) {
+              if ($ap) { $attPaths += [string]$ap }
+            }
+          }
+          $verifyExact = if ($null -ne $cmd.verifyExact) { [bool]$cmd.verifyExact } else { $true }
           $lastInjectedDraft = ""
           $lastInjectedCursor = "0:0"
-          $suppressPcDraftUntilMs = (Get-NowMs) + 1500
-          $res = Submit-ComposerPrompt $txt
+          $suppressPcDraftUntilMs = (Get-NowMs) + 1200
+          $res = Submit-ComposerPrompt $txt $attPaths $verifyExact
         }
         "queued_message_action" {
           $qIdx = if ($null -ne $cmd.index) { [int]$cmd.index } else { 0 }
@@ -981,9 +1205,13 @@ while ($running) {
   if (-not $running -or [AgyBridgeWin32]::Eof) { break }
 
   $now = Get-NowMs
-  if (($now - $lastPollMs) -ge 150) {
+  # Fast-tier draft+cursor poll (90ms, cached handle only -> ultra-responsive PC->Android typing!)
+  # Heavy toolbar/extras poll (450ms) and sidebar poll (1600ms) run ONLY when stdin queue is empty so typing is never starved!
+  $hasQueued = ($parsedCmds.Count -gt 0)
+  if (-not $hasQueued -and ($now - $lastFullPollMs) -ge 450) {
+    $lastFullPollMs = $now
     $lastPollMs = $now
-    $wantSidebar = (($now - $lastSidebarPollMs) -ge 1500) -or ($lastSidebarPollMs -eq 0)
+    $wantSidebar = (($now - $lastSidebarPollMs) -ge 1600) -or ($lastSidebarPollMs -eq 0)
     if ($wantSidebar) { $lastSidebarPollMs = $now }
     $snap = Read-PcUiSnapshot $wantSidebar
 
@@ -998,7 +1226,6 @@ while ($running) {
       }
     }
 
-    # Avoid bouncing back Android's own injected draft/cursor during suppression window
     $qSig = if ($null -ne $snap.queuedMessages -and $snap.queuedMessages.Count -gt 0) {
       ($snap.queuedMessages | ForEach-Object { $_.text }) -join "`n"
     } else { "" }
@@ -1006,6 +1233,7 @@ while ($running) {
     $chipSig = if ($null -ne $snap.draftChips -and $snap.draftChips.Count -gt 0) {
       ($snap.draftChips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
     } else { "" }
+    $lastDraftOnlySig = "$($snap.draft)|$curKey|$chipSig"
     if (-not $sidebarChanged -and $now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $snap.draft -eq $lastInjectedDraft -and ($lastInjectedCursor -eq "" -or $curKey -eq $lastInjectedCursor)) {
       $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$lastInjectedDraft|$curKey|$chipSig"
     } else {
@@ -1038,7 +1266,31 @@ while ($running) {
         Emit-Json $payload
       }
     }
+  } elseif (-not $hasQueued -and $script:msgInput -ne $null -and ($now - $lastPollMs) -ge 90) {
+    $lastPollMs = $now
+    $st = Read-MessageInputState
+    if ($null -ne $st) {
+      $curKey = "$($st.cursorStart):$($st.cursorEnd)"
+      $chipSig = if ($null -ne $st.chips -and $st.chips.Count -gt 0) {
+        ($st.chips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
+      } else { "" }
+      $dSig = "$($st.text)|$curKey|$chipSig"
+      if ($dSig -ne $lastDraftOnlySig) {
+        $suppressed = ($now -lt $suppressPcDraftUntilMs -and $null -ne $lastInjectedDraft -and $st.text -eq $lastInjectedDraft -and ($lastInjectedCursor -eq "" -or $curKey -eq $lastInjectedCursor))
+        if (-not $suppressed) {
+          $lastDraftOnlySig = $dSig
+          Emit-Json @{
+            event = "pc_draft_fast"
+            ts = $now
+            draft = $st.text
+            draftCursorStart = $st.cursorStart
+            draftCursorEnd = $st.cursorEnd
+            draftChips = $st.chips
+          }
+        }
+      }
+    }
   }
 
-  Start-Sleep -Milliseconds 20
+  Start-Sleep -Milliseconds 12
 }

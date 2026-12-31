@@ -324,7 +324,13 @@ fun AntigravityControlRoot(
                                 onOpenUpdateDialog = { showUpdateDialog = true },
                                 onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn },
                                 quotaAccounts = quotaAccounts,
-                                onOpenQuota = { route = ActiveRoute.Quota }
+                                onOpenQuota = { route = ActiveRoute.Quota },
+                                composerStatus = viewModel.resolveComposerStatus(
+                                    threads.find { it.id == ui.activeThreadId } ?: threads.find { it.isSidebarActive },
+                                    ui,
+                                    settings
+                                ),
+                                onRetryFailedSend = { viewModel.retryLastFailedSend() }
                             )
                         }
 
@@ -452,7 +458,13 @@ fun AntigravityControlRoot(
                             onOpenUpdateDialog = { showUpdateDialog = true },
                             onOpenGoogleSignIn = { route = ActiveRoute.GoogleSignIn },
                             quotaAccounts = quotaAccounts,
-                            onOpenQuota = { route = ActiveRoute.Quota }
+                            onOpenQuota = { route = ActiveRoute.Quota },
+                            composerStatus = viewModel.resolveComposerStatus(
+                                threads.find { it.id == ui.activeThreadId } ?: threads.find { it.isSidebarActive },
+                                ui,
+                                settings
+                            ),
+                            onRetryFailedSend = { viewModel.retryLastFailedSend() }
                         )
 
                         is ActiveRoute.GoogleSignIn -> GoogleSignInScreen(
@@ -701,6 +713,8 @@ private fun SecondaryPaneContent(
                     getCachedBitmap = { att -> viewModel.getCachedAttachmentBitmap(att) },
                     onLoadAttachmentBitmap = { att -> viewModel.loadAttachmentBitmap(att) },
                     onOpenAttachmentExternal = { att -> viewModel.openAttachmentExternally(ctx, att) },
+                    composerStatus = viewModel.resolveComposerStatus(thread, ui, settings),
+                    onRetryFailedSend = { viewModel.retryLastFailedSend() },
                     showBackButton = showBackButton
                 )
             }

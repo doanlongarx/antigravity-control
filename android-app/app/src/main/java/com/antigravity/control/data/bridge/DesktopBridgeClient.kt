@@ -1,5 +1,6 @@
 package com.antigravity.control.data.bridge
 
+import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ComposerLinkChip
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
@@ -10,10 +11,13 @@ import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PendingReviewChanges
 import com.antigravity.control.data.model.QueuedMessageItem
+import com.antigravity.control.data.model.UploadedAttachmentRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
@@ -24,11 +28,15 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
+import java.io.File
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class BridgeHealth(
@@ -58,7 +66,12 @@ data class BridgeStreamEvent(
     val stepState: String? = null,
     val focusHint: String? = null,
     val finalResponse: String? = null,
-    val pendingApproval: PendingApproval? = null
+    val pendingApproval: PendingApproval? = null,
+    val percent: Int? = null,
+    val phase: String? = null,
+    val verified: Boolean? = null,
+    val error: String? = null,
+    val clientReqId: String? = null
 )
 
 class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
@@ -162,6 +175,89 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                     additions = f["additions"]?.jsonPrimitive?.intOrNull ?: 0,
                     deletions = f["deletions"]?.jsonPrimitive?.intOrNull ?: 0,
                     diff = f["diff"]?.jsonPrimitive?.content.orEmpty()
+                )
+            }
+        }
+    }
+
+    /**
+     * Streams an Android attachment (image, audio, video, document) to PC Bridge `/api/native/upload`
+     * with exact byte-level progress and SHA-256 verification before Antigravity Zin presses Send!
+     */
+    suspend fun uploadAttachment(
+        pc: PairedComputer,
+        batchId: String,
+        attachment: ComposerAttachment,
+        onProgress: (bytesSent: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): Result<UploadedAttachmentRef> = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(attachment.localPath)
+            require(file.exists() && file.isFile) { "Không tìm thấy tệp đính kèm ${attachment.name}" }
+            val totalBytes = file.length()
+            val sha256 = run {
+                val md = MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            }
+            val encName = URLEncoder.encode(attachment.name, "UTF-8")
+            val encMime = URLEncoder.encode(attachment.mimeType, "UTF-8")
+            val encBatch = URLEncoder.encode(batchId, "UTF-8")
+            val mediaType = runCatching { attachment.mimeType.toMediaType() }.getOrDefault("application/octet-stream".toMediaType())
+
+            val body = object : RequestBody() {
+                override fun contentType() = mediaType
+                override fun contentLength() = totalBytes
+                override fun writeTo(sink: BufferedSink) {
+                    var sent = 0L
+                    var lastReport = 0L
+                    file.inputStream().use { input ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            sink.write(buf, 0, read)
+                            sent += read
+                            if (sent - lastReport >= 24_576L || sent == totalBytes) {
+                                lastReport = sent
+                                onProgress(sent, totalBytes)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val req = Request.Builder()
+                .url("${pc.activeBaseUrl()}/api/native/upload?name=$encName&mime=$encMime&batchId=$encBatch&size=$totalBytes&sha256=$sha256")
+                .header("Authorization", "Bearer ${pc.token}")
+                .post(body)
+                .build()
+
+            val uploadClient = baseHttp.newBuilder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+
+            uploadClient.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("Tải lên ${attachment.name} thất bại (${res.code}): $raw")
+                val obj = json.parseToJsonElement(raw).jsonObject
+                if (obj["ok"]?.jsonPrimitive?.content != "true") {
+                    error(obj["error"]?.jsonPrimitive?.content ?: "Xác minh tệp thất bại")
+                }
+                UploadedAttachmentRef(
+                    name = obj["name"]?.jsonPrimitive?.content ?: attachment.name,
+                    mimeType = obj["mimeType"]?.jsonPrimitive?.content ?: attachment.mimeType,
+                    sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: totalBytes,
+                    sha256 = obj["sha256"]?.jsonPrimitive?.content ?: sha256,
+                    localPath = obj["localPath"]?.jsonPrimitive?.content.orEmpty()
                 )
             }
         }
@@ -601,7 +697,25 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                     }
 
                     val renderedText = obj["text"]?.jsonPrimitive?.content ?: obj["message"]?.jsonPrimitive?.content.orEmpty()
-                    onEvent(BridgeStreamEvent(type, runId, kind, renderedText, exitCode))
+                    val pct = obj["percent"]?.jsonPrimitive?.intOrNull
+                    val phase = obj["phase"]?.jsonPrimitive?.content
+                    val verified = obj["verified"]?.jsonPrimitive?.content?.let { it == "true" }
+                    val errStr = obj["error"]?.jsonPrimitive?.content
+                    val reqId = obj["clientReqId"]?.jsonPrimitive?.content
+                    onEvent(
+                        BridgeStreamEvent(
+                            type = type,
+                            runId = runId,
+                            kind = kind,
+                            text = renderedText,
+                            exitCode = exitCode,
+                            percent = pct,
+                            phase = phase,
+                            verified = verified,
+                            error = errStr,
+                            clientReqId = reqId
+                        )
+                    )
                     if (type == "run_complete") {
                         webSocket.close(1000, "Done")
                     }
@@ -624,7 +738,10 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         model: String?,
         effort: String?,
         mode: String?,
-        conversationId: String? = null
+        conversationId: String? = null,
+        clientReqId: String? = null,
+        attachmentPaths: List<String> = emptyList(),
+        verifyExact: Boolean = true
     ): String = buildJsonObject {
         put("type", "agy_run")
         if (!project.isNullOrBlank()) put("project", project)
@@ -633,6 +750,11 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         if (!effort.isNullOrBlank()) put("effort", effort)
         if (!mode.isNullOrBlank()) put("mode", mode)
         if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
+        if (!clientReqId.isNullOrBlank()) put("clientReqId", clientReqId)
+        if (attachmentPaths.isNotEmpty()) {
+            put("attachmentPaths", JsonArray(attachmentPaths.map { JsonPrimitive(it) }))
+        }
+        put("verifyExact", verifyExact)
     }.toString()
 
     fun buildShellExecPayload(project: String?, command: String): String = buildJsonObject {

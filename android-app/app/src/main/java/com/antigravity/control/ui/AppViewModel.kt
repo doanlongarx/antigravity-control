@@ -14,6 +14,8 @@ import com.antigravity.control.data.model.AppSettings
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ComposerLinkChip
+import com.antigravity.control.data.model.ComposerStatusKind
+import com.antigravity.control.data.model.ComposerStatusState
 import com.antigravity.control.data.model.ConflictRecord
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
@@ -104,6 +106,10 @@ data class UiState(
     val liveTimerState: LiveTimerState = LiveTimerState(),
     val serverClockOffsetMs: Long = 0L,
     val pendingReviewChanges: PendingReviewChanges = PendingReviewChanges(),
+    val deliveryStatus: ComposerStatusState? = null,
+    val finishedBadgeThreadIds: Set<String> = emptySet(),
+    val stoppedBadgeThreadIds: Set<String> = emptySet(),
+    val errorBadgeByThread: Map<String, String> = emptyMap(),
     val isSendingLogsTelegram: Boolean = false,
     val lastTelegramLogStatus: String? = null
 )
@@ -144,6 +150,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var terminalRunId: String? = null
     private var cloudCommandJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var deliveryClearJob: Job? = null
+    private val finishedResetJobs = mutableMapOf<String, Job>()
+    private val stoppedResetJobs = mutableMapOf<String, Job>()
+    private var lastFailedAttachments: List<ComposerAttachment> = emptyList()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -232,6 +242,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val isFresh = (nowMs - newLastAssistant.timestampMs) <= 120_000L
                 val isNewAssistantTurn = existing != null && newLastAssistant.id != prevLastAssistantId
                 val justFinishedRun = existing?.status == "RUNNING" && incoming.status != "RUNNING"
+                if (justFinishedRun) {
+                    markThreadFinishedBriefly(incoming.id)
+                }
                 val hasWorkedSignal = newLastAssistant.workedDurationMs > 0L ||
                     newLastAssistant.toolCalls.isNotEmpty() ||
                     newLastAssistant.stepsTotal > 0 ||
@@ -481,7 +494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             cStart == lastSentDraftCursorStart &&
             cEnd == lastSentDraftCursorEnd &&
             chips.isEmpty() &&
-            (now - lastSentDraftMs) < 1600L
+            (now - lastSentDraftMs) < 900L
         ) return
         _ui.update { cur ->
             if (cur.remoteLiveDraft == text &&
@@ -636,21 +649,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ws.send(app.desktopBridgeClient.buildLiveDraftWsPayload(textForPc, cStart, cEnd, project))
             return
         }
-        // Fallback over DUO encrypted Internet Relay when off LAN (debounced 450ms)
+        // Fallback over DUO encrypted Internet Relay when off LAN (fast 180ms debounce)
         val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && it.isDuoRelayActive } ?: return
         draftSendJob?.cancel()
         draftSendJob = viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(450L)
+            kotlinx.coroutines.delay(180L)
             app.duoRelayClient.sendEncryptedCommand(
                 onlinePc,
                 buildJsonObject {
                     put("type", "live_draft")
-                    put("text", text.take(8000))
+                    put("text", textForPc.take(8000))
                     put("cursorStart", cStart)
                     put("cursorEnd", cEnd)
                     if (!project.isNullOrBlank()) put("project", project)
                 },
-                timeoutMs = 3500L
+                timeoutMs = 3000L
             )
         }
     }
@@ -1536,12 +1549,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ?: settings.value.pairedComputers.firstOrNull { it.isOnline }
         }
 
+        val retainedComposerAtts = attachments.mapIndexed { idx, a ->
+            a.copy(localPath = retainedAttachments.getOrNull(idx)?.localPath ?: a.localPath)
+        }
+
         if (explicitPcTarget != null) {
             val promptToPc = trimmed.ifBlank {
                 retainedAttachments.joinToString("\n") { "[Tệp đính kèm: ${it.name}]" }
             }
+            setDeliveryStatus(
+                ComposerStatusKind.SENDING,
+                progressPercent = 10,
+                detail = if (retainedComposerAtts.isNotEmpty()) {
+                    "Đang chuẩn bị gửi ${retainedComposerAtts.size} tệp đính kèm & câu lệnh…"
+                } else {
+                    "Đang truyền câu lệnh sang ${explicitPcTarget.name}…"
+                }
+            )
             if (explicitPcTarget.isOnline && !explicitPcTarget.isDuoRelayActive) {
-                runViaDesktopBridge(updated, explicitPcTarget, promptToPc)
+                runViaDesktopBridge(updated, explicitPcTarget, promptToPc, retainedComposerAtts)
             } else if (explicitPcTarget.isOnline && explicitPcTarget.isDuoRelayActive) {
                 runViaDuoInternetRelay(updated, explicitPcTarget, promptToPc)
             } else {
@@ -1559,7 +1585,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         app.prefs.update { cur ->
                             cur.copy(pairedComputers = cur.pairedComputers.map { if (it.id == livePc.id) livePc else it })
                         }
-                        runViaDesktopBridge(updated, livePc, promptToPc)
+                        runViaDesktopBridge(updated, livePc, promptToPc, retainedComposerAtts)
                     } else {
                         val duoBeacon = runCatching { app.duoRelayClient.fetchBeacon(explicitPcTarget, 2600L) }.getOrNull()
                         if (duoBeacon != null) {
@@ -1571,6 +1597,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         } else if (settings.value.isDriveSignedIn()) {
                             runAgyViaDriveQueue(updated, explicitPcTarget, promptToPc)
                         } else {
+                            lastFailedAttachments = retainedComposerAtts
+                            setDeliveryStatus(
+                                kind = ComposerStatusKind.FAILED_TO_SEND,
+                                progressPercent = null,
+                                detail = "Không thể kết nối ${explicitPcTarget.name} (LAN/VPN/DUO đều ngoại tuyến).",
+                                canRetry = true,
+                                failedThreadId = updated.id,
+                                failedPrompt = trimmed
+                            )
                             app.conversationStore.updateById(updated.id) { cur ->
                                 cur.copy(
                                     status = "IDLE",
@@ -1588,9 +1623,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         } else {
-            val retainedComposerAtts = attachments.mapIndexed { idx, a ->
-                a.copy(localPath = retainedAttachments.getOrNull(idx)?.localPath ?: a.localPath)
-            }
             runViaCloudGeminiAgent(updated, trimmed, retainedComposerAtts)
         }
     }
@@ -1726,9 +1758,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        // When running over DUO Internet Relay, track Sending % -> Sent / Failed to send cleanly
+        setDeliveryStatus(ComposerStatusKind.SENDING, progressPercent = 28, detail = "Đang truyền lệnh mã hóa qua DUO Relay tới ${pc.name}…")
         activeJobs[thread.id]?.cancel()
         activeJobs[thread.id] = viewModelScope.launch {
             val modelId = app.modelCatalogManager.resolveCliModelId(thread.model, thread.effort)
+            setDeliveryStatus(ComposerStatusKind.SENDING, progressPercent = 62, detail = "Đang xác minh nội dung trên Antigravity zin (${pc.name})…")
             val res = app.duoRelayClient.sendEncryptedCommand(
                 pc = pc,
                 commandObj = buildJsonObject {
@@ -1738,6 +1773,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     put("prompt", prompt)
                     put("model", modelId)
                     put("effort", thread.effort)
+                    put("verifyExact", true)
                     put("mode", runCatching { PermissionPreset.valueOf(thread.permissionPreset).cliMode }.getOrDefault("auto"))
                 },
                 timeoutMs = 30_000L
@@ -1745,6 +1781,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (res != null && res["ok"]?.jsonPrimitive?.content == "true") {
                 val exitCode = res["exitCode"]?.jsonPrimitive?.intOrNull ?: 0
                 val out = res["output"]?.jsonPrimitive?.content.orEmpty()
+                if (exitCode == 0) {
+                    setDeliveryStatus(ComposerStatusKind.SENT, progressPercent = 100, detail = "Đã gửi hoàn chỉnh tới ${pc.name} qua DUO Internet Relay.")
+                    markThreadFinishedBriefly(thread.id)
+                } else {
+                    setDeliveryStatus(
+                        ComposerStatusKind.FAILED_TO_SEND,
+                        detail = out.ifBlank { "Lỗi xác minh nội dung trên ${pc.name} (exit $exitCode)." },
+                        canRetry = true,
+                        failedThreadId = thread.id,
+                        failedPrompt = prompt
+                    )
+                }
                 app.conversationStore.updateById(thread.id) { cur ->
                     cur.copy(
                         status = "IDLE",
@@ -1763,6 +1811,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 runAgyViaDriveQueue(thread, pc, prompt)
             } else {
+                setDeliveryStatus(
+                    ComposerStatusKind.FAILED_TO_SEND,
+                    detail = "Không nhận được phản hồi từ ${pc.name} qua DUO Internet Relay.",
+                    canRetry = true,
+                    failedThreadId = thread.id,
+                    failedPrompt = prompt
+                )
                 app.conversationStore.updateById(thread.id) { cur ->
                     cur.copy(
                         status = "IDLE",
@@ -1991,8 +2046,86 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         activeJobs[thread.id] = job
     }
 
-    private fun runViaDesktopBridge(thread: ConversationThread, pc: PairedComputer, prompt: String) {
+    fun setDeliveryStatus(
+        kind: ComposerStatusKind,
+        progressPercent: Int? = null,
+        detail: String = "",
+        canRetry: Boolean = false,
+        failedThreadId: String? = null,
+        failedPrompt: String? = null
+    ) {
+        deliveryClearJob?.cancel()
+        val state = ComposerStatusState(
+            kind = kind,
+            progressPercent = progressPercent?.coerceIn(0, 100),
+            detail = detail,
+            canRetry = canRetry,
+            failedThreadId = failedThreadId,
+            failedPrompt = failedPrompt,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _ui.update { it.copy(deliveryStatus = state) }
+        if (kind == ComposerStatusKind.SENT) {
+            deliveryClearJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(1800L)
+                _ui.update { cur ->
+                    if (cur.deliveryStatus?.kind == ComposerStatusKind.SENT) cur.copy(deliveryStatus = null) else cur
+                }
+            }
+        }
+    }
+
+    fun clearDeliveryStatus() {
+        deliveryClearJob?.cancel()
+        _ui.update { it.copy(deliveryStatus = null) }
+    }
+
+    fun retryLastFailedSend() {
+        val st = _ui.value.deliveryStatus ?: return
+        val tid = st.failedThreadId ?: return
+        val prompt = st.failedPrompt ?: return
+        val savedAtts = lastFailedAttachments
+        clearDeliveryStatus()
+        if (savedAtts.isNotEmpty() && _ui.value.pendingAttachments.isEmpty()) {
+            _ui.update { it.copy(pendingAttachments = savedAtts) }
+        }
+        sendMessageInThread(tid, prompt)
+    }
+
+    private fun markThreadFinishedBriefly(threadId: String) {
+        finishedResetJobs[threadId]?.cancel()
+        _ui.update { cur ->
+            cur.copy(
+                finishedBadgeThreadIds = cur.finishedBadgeThreadIds + threadId,
+                errorBadgeByThread = cur.errorBadgeByThread - threadId
+            )
+        }
+        // Exact 2-second Finished -> Ready transition as requested
+        finishedResetJobs[threadId] = viewModelScope.launch {
+            kotlinx.coroutines.delay(2000L)
+            _ui.update { cur ->
+                cur.copy(finishedBadgeThreadIds = cur.finishedBadgeThreadIds - threadId)
+            }
+        }
+    }
+
+    private fun markThreadStoppedBriefly(threadId: String) {
+        stoppedResetJobs[threadId]?.cancel()
+        _ui.update { cur -> cur.copy(stoppedBadgeThreadIds = cur.stoppedBadgeThreadIds + threadId) }
+        stoppedResetJobs[threadId] = viewModelScope.launch {
+            kotlinx.coroutines.delay(2200L)
+            _ui.update { cur -> cur.copy(stoppedBadgeThreadIds = cur.stoppedBadgeThreadIds - threadId) }
+        }
+    }
+
+    private fun runViaDesktopBridge(
+        thread: ConversationThread,
+        pc: PairedComputer,
+        prompt: String,
+        attachments: List<ComposerAttachment> = emptyList()
+    ) {
         val streamMsgId = UUID.randomUUID().toString()
+        val clientReqId = "req-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}"
         val buffer = StringBuilder()
         val liveActivities = mutableListOf<com.antigravity.control.data.model.ActivityItem>()
         val modeLabel = when {
@@ -2001,169 +2134,314 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> "${pc.name} · LAN trực tiếp"
         }
 
+        // Convert rich @[label](https://drive.google.com/...) into verbatim URL for Antigravity zin clipboard paste auto-chip!
+        val promptForPc = prompt.replace(
+            Regex("@\\[[^\\]]+\\]\\((https?://(?:drive|docs)\\.google\\.com/[^)]+)\\)"),
+            "$1"
+        )
+
         app.conversationStore.updateById(thread.id) { cur ->
             cur.copy(
                 deviceId = pc.id,
                 deviceLabel = modeLabel,
                 runStartedAtMs = System.currentTimeMillis(),
-                liveFocus = "Đang gửi lệnh trực tiếp tới Antigravity trên ${pc.name}…",
-                steps = listOf(StepItem("Chạy Antigravity trực tiếp trên ${pc.name}", done = false, active = true, status = "in_progress")),
+                liveFocus = if (attachments.isNotEmpty()) {
+                    "Đang tải ${attachments.size} tệp đính kèm lên ${pc.name}…"
+                } else {
+                    "Đang truyền & xác minh lệnh trên Antigravity zin (${pc.name})…"
+                },
+                steps = listOf(StepItem("Gửi hoàn chỉnh tới Antigravity trên ${pc.name}", done = false, active = true, status = "in_progress")),
                 messages = cur.messages + ChatMessage(id = streamMsgId, role = "assistant", text = "")
             )
         }
 
-        val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
-            .getOrDefault(PermissionPreset.REQUEST_REVIEW)
-
-        val payload = if (prompt.startsWith("/build ")) {
-            app.desktopBridgeClient.buildShellExecPayload(thread.projectName, prompt.removePrefix("/build ").trim())
-        } else {
-            val resolvedCliModel = app.modelCatalogManager.resolveCliModelId(thread.model, thread.effort)
-            app.desktopBridgeClient.buildAgyRunPayload(
-                project = thread.projectName,
-                prompt = prompt,
-                model = resolvedCliModel,
-                effort = thread.effort,
-                mode = preset.cliMode,
-                conversationId = thread.cliConversationId ?: thread.nativeConversationId
-            )
-        }
-
-        val ws = app.desktopBridgeClient.openStreamingSession(
-            pc = pc,
-            payloadJson = payload,
-            onEvent = { ev ->
-                if (!ev.runId.isNullOrBlank()) {
-                    activeBridgeRunIds[thread.id] = ev.runId
-                }
-                if (ev.pendingApproval != null) {
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(
-                            status = "NEEDS_YOU",
-                            pendingApproval = ev.pendingApproval,
-                            liveFocus = "Cần bạn xác nhận: ${ev.pendingApproval.title}"
-                        )
-                    }
-                    NotificationHelper.notifyNeedsYou(
-                        context = app,
-                        threadId = thread.id,
-                        title = thread.title,
-                        summary = ev.pendingApproval.description,
-                        redactOnLockScreen = settings.value.redactLockScreenNotifications
+        activeJobs[thread.id]?.cancel()
+        activeJobs[thread.id] = viewModelScope.launch {
+            // Step 1: Upload ALL attachments (images, audio, video, documents) with exact byte % & SHA-256 verification!
+            val uploadedPaths = mutableListOf<String>()
+            if (attachments.isNotEmpty()) {
+                val totalBytesAll = attachments.sumOf { runCatching { File(it.localPath).length() }.getOrDefault(0L) }.coerceAtLeast(1L)
+                var completedBytes = 0L
+                val batchId = "b-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}"
+                for ((idx, att) in attachments.withIndex()) {
+                    val fileSize = runCatching { File(att.localPath).length() }.getOrDefault(0L)
+                    val basePct = 10 + ((completedBytes * 50) / totalBytesAll).toInt()
+                    setDeliveryStatus(
+                        ComposerStatusKind.SENDING,
+                        progressPercent = basePct,
+                        detail = "Đang tải tệp ${idx + 1}/${attachments.size}: ${att.name}"
                     )
-                    return@openStreamingSession
-                }
-                if (!ev.conversationId.isNullOrBlank()) {
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(cliConversationId = ev.conversationId)
-                    }
-                }
-                if (!ev.focusHint.isNullOrBlank()) {
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(liveFocus = ev.focusHint)
-                    }
-                }
-                if (ev.stepType == "tool_call" || ev.stepType == "command" || ev.stepType == "thinking") {
-                    val label = ev.focusHint ?: "PC: ${ev.stepType}"
-                    val actId = "pc-${ev.stepType}-${liveActivities.size}"
-                    liveActivities.add(
-                        com.antigravity.control.data.model.ActivityItem(
-                            id = actId,
-                            label = label,
-                            kind = ev.stepType,
-                            status = if (ev.stepState == "DONE") "done" else "running"
-                        )
-                    )
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(activities = liveActivities.takeLast(20))
-                    }
-                }
-                if (ev.kind == "agy_result" && !ev.finalResponse.isNullOrBlank()) {
-                    buffer.setLength(0)
-                    buffer.append(ev.finalResponse.trim())
-                    val snapshot = buffer.toString()
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(
-                            messages = cur.messages.map { m ->
-                                if (m.id == streamMsgId) m.copy(text = snapshot) else m
-                            }
+                    val upRes = app.desktopBridgeClient.uploadAttachment(pc, batchId, att) { sent, _ ->
+                        val pct = (10 + (((completedBytes + sent).coerceAtMost(totalBytesAll) * 50) / totalBytesAll).toInt()).coerceIn(10, 62)
+                        setDeliveryStatus(
+                            ComposerStatusKind.SENDING,
+                            progressPercent = pct,
+                            detail = "Đang tải tệp ${idx + 1}/${attachments.size}: ${att.name}"
                         )
                     }
-                } else if (ev.text.isNotBlank()) {
-                    if (!ev.isDelta && buffer.isNotEmpty()) buffer.append("\n")
-                    buffer.append(ev.text)
-                    val snapshot = buffer.toString()
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(
-                            messages = cur.messages.map { m ->
-                                if (m.id == streamMsgId) m.copy(text = snapshot) else m
-                            }
+                    if (upRes.isFailure) {
+                        val errMsg = upRes.exceptionOrNull()?.message ?: "Không tải được tệp đính kèm"
+                        lastFailedAttachments = attachments
+                        setDeliveryStatus(
+                            ComposerStatusKind.FAILED_TO_SEND,
+                            detail = "Tải tệp ${att.name} thất bại: $errMsg",
+                            canRetry = true,
+                            failedThreadId = thread.id,
+                            failedPrompt = prompt
                         )
-                    }
-                }
-                if (ev.type == "run_complete") {
-                    val exitOk = (ev.exitCode ?: 0) == 0
-                    val fallbackEmpty = if (buffer.isBlank()) {
-                        if (exitOk) "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}."
-                        else "⚠️ Lệnh trên ${pc.name} kết thúc với mã lỗi ${ev.exitCode}."
-                    } else buffer.toString()
-                    app.conversationStore.updateById(thread.id) { cur ->
-                        cur.copy(
-                            status = "IDLE",
-                            liveFocus = null,
-                            runStartedAtMs = 0L,
-                            steps = if (exitOk) listOf(StepItem("Hoàn tất trực tiếp trên ${pc.name}", done = true, active = false, status = "done")) else emptyList(),
-                            activities = cur.activities.map { it.copy(status = "done") },
-                            messages = cur.messages.map { m ->
-                                if (m.id == streamMsgId) m.copy(text = fallbackEmpty) else m
-                            },
-                            updatedAtMs = System.currentTimeMillis()
-                        )
-                    }
-                    NotificationHelper.notifyFinished(
-                        context = app,
-                        threadId = thread.id,
-                        title = thread.title,
-                        summary = fallbackEmpty,
-                        redactOnLockScreen = settings.value.redactLockScreenNotifications,
-                        projectName = thread.projectName,
-                        workedDurationMs = if (thread.runStartedAtMs > 0L) (System.currentTimeMillis() - thread.runStartedAtMs).coerceAtLeast(1000L) else 0L
-                    )
-                }
-            },
-            onClosed = {
-                activeBridgeSockets.remove(thread.id)
-                activeBridgeRunIds.remove(thread.id)
-                app.conversationStore.updateById(thread.id) { cur ->
-                    if (cur.status == "RUNNING") {
-                        cur.copy(
-                            status = "IDLE",
-                            liveFocus = null,
-                            runStartedAtMs = 0L,
-                            steps = cur.steps.map { it.copy(active = false) }
-                        )
-                    } else cur
-                }
-            },
-            onFailure = { err ->
-                activeBridgeSockets.remove(thread.id)
-                activeBridgeRunIds.remove(thread.id)
-                app.conversationStore.updateById(thread.id) { cur ->
-                    cur.copy(
-                        status = "IDLE",
-                        liveFocus = null,
-                        runStartedAtMs = 0L,
-                        steps = emptyList(),
-                        messages = cur.messages.map { m ->
-                            if (m.id == streamMsgId) {
-                                m.copy(text = "⚠️ Không thể kết nối Desktop Bridge (${pc.name}): $err\n\nBạn có thể chọn **Cloud · Google Drive** ở góc trên trái để chạy dự phòng khi PC tắt.")
-                            } else m
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(
+                                status = "IDLE",
+                                liveFocus = null,
+                                runStartedAtMs = 0L,
+                                steps = emptyList(),
+                                messages = cur.messages.map { m ->
+                                    if (m.id == streamMsgId) m.copy(text = "⚠️ Gửi thất bại: không tải lên được tệp **${att.name}** ($errMsg). Chưa bấm gửi trên Antigravity zin để tránh thiếu nội dung.") else m
+                                }
+                            )
                         }
-                    )
+                        return@launch
+                    }
+                    completedBytes += fileSize
+                    uploadedPaths.add(upRes.getOrThrow().localPath)
                 }
+            } else {
+                setDeliveryStatus(ComposerStatusKind.SENDING, progressPercent = 45, detail = "Đang chuyển toàn bộ câu lệnh sang ${pc.name}…")
             }
-        )
-        activeBridgeSockets[thread.id] = ws
+
+            // Step 2: Open streaming session with strict `verifyExact = true` and `attachmentPaths`
+            val preset = runCatching { PermissionPreset.valueOf(thread.permissionPreset) }
+                .getOrDefault(PermissionPreset.REQUEST_REVIEW)
+
+            val payload = if (promptForPc.startsWith("/build ")) {
+                app.desktopBridgeClient.buildShellExecPayload(thread.projectName, promptForPc.removePrefix("/build ").trim())
+            } else {
+                val resolvedCliModel = app.modelCatalogManager.resolveCliModelId(thread.model, thread.effort)
+                app.desktopBridgeClient.buildAgyRunPayload(
+                    project = thread.projectName,
+                    prompt = promptForPc,
+                    model = resolvedCliModel,
+                    effort = thread.effort,
+                    mode = preset.cliMode,
+                    conversationId = thread.cliConversationId ?: thread.nativeConversationId,
+                    clientReqId = clientReqId,
+                    attachmentPaths = uploadedPaths,
+                    verifyExact = true
+                )
+            }
+
+            setDeliveryStatus(
+                ComposerStatusKind.SENDING,
+                progressPercent = if (uploadedPaths.isNotEmpty()) 65 else 60,
+                detail = "Đang nhập & xác minh đầy đủ nội dung trên Antigravity zin…"
+            )
+
+            val ws = app.desktopBridgeClient.openStreamingSession(
+                pc = pc,
+                payloadJson = payload,
+                onEvent = { ev ->
+                    if (!ev.runId.isNullOrBlank()) {
+                        activeBridgeRunIds[thread.id] = ev.runId
+                    }
+                    if (ev.type == "send_progress") {
+                        when (ev.phase) {
+                            "failed" -> {
+                                lastFailedAttachments = attachments
+                                val reason = when (ev.error) {
+                                    "verify_mismatch" -> "Nội dung trên Antigravity zin chưa khớp đủ (${ev.text}). Đã chặn bấm Enter để tránh gửi thiếu!"
+                                    "attachment_missing_on_pc" -> "Thiếu tệp đính kèm trên PC. Đã chặn gửi!"
+                                    "attachment_paste_failed" -> "Không dán được tệp đính kèm vào Antigravity zin."
+                                    else -> ev.error ?: "Gửi sang Antigravity zin thất bại"
+                                }
+                                setDeliveryStatus(
+                                    ComposerStatusKind.FAILED_TO_SEND,
+                                    detail = reason,
+                                    canRetry = true,
+                                    failedThreadId = thread.id,
+                                    failedPrompt = prompt
+                                )
+                            }
+                            "sent" -> {
+                                setDeliveryStatus(
+                                    ComposerStatusKind.SENT,
+                                    progressPercent = 100,
+                                    detail = "Đã xác minh đủ nội dung & tệp đính kèm trên Antigravity zin!"
+                                )
+                            }
+                            else -> {
+                                val phaseDetail = when (ev.phase) {
+                                    "attaching_files" -> "Đang chèn tệp đính kèm vào Antigravity zin…"
+                                    "writing_text" -> "Đang dán & xác minh ký tự trên Antigravity zin…"
+                                    "sending_api" -> "Đang gửi qua Antigravity API…"
+                                    else -> "Đang gửi sang Antigravity zin…"
+                                }
+                                setDeliveryStatus(
+                                    ComposerStatusKind.SENDING,
+                                    progressPercent = ev.percent ?: 78,
+                                    detail = phaseDetail
+                                )
+                            }
+                        }
+                        return@openStreamingSession
+                    }
+                    if (ev.pendingApproval != null) {
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(
+                                status = "NEEDS_YOU",
+                                pendingApproval = ev.pendingApproval,
+                                liveFocus = "Cần bạn xác nhận: ${ev.pendingApproval.title}"
+                            )
+                        }
+                        NotificationHelper.notifyNeedsYou(
+                            context = app,
+                            threadId = thread.id,
+                            title = thread.title,
+                            summary = ev.pendingApproval.description,
+                            redactOnLockScreen = settings.value.redactLockScreenNotifications
+                        )
+                        return@openStreamingSession
+                    }
+                    if (!ev.conversationId.isNullOrBlank()) {
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(cliConversationId = ev.conversationId)
+                        }
+                    }
+                    if (!ev.focusHint.isNullOrBlank()) {
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(liveFocus = ev.focusHint)
+                        }
+                    }
+                    if (ev.stepType == "tool_call" || ev.stepType == "command" || ev.stepType == "thinking") {
+                        val label = ev.focusHint ?: "PC: ${ev.stepType}"
+                        val actId = "pc-${ev.stepType}-${liveActivities.size}"
+                        liveActivities.add(
+                            com.antigravity.control.data.model.ActivityItem(
+                                id = actId,
+                                label = label,
+                                kind = ev.stepType,
+                                status = if (ev.stepState == "DONE") "done" else "running"
+                            )
+                        )
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(activities = liveActivities.takeLast(20))
+                        }
+                    }
+                    if (ev.kind == "agy_result" && !ev.finalResponse.isNullOrBlank()) {
+                        buffer.setLength(0)
+                        buffer.append(ev.finalResponse.trim())
+                        val snapshot = buffer.toString()
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(
+                                messages = cur.messages.map { m ->
+                                    if (m.id == streamMsgId) m.copy(text = snapshot) else m
+                                }
+                            )
+                        }
+                    } else if (ev.text.isNotBlank()) {
+                        if (!ev.isDelta && buffer.isNotEmpty()) buffer.append("\n")
+                        buffer.append(ev.text)
+                        val snapshot = buffer.toString()
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(
+                                messages = cur.messages.map { m ->
+                                    if (m.id == streamMsgId) m.copy(text = snapshot) else m
+                                }
+                            )
+                        }
+                    }
+                    if (ev.type == "run_complete") {
+                        val exitOk = (ev.exitCode ?: 0) == 0
+                        if (exitOk) {
+                            setDeliveryStatus(ComposerStatusKind.SENT, progressPercent = 100, detail = "Đã gửi & xác minh hoàn tất trên ${pc.name}")
+                            markThreadFinishedBriefly(thread.id)
+                        } else {
+                            lastFailedAttachments = attachments
+                            val failMsg = when (ev.error) {
+                                "verify_mismatch" -> "Nội dung trên Antigravity zin chưa khớp đầy đủ với bản gốc. Đã dừng trước khi bấm Enter!"
+                                "attachment_missing_on_pc" -> "Không tìm thấy tệp đính kèm trên PC."
+                                else -> "Lệnh trên ${pc.name} kết thúc với mã lỗi ${ev.exitCode ?: 1}."
+                            }
+                            setDeliveryStatus(
+                                ComposerStatusKind.FAILED_TO_SEND,
+                                detail = failMsg,
+                                canRetry = true,
+                                failedThreadId = thread.id,
+                                failedPrompt = prompt
+                            )
+                            _ui.update { cur -> cur.copy(errorBadgeByThread = cur.errorBadgeByThread + (thread.id to failMsg)) }
+                        }
+                        val fallbackEmpty = if (buffer.isBlank()) {
+                            if (exitOk) "Đã hoàn tất tác vụ trực tiếp trên ${pc.name}."
+                            else "⚠️ Gửi thất bại / dừng trước khi bấm Enter (${ev.error ?: "exit ${ev.exitCode}"})."
+                        } else buffer.toString()
+                        app.conversationStore.updateById(thread.id) { cur ->
+                            cur.copy(
+                                status = "IDLE",
+                                liveFocus = null,
+                                runStartedAtMs = 0L,
+                                steps = if (exitOk) listOf(StepItem("Hoàn tất trực tiếp trên ${pc.name}", done = true, active = false, status = "done")) else emptyList(),
+                                activities = cur.activities.map { it.copy(status = "done") },
+                                messages = cur.messages.map { m ->
+                                    if (m.id == streamMsgId) m.copy(text = fallbackEmpty) else m
+                                },
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        }
+                        if (exitOk) {
+                            NotificationHelper.notifyFinished(
+                                context = app,
+                                threadId = thread.id,
+                                title = thread.title,
+                                summary = fallbackEmpty,
+                                redactOnLockScreen = settings.value.redactLockScreenNotifications,
+                                projectName = thread.projectName,
+                                workedDurationMs = if (thread.runStartedAtMs > 0L) (System.currentTimeMillis() - thread.runStartedAtMs).coerceAtLeast(1000L) else 0L
+                            )
+                        }
+                    }
+                },
+                onClosed = {
+                    activeBridgeSockets.remove(thread.id)
+                    activeBridgeRunIds.remove(thread.id)
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        if (cur.status == "RUNNING") {
+                            cur.copy(
+                                status = "IDLE",
+                                liveFocus = null,
+                                runStartedAtMs = 0L,
+                                steps = cur.steps.map { it.copy(active = false) }
+                            )
+                        } else cur
+                    }
+                },
+                onFailure = { err ->
+                    activeBridgeSockets.remove(thread.id)
+                    activeBridgeRunIds.remove(thread.id)
+                    lastFailedAttachments = attachments
+                    setDeliveryStatus(
+                        ComposerStatusKind.FAILED_TO_SEND,
+                        detail = "Mất kết nối Desktop Bridge (${pc.name}): $err",
+                        canRetry = true,
+                        failedThreadId = thread.id,
+                        failedPrompt = prompt
+                    )
+                    app.conversationStore.updateById(thread.id) { cur ->
+                        cur.copy(
+                            status = "IDLE",
+                            liveFocus = null,
+                            runStartedAtMs = 0L,
+                            steps = emptyList(),
+                            messages = cur.messages.map { m ->
+                                if (m.id == streamMsgId) {
+                                    m.copy(text = "⚠️ Không thể kết nối Desktop Bridge (${pc.name}): $err\n\nBạn có thể bấm **Thử gửi lại** trên thanh trạng thái hoặc chọn **Cloud · Google Drive** để chạy dự phòng.")
+                                } else m
+                            }
+                        )
+                    }
+                }
+            )
+            activeBridgeSockets[thread.id] = ws
+        }
     }
 
     fun resolveApproval(threadId: String, decision: ApprovalDecision) {
@@ -2212,6 +2490,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         activeBridgeSockets[threadId]?.close(1000, "Cancelled by user")
         activeBridgeSockets.remove(threadId)
         pendingApprovals[threadId]?.complete(ApprovalDecision(approved = false, instruction = "Người dùng đã dừng tác vụ"))
+        markThreadStoppedBriefly(threadId)
         app.conversationStore.updateById(threadId) {
             it.copy(
                 status = "IDLE",
@@ -2221,6 +2500,102 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 steps = it.steps.map { s -> s.copy(active = false) }
             )
         }
+    }
+
+    fun resolveComposerStatus(
+        thread: ConversationThread?,
+        uiState: UiState = _ui.value,
+        appSettings: AppSettings = settings.value
+    ): ComposerStatusState {
+        // 1. Highest priority: active delivery state (Sending % / Failed to send / Sent)
+        val delivery = uiState.deliveryStatus
+        if (delivery != null) {
+            when (delivery.kind) {
+                ComposerStatusKind.SENDING, ComposerStatusKind.FAILED_TO_SEND -> return delivery
+                ComposerStatusKind.SENT -> {
+                    // If AI already entered Thinking/Planning/Executing, jump straight into live AI phase!
+                    if (thread?.status != "RUNNING") return delivery
+                }
+                else -> {}
+            }
+        }
+
+        // 2. Waiting for explicit approval / question
+        if (thread?.pendingApproval != null || thread?.status == "NEEDS_YOU") {
+            return ComposerStatusState(
+                kind = ComposerStatusKind.WAITING_APPROVAL,
+                detail = thread?.pendingApproval?.title ?: "Cần xác nhận từ người dùng"
+            )
+        }
+
+        // 3. Review / Pending file changes waiting for Accept/Reject
+        val hasReview = uiState.pendingReviewChanges.hasAcceptAll ||
+            uiState.pendingReviewChanges.hasRejectAll ||
+            uiState.pendingReviewChanges.files.isNotEmpty()
+        if (hasReview) {
+            return ComposerStatusState(
+                kind = ComposerStatusKind.REVIEW,
+                detail = uiState.pendingReviewChanges.headerText.ifBlank {
+                    "Có ${uiState.pendingReviewChanges.files.size} tệp thay đổi chờ duyệt"
+                }
+            )
+        }
+
+        // 4. Live running AI phase: Planning... / Thinking... / Executing...
+        if (thread?.status == "RUNNING") {
+            val focus = thread.liveFocus.orEmpty()
+            val focusLow = focus.lowercase()
+            val lastAct = thread.activities.lastOrNull()
+            val phaseLow = thread.agentPhase.lowercase()
+            return when {
+                phaseLow == "planning" || focusLow.contains("plan") || focusLow.contains("kế hoạch") || focusLow.contains("thiết kế") ->
+                    ComposerStatusState(ComposerStatusKind.PLANNING, detail = focus.ifBlank { "AI đang lập kế hoạch hành động" })
+                phaseLow == "thinking" || focusLow.contains("think") || focusLow.contains("suy nghĩ") || focusLow.contains("phân tích") ||
+                    (lastAct == null || lastAct.kind == "thinking") ->
+                    ComposerStatusState(ComposerStatusKind.THINKING, detail = focus.ifBlank { "AI đang phân tích yêu cầu" })
+                else ->
+                    ComposerStatusState(ComposerStatusKind.EXECUTING, detail = focus.ifBlank { lastAct?.label ?: "AI đang thực thi tác vụ" })
+            }
+        }
+
+        // 5. Stopped badge (briefly after user taps Stop)
+        if (thread != null && thread.id in uiState.stoppedBadgeThreadIds) {
+            return ComposerStatusState(ComposerStatusKind.STOPPED, detail = "Đã dừng tác vụ theo yêu cầu")
+        }
+
+        // 6. Finished badge (exact 2s auto-transition -> Ready!)
+        if (thread != null && thread.id in uiState.finishedBadgeThreadIds) {
+            return ComposerStatusState(ComposerStatusKind.FINISHED, detail = "Toàn bộ bước thực thi đã kết thúc")
+        }
+
+        // 7. Error badge
+        val errDetail = thread?.let { uiState.errorBadgeByThread[it.id] }
+        if (!errDetail.isNullOrBlank()) {
+            return ComposerStatusState(ComposerStatusKind.ERROR, detail = errDetail)
+        }
+
+        // 8. Queued messages waiting for agent turn
+        if (uiState.queuedMessages.isNotEmpty()) {
+            return ComposerStatusState(
+                ComposerStatusKind.QUEUED,
+                detail = "${uiState.queuedMessages.size} lệnh đang xếp hàng chờ gửi sau khi AI hoàn tất"
+            )
+        }
+
+        // 9. Google Drive sync active
+        if (uiState.isSyncingDrive) {
+            return ComposerStatusState(ComposerStatusKind.SYNCING, detail = "Đang đồng bộ dữ liệu với Google Drive")
+        }
+
+        // 10. Offline indicator when targeting PC without any live connection
+        val targetingPc = uiState.selectedDeviceId != "cloud-drive" && appSettings.pairedComputers.isNotEmpty()
+        val anyOnline = appSettings.pairedComputers.any { it.isOnline }
+        if (targetingPc && !anyOnline && !appSettings.isDriveSignedIn()) {
+            return ComposerStatusState(ComposerStatusKind.OFFLINE, detail = "Không có kết nối tới PC hoặc Google Drive")
+        }
+
+        // 11. Default: Ready / Sẵn sàng
+        return ComposerStatusState(ComposerStatusKind.READY, detail = "Tác nhân đã sẵn sàng nhận lệnh tiếp theo")
     }
 
     fun togglePinThread(threadId: String) {

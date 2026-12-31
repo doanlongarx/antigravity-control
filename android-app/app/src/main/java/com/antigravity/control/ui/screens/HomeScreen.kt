@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.antigravity.control.data.model.AppSettings
+import com.antigravity.control.data.model.ComposerStatusState
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.GroupByMode
 import com.antigravity.control.data.model.LogoStyle
@@ -142,7 +143,9 @@ fun HomeScreen(
     onOpenUpdateDialog: () -> Unit = {},
     onOpenGoogleSignIn: () -> Unit = {},
     quotaAccounts: List<QuotaAccount> = emptyList(),
-    onOpenQuota: () -> Unit = {}
+    onOpenQuota: () -> Unit = {},
+    composerStatus: ComposerStatusState = ComposerStatusState(),
+    onRetryFailedSend: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -967,6 +970,8 @@ fun HomeScreen(
             onOpenDrive = onSyncDrive,
             onViewUsage = onOpenQuota,
             quotaAccounts = quotaAccounts,
+            composerStatus = composerStatus,
+            onRetryFailedSend = onRetryFailedSend,
             onVoiceInput = onVoiceInput,
             onSend = onSendNewRun,
             onStop = {}

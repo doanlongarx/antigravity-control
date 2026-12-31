@@ -620,6 +620,30 @@ export function parseTranscriptText(conversationId, text, options = {}) {
 
   const title = lastUserTitle || `Antigravity PC · ${conversationId.slice(0, 8)}`;
 
+  // Compute precise Antigravity Zin Agent Phase for Android's live composer status pill
+  let agentPhase = 'ready';
+  if (isRunning) {
+    const lastAct = finalActivities.length > 0 ? finalActivities[finalActivities.length - 1] : null;
+    const focusLow = String(liveFocus || '').toLowerCase();
+    if (
+      focusLow.includes('plan') ||
+      focusLow.includes('kế hoạch') ||
+      focusLow.includes('thiết kế') ||
+      (lastAct?.kind === 'write' && /plan/i.test(lastAct.label || ''))
+    ) {
+      agentPhase = 'planning';
+    } else if (
+      lastAct?.status === 'running' &&
+      ['command', 'edit', 'write', 'read', 'search', 'tool', 'agent'].includes(lastAct.kind)
+    ) {
+      agentPhase = 'executing';
+    } else if (lastAct?.kind === 'thinking' || focusLow.includes('think') || focusLow.includes('suy nghĩ') || focusLow.includes('phân tích') || !lastAct) {
+      agentPhase = 'thinking';
+    } else {
+      agentPhase = 'executing';
+    }
+  }
+
   return {
     id: `native-${conversationId}`,
     nativeConversationId: conversationId,
@@ -631,6 +655,7 @@ export function parseTranscriptText(conversationId, text, options = {}) {
     effort,
     permissionPreset: 'TURBO',
     status: isRunning ? 'RUNNING' : 'IDLE',
+    agentPhase,
     pinned: false,
     archived: false,
     updatedAtMs: Math.round(latestTsMs),
@@ -932,8 +957,8 @@ export class NativeTranscriptWatcher extends EventEmitter {
       const prev = this.sessions.get(convId);
       const lastMsgLen = decorated.messages.length ? String(decorated.messages[decorated.messages.length - 1].text || '').length : 0;
       const prevLastMsgLen = prev?.session?.messages?.length ? String(prev.session.messages[prev.session.messages.length - 1].text || '').length : 0;
-      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.activities?.length || 0}:${prev.session.messages.length}:${prevLastMsgLen}:${prev.session.pinned}:${prev.session.title}` : '';
-      const nextSig = `${size}:${decorated.status}:${decorated.liveFocus}:${decorated.steps.length}:${decorated.activities?.length || 0}:${decorated.messages.length}:${lastMsgLen}:${decorated.pinned}:${decorated.title}`;
+      const prevSig = prev ? `${prev.size}:${prev.session.status}:${prev.session.agentPhase}:${prev.session.liveFocus}:${prev.session.steps.length}:${prev.session.activities?.length || 0}:${prev.session.messages.length}:${prevLastMsgLen}:${prev.session.pinned}:${prev.session.title}` : '';
+      const nextSig = `${size}:${decorated.status}:${decorated.agentPhase}:${decorated.liveFocus}:${decorated.steps.length}:${decorated.activities?.length || 0}:${decorated.messages.length}:${lastMsgLen}:${decorated.pinned}:${decorated.title}`;
 
       this.sessions.set(convId, { session: decorated, size, mtimeMs });
 

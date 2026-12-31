@@ -127,6 +127,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.pendingReplies = new Map();
     this.draftDebounceTimer = null;
     this.pendingDraftPayload = null;
+    this.draftInFlight = false;
     this.restartTimer = null;
     this.tempScriptPath = null;
   }
@@ -190,7 +191,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1240.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1250.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -257,6 +258,49 @@ export class AntigravityDesktopInjector extends EventEmitter {
         clearTimeout(entry.timer);
         this.pendingReplies.delete(msg.reqId);
         entry.resolve(msg.result || { ok: Boolean(msg.ok) });
+      }
+      return;
+    }
+    if (msg.event === 'pc_draft_fast') {
+      const nextDraft = String(msg.draft ?? '');
+      const nextCStart = Number.isFinite(Number(msg.draftCursorStart))
+        ? Math.max(0, Math.min(nextDraft.length, Number(msg.draftCursorStart)))
+        : nextDraft.length;
+      const nextCEnd = Number.isFinite(Number(msg.draftCursorEnd))
+        ? Math.max(nextCStart, Math.min(nextDraft.length, Number(msg.draftCursorEnd)))
+        : nextCStart;
+      const nextChips = Array.isArray(msg.draftChips)
+        ? msg.draftChips
+          .filter((c) => c && String(c.label || '').trim())
+          .map((c) => ({
+            provider: String(c.provider || 'drive'),
+            label: String(c.label || '').trim(),
+            url: String(c.url || '').trim(),
+          }))
+        : [];
+      const nextChipsSig = nextChips.map((c) => `${c.provider}:${c.label}:${c.url}`).join(';');
+      if (
+        nextDraft !== this.lastDraft ||
+        nextCStart !== this.lastDraftCursorStart ||
+        nextCEnd !== this.lastDraftCursorEnd ||
+        nextChipsSig !== this.lastDraftChipsSig
+      ) {
+        this.lastDraft = nextDraft;
+        this.lastDraftCursorStart = nextCStart;
+        this.lastDraftCursorEnd = nextCEnd;
+        this.lastDraftChips = nextChips;
+        this.lastDraftChipsSig = nextChipsSig;
+        this.lastDraftSource = 'pc';
+        this.lastDraftUpdatedAtMs = Number(msg.ts || Date.now());
+        this.emit('pcDraftChanged', {
+          text: nextDraft,
+          cursorStart: nextCStart,
+          cursorEnd: nextCEnd,
+          chips: nextChips,
+          source: 'pc',
+          updatedAtMs: this.lastDraftUpdatedAtMs,
+          conversationTitle: this.lastConversationTitle || null,
+        });
       }
       return;
     }
@@ -451,10 +495,26 @@ export class AntigravityDesktopInjector extends EventEmitter {
     if (this.draftDebounceTimer) clearTimeout(this.draftDebounceTimer);
     this.draftDebounceTimer = setTimeout(() => {
       this.draftDebounceTimer = null;
-      const toWrite = this.pendingDraftPayload;
-      if (!toWrite) return;
-      this.sendWorkerOp({ op: 'set_draft', text: toWrite.text, cursorStart: toWrite.cursorStart, cursorEnd: toWrite.cursorEnd }, 4000).catch(() => {});
-    }, 110);
+      this.flushPendingDraft();
+    }, 16);
+  }
+
+  flushPendingDraft() {
+    if (this.draftInFlight || !this.pendingDraftPayload) return;
+    const toWrite = this.pendingDraftPayload;
+    this.pendingDraftPayload = null;
+    this.draftInFlight = true;
+    this.sendWorkerOp(
+      { op: 'set_draft', text: toWrite.text, cursorStart: toWrite.cursorStart, cursorEnd: toWrite.cursorEnd },
+      3500
+    )
+      .catch(() => {})
+      .finally(() => {
+        this.draftInFlight = false;
+        if (this.pendingDraftPayload) {
+          this.flushPendingDraft();
+        }
+      });
   }
 
   async invokeQueuedMessageAction(action = 'delete', index = 0) {
@@ -547,11 +607,24 @@ export class AntigravityDesktopInjector extends EventEmitter {
     return res;
   }
 
-  async sendPromptToNative({ prompt, conversationTitle = '', model = '', autoSubmit = true, createNewViaApi = false } = {}) {
+  async sendPromptToNative({
+    prompt,
+    conversationTitle = '',
+    model = '',
+    autoSubmit = true,
+    createNewViaApi = false,
+    attachmentPaths = [],
+    verifyExact = true,
+    onProgress = null,
+  } = {}) {
     const cleanPrompt = String(prompt || '').trim();
-    if (!cleanPrompt) return { ok: false, error: 'empty_prompt' };
+    const cleanAtts = Array.isArray(attachmentPaths)
+      ? attachmentPaths.map((p) => String(p || '').trim()).filter(Boolean)
+      : [];
+    if (!cleanPrompt && cleanAtts.length === 0) return { ok: false, error: 'empty_prompt' };
 
-    if (this.hasConversationServiceApi() && createNewViaApi) {
+    if (this.hasConversationServiceApi() && createNewViaApi && cleanAtts.length === 0) {
+      onProgress?.({ percent: 78, phase: 'sending_api' });
       const apiRes = await this.callConversationService('CreateConversation', {
         ...(conversationTitle ? { title: conversationTitle.slice(0, 80) } : {}),
         ...(model ? { model } : {}),
@@ -560,8 +633,9 @@ export class AntigravityDesktopInjector extends EventEmitter {
       if (apiRes.ok) {
         this.lastInjectedAtMs = Date.now();
         this.lastDraft = '';
+        onProgress?.({ percent: 100, phase: 'sent' });
         log.info(`Đã gửi lệnh qua ConversationService API: "${cleanPrompt.slice(0, 60)}"`);
-        return { ok: true, method: 'conversation_api', conversationId: apiRes.data?.conversation?.id || null };
+        return { ok: true, verified: true, method: 'conversation_api', conversationId: apiRes.data?.conversation?.id || null };
       }
     }
 
@@ -572,17 +646,44 @@ export class AntigravityDesktopInjector extends EventEmitter {
       clearTimeout(this.draftDebounceTimer);
       this.draftDebounceTimer = null;
     }
-    this.pendingDraftText = null;
+    this.pendingDraftPayload = null;
+
+    if (cleanAtts.length > 0) {
+      onProgress?.({ percent: 74, phase: 'attaching_files' });
+    } else {
+      onProgress?.({ percent: 80, phase: 'writing_text' });
+    }
 
     const op = autoSubmit ? 'submit_prompt' : 'set_draft';
-    const res = await this.sendWorkerOp({ op, text: cleanPrompt }, 10_000);
+    const timeoutMs = cleanAtts.length > 0 ? 22_000 : 12_000;
+    const res = await this.sendWorkerOp(
+      { op, text: cleanPrompt, attachmentPaths: cleanAtts, verifyExact },
+      timeoutMs
+    );
     if (res?.ok) {
       this.lastInjectedAtMs = Date.now();
       if (autoSubmit) this.lastDraft = '';
-      log.info(`Đã nhập trực tiếp vào Antigravity zin (${res.windowTitle || res.method}): "${cleanPrompt.slice(0, 60)}"`);
-      return { ok: true, method: res.method || 'desktop_uia_submit', windowTitle: res.windowTitle || this.lastWindow?.windowTitle, pid: res.pid };
+      onProgress?.({ percent: 100, phase: 'sent' });
+      log.info(`Đã xác minh & nhập trực tiếp vào Antigravity zin (${res.windowTitle || res.method}, đính kèm=${cleanAtts.length}): "${cleanPrompt.slice(0, 60)}"`);
+      return {
+        ok: true,
+        verified: Boolean(res.verified !== false),
+        cleared: Boolean(res.cleared),
+        verifiedLength: Number(res.verifiedLength || cleanPrompt.length),
+        attachedCount: Number(res.attachedCount || cleanAtts.length),
+        method: res.method || 'desktop_uia_verified_submit',
+        windowTitle: res.windowTitle || this.lastWindow?.windowTitle,
+        pid: res.pid,
+      };
     }
-    return { ok: false, error: res?.error || 'inject_failed' };
+    return {
+      ok: false,
+      verified: false,
+      error: res?.error || 'inject_failed',
+      expectedLength: res?.expectedLength,
+      actualLength: res?.actualLength,
+      missing: res?.missing,
+    };
   }
 
   async applySelectionToNativeUi(prefs = {}) {

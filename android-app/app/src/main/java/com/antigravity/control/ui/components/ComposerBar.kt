@@ -31,9 +31,12 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Folder
@@ -44,10 +47,13 @@ import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.RateReview
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material.icons.outlined.ViewList
@@ -86,6 +92,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ComposerLinkChip
+import com.antigravity.control.data.model.ComposerStatusKind
+import com.antigravity.control.data.model.ComposerStatusState
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DriveSearchItem
 import com.antigravity.control.data.model.ModelCatalogSnapshot
@@ -185,6 +193,8 @@ fun ComposerBar(
     onOpenDrive: () -> Unit = {},
     onViewUsage: () -> Unit = {},
     quotaAccounts: List<QuotaAccount> = emptyList(),
+    composerStatus: ComposerStatusState = ComposerStatusState(),
+    onRetryFailedSend: () -> Unit = {},
     onVoiceInput: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -659,68 +669,71 @@ fun ComposerBar(
                 .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top context strip inside card: attached image thumbnails (like Desktop) + active workspace folder chip
-            if (attachments.isNotEmpty() || selectedProject != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    attachments.forEach { att ->
-                        if (att.isImage) {
-                            AttachmentImageThumb(
-                                attachment = att,
-                                onRemove = { onRemoveAttachment(att.id) }
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(cs.surfaceVariant)
-                                    .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(Icons.Outlined.AttachFile, null, tint = cs.primary, modifier = Modifier.size(14.dp))
-                                Text(att.name, style = MaterialTheme.typography.labelSmall, color = cs.onSurface, maxLines = 1)
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "Gỡ tệp",
-                                    tint = cs.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clickable { onRemoveAttachment(att.id) }
-                                )
-                            }
-                        }
-                    }
-
-                    if (selectedProject != null) {
+            // Top context strip inside card: attached image thumbnails + active workspace folder chip + live agent/delivery status pill!
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                attachments.forEach { att ->
+                    if (att.isImage) {
+                        AttachmentImageThumb(
+                            attachment = att,
+                            onRemove = { onRemoveAttachment(att.id) }
+                        )
+                    } else {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(cs.surfaceVariant.copy(alpha = 0.7f))
-                                .border(1.dp, cs.outline.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
-                                .clickable { showFolderDialog = true }
+                                .background(cs.surfaceVariant)
+                                .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Outlined.Folder, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = selectedProject,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(Icons.Outlined.AttachFile, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                            Text(att.name, style = MaterialTheme.typography.labelSmall, color = cs.onSurface, maxLines = 1)
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Gỡ tệp",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { onRemoveAttachment(att.id) }
                             )
-                            Icon(Icons.Outlined.KeyboardArrowDown, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
                         }
                     }
                 }
+
+                // Project selector pill (exact spot from user screenshot)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surfaceVariant.copy(alpha = 0.7f))
+                        .border(1.dp, cs.outline.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
+                        .clickable { showFolderDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Outlined.Folder, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = selectedProject ?: "Chọn dự án",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(Icons.Outlined.KeyboardArrowDown, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                }
+
+                // Live Agent & Delivery Status Pill right beside the project selector pill!
+                ComposerStatusPill(
+                    status = composerStatus,
+                    onRetryFailedSend = onRetryFailedSend
+                )
             }
 
             // Rich 2-way inline Google Drive / Web Link Chips & Slash Action Chip (matching Antigravity Zin!)
@@ -1128,6 +1141,173 @@ fun ComposerBar(
                     TextButton(onClick = { showFolderDialog = false }) { Text("Đóng") }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun ComposerStatusPill(
+    status: ComposerStatusState,
+    onRetryFailedSend: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var showDetail by remember { mutableStateOf(false) }
+
+    val accentColor = when (status.kind) {
+        ComposerStatusKind.READY -> Color(0xFF34D399)
+        ComposerStatusKind.THINKING -> Color(0xFF818CF8)
+        ComposerStatusKind.PLANNING -> Color(0xFF38BDF8)
+        ComposerStatusKind.EXECUTING -> Color(0xFF60A5FA)
+        ComposerStatusKind.REVIEW -> Color(0xFFFBBF24)
+        ComposerStatusKind.FINISHED -> Color(0xFF22C55E)
+        ComposerStatusKind.SENDING -> Color(0xFF3B82F6)
+        ComposerStatusKind.SENT -> Color(0xFF34D399)
+        ComposerStatusKind.FAILED_TO_SEND -> Color(0xFFEF4444)
+        ComposerStatusKind.WAITING_APPROVAL -> Color(0xFFFB923C)
+        ComposerStatusKind.QUEUED -> Color(0xFF93C5FD)
+        ComposerStatusKind.STOPPING -> Color(0xFFF59E0B)
+        ComposerStatusKind.STOPPED -> Color(0xFF9CA3AF)
+        ComposerStatusKind.SYNCING -> Color(0xFF2DD4BF)
+        ComposerStatusKind.RECONNECTING -> Color(0xFFF59E0B)
+        ComposerStatusKind.OFFLINE -> Color(0xFFF87171)
+        ComposerStatusKind.ERROR -> Color(0xFFEF4444)
+    }
+
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(accentColor.copy(alpha = 0.13f))
+                .border(1.dp, accentColor.copy(alpha = 0.36f), RoundedCornerShape(10.dp))
+                .clickable { showDetail = true }
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            when (status.kind) {
+                ComposerStatusKind.SENDING -> {
+                    val frac = status.progressPercent?.let { (it.coerceIn(0, 100) / 100f) }
+                    if (frac != null) {
+                        CircularProgressIndicator(
+                            progress = { frac },
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.6.dp,
+                            color = accentColor,
+                            trackColor = accentColor.copy(alpha = 0.25f)
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.6.dp,
+                            color = accentColor
+                        )
+                    }
+                }
+                ComposerStatusKind.THINKING,
+                ComposerStatusKind.EXECUTING,
+                ComposerStatusKind.STOPPING,
+                ComposerStatusKind.RECONNECTING,
+                ComposerStatusKind.SYNCING -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(11.dp),
+                        strokeWidth = 1.6.dp,
+                        color = accentColor
+                    )
+                }
+                ComposerStatusKind.FINISHED,
+                ComposerStatusKind.SENT -> {
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = accentColor, modifier = Modifier.size(12.dp))
+                }
+                ComposerStatusKind.FAILED_TO_SEND,
+                ComposerStatusKind.ERROR -> {
+                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = accentColor, modifier = Modifier.size(12.dp))
+                }
+                ComposerStatusKind.REVIEW -> {
+                    Icon(Icons.Outlined.RateReview, contentDescription = null, tint = accentColor, modifier = Modifier.size(12.dp))
+                }
+                ComposerStatusKind.PLANNING -> {
+                    Icon(Icons.Outlined.ViewList, contentDescription = null, tint = accentColor, modifier = Modifier.size(12.dp))
+                }
+                ComposerStatusKind.QUEUED -> {
+                    Icon(Icons.Outlined.Schedule, contentDescription = null, tint = accentColor, modifier = Modifier.size(12.dp))
+                }
+                ComposerStatusKind.OFFLINE -> {
+                    Icon(Icons.Outlined.CloudOff, contentDescription = null, tint = accentColor, modifier = Modifier.size(12.dp))
+                }
+                ComposerStatusKind.READY,
+                ComposerStatusKind.WAITING_APPROVAL,
+                ComposerStatusKind.STOPPED -> {
+                    Box(
+                        modifier = Modifier
+                            .size(6.5.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                }
+            }
+            Text(
+                text = status.shortLabel(),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        DropdownMenu(
+            expanded = showDetail,
+            onDismissRequest = { showDetail = false },
+            containerColor = cs.surfaceVariant
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .width(230.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Text(
+                        text = status.bilingualTitle(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accentColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (status.detail.isNotBlank()) {
+                    Text(
+                        text = status.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                if (status.canRetry) {
+                    Spacer(Modifier.size(2.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(cs.primary.copy(alpha = 0.16f))
+                            .clickable {
+                                showDetail = false
+                                onRetryFailedSend()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Outlined.Refresh, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                        Text("Thử gửi lại", style = MaterialTheme.typography.labelSmall, color = cs.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
     }
 }

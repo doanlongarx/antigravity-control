@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { listProjectFiles, IgnoreFilter } from '../sync/ignoreFilter.js';
 import { getGitInfo, getUnifiedDiff, switchBranch } from './gitService.js';
@@ -363,8 +364,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.24.2',
-        protocolVersion: 20,
+        appVersion: '1.25.0',
+        protocolVersion: 21,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -386,7 +387,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.24.2',
+        appVersion: '1.25.0',
       });
       return;
     }
@@ -524,8 +525,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.24.2',
-          protocolVersion: 20,
+          appVersion: '1.25.0',
+          protocolVersion: 21,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -674,6 +675,65 @@ export class DesktopBridgeServer {
       }
 
       // 5b. Real-time Official Antigravity PC Sessions Mirror (PC <-> Android)
+      // Staged raw binary upload for Android composer attachments (images, audio, video, docs)
+      if (pathname === '/api/native/upload' && req.method === 'POST') {
+        const rawName = String(urlObj.searchParams.get('name') || 'attachment.bin');
+        const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'attachment.bin';
+        const batchId = String(urlObj.searchParams.get('batchId') || `b-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `b-${Date.now()}`;
+        const mimeType = String(urlObj.searchParams.get('mime') || req.headers['content-type'] || 'application/octet-stream');
+        const expectedSize = Number(urlObj.searchParams.get('size') || req.headers['content-length'] || 0);
+        const expectedSha = String(urlObj.searchParams.get('sha256') || '').trim().toLowerCase();
+        const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+        if (expectedSize > MAX_UPLOAD_BYTES) {
+          sendJson(res, 413, { ok: false, error: 'Tệp quá lớn (> 50 MB)' });
+          return;
+        }
+        const uploadDir = path.join(os.homedir(), '.antigravity-control', 'uploads', batchId);
+        fs.mkdirSync(uploadDir, { recursive: true });
+        const destPath = path.join(uploadDir, safeName);
+        const hash = crypto.createHash('sha256');
+        let bytesReceived = 0;
+
+        await new Promise((resolve, reject) => {
+          const ws = fs.createWriteStream(destPath);
+          req.on('data', (chunk) => {
+            bytesReceived += chunk.length;
+            if (bytesReceived > MAX_UPLOAD_BYTES) {
+              ws.destroy();
+              reject(new Error('Tệp vượt quá giới hạn 50 MB'));
+              return;
+            }
+            hash.update(chunk);
+          });
+          req.on('error', reject);
+          ws.on('error', reject);
+          ws.on('finish', resolve);
+          req.pipe(ws);
+        });
+
+        const actualSha = hash.digest('hex');
+        if (expectedSize > 0 && bytesReceived !== expectedSize) {
+          try { fs.unlinkSync(destPath); } catch { /* ignore */ }
+          sendJson(res, 400, { ok: false, error: 'size_mismatch', expectedSize, bytesReceived });
+          return;
+        }
+        if (expectedSha && actualSha !== expectedSha) {
+          try { fs.unlinkSync(destPath); } catch { /* ignore */ }
+          sendJson(res, 400, { ok: false, error: 'sha256_mismatch', expectedSha, actualSha });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          batchId,
+          name: safeName,
+          mimeType,
+          sizeBytes: bytesReceived,
+          sha256: actualSha,
+          localPath: destPath,
+        });
+        return;
+      }
+
       if (pathname === '/api/native/media' && req.method === 'GET') {
         const rel = urlObj.searchParams.get('path') || '';
         const brainRoot = this.nativeWatcher?.brainDir;
@@ -838,7 +898,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.24.2',
+          appVersion: '1.25.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -1047,16 +1107,32 @@ export class DesktopBridgeServer {
       const project = msg.project ? this.findProject(msg.project) : null;
       const cwd = project?.localPath || this.config.watchRoots?.[0] || process.cwd();
       const promptText = String(msg.prompt || '').trim();
+      const clientReqId = msg.clientReqId ? String(msg.clientReqId) : null;
+      const attachmentPaths = Array.isArray(msg.attachmentPaths)
+        ? msg.attachmentPaths.map((p) => String(p || '').trim()).filter(Boolean)
+        : [];
+      const verifyExact = msg.verifyExact !== false;
       const preferDesktop = !msg.forceCli &&
         this.desktopInjector &&
         this.desktopInjector.isDirectInjectEnabled?.();
 
       if (preferDesktop) {
+        send({
+          type: 'send_progress',
+          clientReqId,
+          percent: attachmentPaths.length > 0 ? 70 : 76,
+          phase: attachmentPaths.length > 0 ? 'attaching_files' : 'writing_text',
+        });
         const injectRes = await this.desktopInjector.sendPromptToNative({
           prompt: promptText,
           conversationTitle: msg.title || msg.project || '',
           model: msg.model || '',
+          attachmentPaths,
+          verifyExact,
           autoSubmit: this.config.desktopControl?.autoSubmitPrompt !== false,
+          onProgress: (p) => {
+            send({ type: 'send_progress', clientReqId, percent: p.percent, phase: p.phase });
+          },
         });
         if (injectRes.ok) {
           this.onAndroidReplyReceived?.({
@@ -1066,14 +1142,46 @@ export class DesktopBridgeServer {
             ts: Date.now(),
           });
           const runId = `native-inject-${Date.now()}`;
-          send({ type: 'run_started', runId, kind: 'native_inject', method: injectRes.method, project: project?.name || null });
+          send({
+            type: 'send_progress',
+            clientReqId,
+            percent: 100,
+            phase: 'sent',
+            verified: Boolean(injectRes.verified),
+            attachedCount: injectRes.attachedCount || attachmentPaths.length,
+          });
+          send({ type: 'run_started', runId, clientReqId, kind: 'native_inject', method: injectRes.method, project: project?.name || null });
           send({
             type: 'run_event',
             runId,
+            clientReqId,
             kind: 'agy_result',
-            finalResponse: `✓ Đã nhập trực tiếp câu lệnh vào **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}). Tiến trình chạy & báo cáo hoàn thành sẽ đồng bộ thời gian thực ngay tại luồng Live Mirror!`,
+            finalResponse: `✓ Đã xác minh & gửi hoàn chỉnh sang **Antigravity zin trên PC** (${injectRes.windowTitle || injectRes.method}${injectRes.attachedCount ? ` · ${injectRes.attachedCount} tệp đính kèm` : ''}). Tiến trình xử lý sẽ đồng bộ thời gian thực tại luồng Live Mirror!`,
           });
-          send({ type: 'run_complete', runId, exitCode: 0, method: injectRes.method });
+          send({ type: 'run_complete', runId, clientReqId, exitCode: 0, method: injectRes.method, verified: Boolean(injectRes.verified) });
+          return;
+        }
+        // Strict safety: if verification or attachment paste failed, DO NOT silently fall back to CLI or claim success!
+        if (verifyExact && (injectRes.error === 'verify_mismatch' || injectRes.error === 'attachment_missing_on_pc' || injectRes.error === 'attachment_paste_failed')) {
+          send({
+            type: 'send_progress',
+            clientReqId,
+            percent: 0,
+            phase: 'failed',
+            error: injectRes.error,
+            expectedLength: injectRes.expectedLength,
+            actualLength: injectRes.actualLength,
+          });
+          send({
+            type: 'run_complete',
+            runId: `native-inject-fail-${Date.now()}`,
+            clientReqId,
+            exitCode: 1,
+            method: 'verify_failed',
+            error: injectRes.error,
+            expectedLength: injectRes.expectedLength,
+            actualLength: injectRes.actualLength,
+          });
           return;
         }
       }

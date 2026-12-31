@@ -105,6 +105,7 @@ import com.antigravity.control.data.model.ActivityItem
 import com.antigravity.control.data.model.ChatMessage
 import com.antigravity.control.data.model.ComposerAttachment
 import com.antigravity.control.data.model.ComposerLinkChip
+import com.antigravity.control.data.model.ComposerStatusState
 import com.antigravity.control.data.model.ConversationThread
 import com.antigravity.control.data.model.DiffFile
 import com.antigravity.control.data.model.DriveSearchItem
@@ -181,6 +182,8 @@ fun ThreadScreen(
     getCachedBitmap: (MessageAttachment) -> Bitmap? = { null },
     onLoadAttachmentBitmap: suspend (MessageAttachment) -> Bitmap? = { null },
     onOpenAttachmentExternal: (MessageAttachment) -> Unit = {},
+    composerStatus: ComposerStatusState = ComposerStatusState(),
+    onRetryFailedSend: () -> Unit = {},
     showBackButton: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
@@ -486,6 +489,8 @@ fun ThreadScreen(
             },
             onViewUsage = onViewUsage,
             quotaAccounts = quotaAccounts,
+            composerStatus = composerStatus,
+            onRetryFailedSend = onRetryFailedSend,
             onVoiceInput = onVoiceInput,
             onSend = onSend,
             onStop = onStop
