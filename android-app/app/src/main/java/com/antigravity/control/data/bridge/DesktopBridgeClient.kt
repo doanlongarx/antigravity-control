@@ -363,6 +363,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onLiveDraftUpdate: (text: String, cursorStart: Int, cursorEnd: Int, chips: List<ComposerLinkChip>, source: String) -> Unit = { _, _, _, _, _ -> },
         onLiveDraftAttachmentsUpdate: (List<RemoteDraftAttachment>) -> Unit = {},
         onQueuedMessagesUpdate: (List<QueuedMessageItem>) -> Unit = {},
+        onQueuedMessageAck: (action: String, index: Int, text: String, ok: Boolean, error: String?) -> Unit = { _, _, _, _, _ -> },
         onLiveTimerUpdate: (LiveTimerState, serverNowMs: Long) -> Unit = { _, _ -> },
         onServerClockSample: (Long) -> Unit = {},
         onPendingChangesUpdate: (PendingReviewChanges) -> Unit = {},
@@ -472,6 +473,14 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             }.orEmpty()
                             onLiveDraftAttachmentsUpdate(list)
                         }
+                        "queued_message_ack" -> {
+                            val act = obj["action"]?.jsonPrimitive?.content.orEmpty()
+                            val idx = obj["index"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                            val txt = obj["text"]?.jsonPrimitive?.content.orEmpty()
+                            val ok = obj["ok"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+                            val err = obj["error"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+                            onQueuedMessageAck(act, idx, txt, ok, err)
+                        }
                         "queued_messages_update" -> {
                             val snapAtts = obj["liveDraftAttachments"]?.jsonArray?.mapNotNull { elem ->
                                 runCatching { json.decodeFromJsonElement<RemoteDraftAttachment>(elem) }.getOrNull()
@@ -533,10 +542,11 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         put("index", index)
     }.toString()
 
-    fun buildQueuedMessageActionWsPayload(action: String, index: Int): String = buildJsonObject {
+    fun buildQueuedMessageActionWsPayload(action: String, index: Int, text: String = ""): String = buildJsonObject {
         put("type", "queued_message_action")
         put("action", action)
         put("index", index.coerceAtLeast(0))
+        if (text.isNotBlank()) put("text", text)
     }.toString()
 
     fun buildFocusConversationWsPayload(conversationId: String?, title: String?, project: String?): String = buildJsonObject {

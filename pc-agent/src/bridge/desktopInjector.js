@@ -198,7 +198,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1282.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1283.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -586,17 +586,27 @@ export class AntigravityDesktopInjector extends EventEmitter {
     return this.sendWorkerOp({ op: 'remove_draft_attachment', index: Number(index) }, 5000);
   }
 
-  async invokeQueuedMessageAction(action = 'delete', index = 0) {
+  async invokeQueuedMessageAction(action = 'delete', index = 0, text = '') {
     if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
     const cleanAction = ['send_now', 'edit', 'delete'].includes(action) ? action : 'delete';
+    const cleanIndex = Math.max(0, Number(index) || 0);
+    const cleanText = String(text || '').trim();
     this.suppressQueueUntilMs = Date.now() + 2400;
-    const res = await this.sendWorkerOp({ op: 'queued_message_action', action: cleanAction, index: Math.max(0, Number(index) || 0) }, 6000);
-    // Optimistically clear local queue snapshot so stale items never bounce back to Android!
-    if (cleanAction === 'edit' || cleanAction === 'delete' || cleanAction === 'send_now') {
-      const next = this.queuedMessages.filter((_, i) => i !== Math.max(0, Number(index) || 0));
-      this.queuedMessages = next;
-      this.lastQueuedSig = next.map((q) => `${q.id}:${q.text}`).join('\n');
-      this.emit('pcQueuedMessagesChanged', next);
+    const res = await this.sendWorkerOp({ op: 'queued_message_action', action: cleanAction, index: cleanIndex, text: cleanText }, 8000);
+    if (res?.ok) {
+      log.info(`Queued action OK: ${cleanAction} idx=${cleanIndex} invoked=${res.invoked || ''} retracted=${Boolean(res.retracted)}`);
+      if (cleanAction === 'edit' || cleanAction === 'delete' || cleanAction === 'send_now') {
+        const next = cleanText
+          ? this.queuedMessages.filter((q) => q.text.trim() !== cleanText)
+          : this.queuedMessages.filter((_, i) => i !== cleanIndex);
+        this.queuedMessages = next;
+        this.lastQueuedSig = next.map((q) => `${q.id}:${q.text}`).join('\n');
+        this.emit('pcQueuedMessagesChanged', next);
+      }
+    } else {
+      // Do NOT hide the item if Antigravity Zin failed to retract it — re-sync true state immediately!
+      this.suppressQueueUntilMs = 0;
+      log.warn(`Queued action FAILED: ${cleanAction} idx=${cleanIndex} err=${res?.error || 'unknown'} diag=${res?.diag || ''}`);
     }
     return res;
   }

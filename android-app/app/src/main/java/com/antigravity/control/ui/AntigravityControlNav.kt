@@ -378,6 +378,7 @@ fun AntigravityControlRoot(
                                 mentionableFiles = mentionableFiles,
                                 composerValue = composerValue,
                                 onComposerValueChange = handleLocalComposerChange,
+                                onSetComposerSilent = setComposerPlainText,
                                 onNavigate = { route = it },
                                 onVoiceInput = startVoiceDictation,
                                 onPickAttachment = openAttachmentPicker,
@@ -558,6 +559,7 @@ fun AntigravityControlRoot(
                             mentionableFiles = mentionableFiles,
                             composerValue = composerValue,
                             onComposerValueChange = handleLocalComposerChange,
+                            onSetComposerSilent = setComposerPlainText,
                             onNavigate = { route = it },
                             onVoiceInput = startVoiceDictation,
                             onPickAttachment = openAttachmentPicker,
@@ -619,6 +621,7 @@ private fun SecondaryPaneContent(
     mentionableFiles: List<String>,
     composerValue: TextFieldValue,
     onComposerValueChange: (TextFieldValue) -> Unit,
+    onSetComposerSilent: (String) -> Unit = {},
     onNavigate: (ActiveRoute) -> Unit,
     onVoiceInput: () -> Unit,
     onPickAttachment: () -> Unit = {},
@@ -703,7 +706,7 @@ private fun SecondaryPaneContent(
                     queuedMessages = ui.queuedMessages,
                     onQueuedMessageAction = { action, index, item ->
                         viewModel.handleQueuedMessageAction(action, index, item) { restored ->
-                            onComposerValueChange(TextFieldValue(text = restored, selection = TextRange(restored.length)))
+                            onSetComposerSilent(restored)
                         }
                     },
                     liveTimerState = ui.liveTimerState,

@@ -354,7 +354,7 @@ export class DriveSyncEngine extends EventEmitter {
       const payload = {
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
-        appVersion: '1.28.2',
+        appVersion: '1.28.3',
         protocolVersion: 23,
         platform: process.platform,
         hostname: os.hostname(),

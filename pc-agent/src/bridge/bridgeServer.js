@@ -372,7 +372,7 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.28.2',
+        appVersion: '1.28.3',
         protocolVersion: 23,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
@@ -395,7 +395,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.28.2',
+        appVersion: '1.28.3',
       });
       return;
     }
@@ -582,7 +582,7 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.28.2',
+          appVersion: '1.28.3',
           protocolVersion: 23,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
@@ -955,7 +955,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.28.2',
+          appVersion: '1.28.3',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -1129,8 +1129,18 @@ export class DesktopBridgeServer {
     if (msg.type === 'queued_message_action') {
       const action = String(msg.action || 'delete');
       const index = Number.isFinite(Number(msg.index)) ? Number(msg.index) : 0;
-      const res = await this.desktopInjector?.invokeQueuedMessageAction?.(action, index);
-      send({ type: 'queued_message_ack', action, index, ok: Boolean(res?.ok), error: res?.error || null });
+      const text = String(msg.text || '').trim();
+      const res = await this.desktopInjector?.invokeQueuedMessageAction?.(action, index, text);
+      send({
+        type: 'queued_message_ack',
+        action,
+        index,
+        text,
+        ok: Boolean(res?.ok),
+        retracted: Boolean(res?.retracted),
+        invoked: res?.invoked || null,
+        error: res?.error || null,
+      });
       return;
     }
 

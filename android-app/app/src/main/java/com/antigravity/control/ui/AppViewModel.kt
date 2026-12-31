@@ -162,6 +162,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var lastAppliedReviewTimestampMs: Long = 0L
     @Volatile private var queuedActionLockUntilMs: Long = 0L
     @Volatile private var lastRemovedQueuedText: String? = null
+    @Volatile private var lastRemovedQueuedItem: QueuedMessageItem? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -354,6 +355,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     queued.filterNot { it.text.trim() == lastRemovedQueuedText?.trim() }
                 } else queued
                 _ui.update { it.copy(queuedMessages = filtered) }
+            },
+            onQueuedMessageAck = { action, _, _, ok, error ->
+                if (!ok) {
+                    val restoreItem = lastRemovedQueuedItem
+                    queuedActionLockUntilMs = 0L
+                    lastRemovedQueuedText = null
+                    lastRemovedQueuedItem = null
+                    if (restoreItem != null) {
+                        _ui.update { cur ->
+                            if (cur.queuedMessages.any { it.text.trim() == restoreItem.text.trim() }) cur
+                            else cur.copy(queuedMessages = listOf(restoreItem) + cur.queuedMessages)
+                        }
+                    }
+                    val label = when (action) {
+                        "edit" -> "thu hồi để sửa"
+                        "send_now" -> "gửi ngay"
+                        else -> "xóa"
+                    }
+                    showMessage("Không thể $label lệnh trên Antigravity Zin (${error ?: "không rõ lỗi"})")
+                }
             },
             onLiveTimerUpdate = { timer, serverNow ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
@@ -592,21 +613,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun handleQueuedMessageAction(action: String, index: Int, item: QueuedMessageItem, onEditRestore: (String) -> Unit = {}) {
         queuedActionLockUntilMs = System.currentTimeMillis() + 3000L
         lastRemovedQueuedText = item.text
+        lastRemovedQueuedItem = item
         // Remove optimistically on Android immediately so UI responds in 1 frame
         if (action == "delete" || action == "edit" || action == "send_now") {
             _ui.update { cur -> cur.copy(queuedMessages = cur.queuedMessages.filterIndexed { i, _ -> i != index }) }
         }
         val ws = liveMirrorSocket
         if (ws != null && item.source == "pc") {
-            ws.send(app.desktopBridgeClient.buildQueuedMessageActionWsPayload(action, index))
+            ws.send(app.desktopBridgeClient.buildQueuedMessageActionWsPayload(action, index, item.text))
         }
-        // On Edit: restore into Android composer AND sync draft back to PC cleanly after PC clears the queued row!
+        // On Edit: restore silently into Android composer (do NOT blast set_draft BEFORE PC clicks Edit!)
         if (action == "edit") {
             onEditRestore(item.text)
-            viewModelScope.launch {
-                kotlinx.coroutines.delay(350L)
-                broadcastLiveDraft(item.text, item.text.length, item.text.length)
-            }
         }
     }
 
