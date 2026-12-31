@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.27.1",
-  "androidVersionCode": 41,
-  "protocolVersion": 22,
+  "appVersion": "1.28.0",
+  "androidVersionCode": 42,
+  "protocolVersion": 23,
   "githubRepo": "doanlongarx/antigravity-control",
   "androidPackage": "com.antigravity.control",
   "androidOAuthClientId": "1069291716509-pund56m34c8ssftp116jqh5m8adjsu5q.apps.googleusercontent.com",
@@ -85,6 +85,8 @@
     "verified_atomic_prompt_attachment_delivery",
     "composer_live_agent_delivery_status_pill",
     "remote_account_switch_no_browser_handoff",
-    "ime_safe_anti_echo_typing_guard"
+    "ime_safe_anti_echo_typing_guard",
+    "exact_zin_files_changed_parity",
+    "two_way_live_draft_attachments"
   ]
 }

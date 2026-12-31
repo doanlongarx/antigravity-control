@@ -1,6 +1,7 @@
 package com.antigravity.control.ui.components
 
 import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -100,6 +101,7 @@ import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.RemoteDraftAttachment
 import com.antigravity.control.data.models.ModelCatalogManager
 import com.antigravity.control.ui.theme.AgyColors
 
@@ -187,8 +189,10 @@ fun ComposerBar(
     remoteDraftChips: List<ComposerLinkChip> = emptyList(),
     resolvedDriveLabels: Map<String, String> = emptyMap(),
     attachments: List<ComposerAttachment> = emptyList(),
+    remoteDraftAttachments: List<RemoteDraftAttachment> = emptyList(),
     onPickAttachment: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
+    onRemoveRemoteAttachment: (id: String, index: Int) -> Unit = { _, _ -> },
     onOpenBrowser: () -> Unit = {},
     onOpenDrive: () -> Unit = {},
     onViewUsage: () -> Unit = {},
@@ -702,6 +706,40 @@ fun ComposerBar(
                                 modifier = Modifier
                                     .size(14.dp)
                                     .clickable { onRemoveAttachment(att.id) }
+                            )
+                        }
+                    }
+                }
+
+                // Live PC-originated draft attachments (images/files currently attached in Antigravity Zin composer!)
+                val showRemoteAtts = if (attachments.isEmpty()) remoteDraftAttachments else remoteDraftAttachments.filter { r ->
+                    attachments.none { it.stagedOnPc && it.name.equals(r.name, ignoreCase = true) }
+                }
+                showRemoteAtts.forEachIndexed { rIdx, ratt ->
+                    if (ratt.isImage) {
+                        RemoteDraftImageThumb(
+                            attachment = ratt,
+                            onRemove = { onRemoveRemoteAttachment(ratt.id, rIdx) }
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cs.surfaceVariant)
+                                .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Outlined.AttachFile, null, tint = cs.primary, modifier = Modifier.size(14.dp))
+                            Text(ratt.name, style = MaterialTheme.typography.labelSmall, color = cs.onSurface, maxLines = 1)
+                            Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Gỡ tệp",
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { onRemoveRemoteAttachment(ratt.id, rIdx) }
                             )
                         }
                     }
@@ -1392,6 +1430,55 @@ private fun AttachmentImageThumb(
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Outlined.Close, contentDescription = "Gỡ ảnh", tint = Color.White, modifier = Modifier.size(11.dp))
+        }
+    }
+}
+
+@Composable
+private fun RemoteDraftImageThumb(
+    attachment: RemoteDraftAttachment,
+    onRemove: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val bitmap = remember(attachment.id, attachment.thumbBase64) {
+        if (attachment.thumbBase64.isBlank()) null
+        else runCatching {
+            val bytes = Base64.decode(attachment.thumbBase64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    Box(modifier = Modifier.size(48.dp)) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .align(Alignment.BottomStart)
+                .clip(RoundedCornerShape(10.dp))
+                .background(cs.surfaceVariant)
+                .border(1.dp, cs.outline, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(Icons.Outlined.AttachFile, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .align(Alignment.TopEnd)
+                .clip(CircleShape)
+                .background(Color(0xFF1F232B))
+                .border(1.dp, cs.outline, CircleShape)
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Outlined.Close, contentDescription = "Gỡ ảnh PC", tint = Color.White, modifier = Modifier.size(11.dp))
         }
     }
 }

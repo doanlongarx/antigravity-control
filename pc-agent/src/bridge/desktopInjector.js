@@ -98,6 +98,9 @@ export class AntigravityDesktopInjector extends EventEmitter {
     this.lastDraftCursorEnd = 0;
     this.lastDraftChips = [];
     this.lastDraftChipsSig = '';
+    this.lastDraftAttachments = [];
+    this.lastDraftAttachmentsSig = '';
+    this.lastUiFileChangesSig = '';
     this.lastDraftSource = 'pc';
     this.lastDraftUpdatedAtMs = 0;
     this.lastDraftProject = null;
@@ -194,7 +197,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1270.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1280.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -368,6 +371,39 @@ export class AntigravityDesktopInjector extends EventEmitter {
         });
       }
 
+      if (Array.isArray(msg.draftAttachments)) {
+        const cleanAtts = msg.draftAttachments
+          .filter((a) => a && a.name)
+          .map((a, idx) => ({
+            id: String(a.id || `pc-att-${idx}`),
+            name: String(a.name || `attachment_${idx + 1}`),
+            mimeType: String(a.mimeType || (a.isImage ? 'image/jpeg' : 'application/octet-stream')),
+            isImage: Boolean(a.isImage),
+            thumbBase64: String(a.thumbBase64 || ''),
+          }));
+        const attSig = cleanAtts.map((a) => `${a.id}:${a.name}:${a.thumbBase64.length}`).join('|');
+        if (attSig !== this.lastDraftAttachmentsSig) {
+          this.lastDraftAttachmentsSig = attSig;
+          this.lastDraftAttachments = cleanAtts;
+          this.emit('pcDraftAttachmentsChanged', cleanAtts);
+        }
+      }
+
+      if (Array.isArray(msg.uiFileChanges) && msg.uiFileChanges.length > 0) {
+        const cleanFc = msg.uiFileChanges
+          .filter((f) => f && Number.isFinite(Number(f.count)))
+          .map((f) => ({
+            count: Number(f.count),
+            additions: Math.max(0, Number(f.additions || 0)),
+            deletions: Math.max(0, Number(f.deletions || 0)),
+          }));
+        const fcSig = cleanFc.map((f) => `${f.count}:${f.additions}:${f.deletions}`).join(',');
+        if (fcSig && fcSig !== this.lastUiFileChangesSig) {
+          this.lastUiFileChangesSig = fcSig;
+          this.emit('pcUiFileChanges', cleanFc);
+        }
+      }
+
       if (Array.isArray(msg.queuedMessages)) {
         const cleanQueued = msg.queuedMessages
           .filter((q) => q && String(q.text || '').trim())
@@ -537,6 +573,18 @@ export class AntigravityDesktopInjector extends EventEmitter {
       });
   }
 
+  async attachDraftFilesToNative(paths = []) {
+    if (!this.isDirectInjectEnabled() || process.platform !== 'win32') return { ok: false, error: 'not_win32' };
+    const valid = (Array.isArray(paths) ? paths : []).map((p) => String(p || '').trim()).filter(Boolean);
+    if (!valid.length) return { ok: false, error: 'empty_paths' };
+    return this.sendWorkerOp({ op: 'attach_draft_files', attachmentPaths: valid }, 12_000);
+  }
+
+  async removeDraftAttachmentFromNative(index = 0) {
+    if (!this.isDirectInjectEnabled() || process.platform !== 'win32') return { ok: false, error: 'not_win32' };
+    return this.sendWorkerOp({ op: 'remove_draft_attachment', index: Number(index) }, 5000);
+  }
+
   async invokeQueuedMessageAction(action = 'delete', index = 0) {
     if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
     const cleanAction = ['send_now', 'edit', 'delete'].includes(action) ? action : 'delete';
@@ -595,6 +643,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       lastDraftCursorStart: this.lastDraftCursorStart,
       lastDraftCursorEnd: this.lastDraftCursorEnd,
       lastDraftChips: this.lastDraftChips,
+      lastDraftAttachments: this.lastDraftAttachments,
       lastDraftSource: this.lastDraftSource,
       lastDraftUpdatedAtMs: this.lastDraftUpdatedAtMs,
       lastDraftProject: this.lastDraftProject,

@@ -742,7 +742,7 @@ test('InternetTunnelManager status & Drive heartbeat include global tunnelUrl an
   assert.equal(hb.tunnelUrl, 'https://antigravity-global-test.trycloudflare.com');
   assert.equal(hb.internetReady, true);
   assert.equal(hb.bridgeToken, 'tok-global-xyz');
-  assert.equal(hb.protocolVersion, 22);
+  assert.equal(hb.protocolVersion, 23);
   assert.ok(typeof resolveAgyBinaryPath('') === 'string');
   assert.ok(findExistingCloudflared(root) === null || typeof findExistingCloudflared(root) === 'string');
 

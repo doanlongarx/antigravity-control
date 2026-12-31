@@ -198,7 +198,13 @@ function describeToolCall(tc) {
       const fullPath = unwrapJsonArg(args.Path || args.path);
       const base = basenameSafe(fullPath);
       const rawContent = unwrapJsonArg(args.Content || args.content || '');
-      const lineCount = rawContent ? rawContent.split(/\r?\n/).length : 0;
+      let lineCount = rawContent ? rawContent.split(/\r?\n/).length : 0;
+      try {
+        if (fullPath && fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+          const diskLines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/).length;
+          if (diskLines > lineCount) lineCount = diskLines;
+        }
+      } catch { /* fallback to transcript lineCount */ }
       return { kind: 'write', summaryRaw: base || 'file', label: `Created ${base || 'file'}`, detail: fullPath, lineCount };
     }
     case 'search_web': {
@@ -286,9 +292,20 @@ export function parseTranscriptText(conversationId, text, options = {}) {
     };
   }
 
+  function isNonWorkspaceScratchFile(cleanPath) {
+    const low = String(cleanPath || '').replace(/\\/g, '/').toLowerCase();
+    return (
+      low.includes('/.gemini/antigravity/brain/') ||
+      low.includes('/.system_generated/') ||
+      low.includes('/appdata/local/temp/') ||
+      low.includes('/scratch/') ||
+      low.startsWith('/tmp/')
+    );
+  }
+
   function recordFileDelta(filePath, add, del, status = 'MODIFIED') {
     const cleanPath = String(filePath || '').trim().replace(/\\/g, '/');
-    if (!cleanPath) return;
+    if (!cleanPath || isNonWorkspaceScratchFile(cleanPath)) return;
     const key = cleanPath.toLowerCase();
     const prev = turnFileChanges.get(key) || {
       name: basenameSafe(cleanPath),
@@ -678,6 +695,7 @@ export class NativeTranscriptWatcher extends EventEmitter {
     this.brainDir = brainDir || getDefaultBrainDir();
     this.sessions = new Map(); // nativeConversationId -> { session, mtimeMs, size }
     this.sidebarMap = new Map(); // nativeConversationId -> { conversationId, title, pinned, order, ageText, isActive }
+    this.latestUiFileChanges = [];
     this.dirWatcher = null;
     this.pollTimer = null;
     this.fastPollTimer = null;
@@ -996,6 +1014,34 @@ export class NativeTranscriptWatcher extends EventEmitter {
         activities: [],
       };
     });
+  }
+
+  applyUiFileChangeSummaries(summaries) {
+    if (!Array.isArray(summaries) || summaries.length === 0) return;
+    this.latestUiFileChanges = summaries;
+    // Mirror Antigravity Zin's exact rendered "N files changed +add -del" onto the active session's latest badge!
+    const activeEntry = Array.from(this.sessions.values())
+      .map((x) => this.decorateWithSidebar(x.session))
+      .find((s) => s.isSidebarActive || s.status === 'RUNNING');
+    if (!activeEntry || !Array.isArray(activeEntry.messages) || activeEntry.messages.length === 0) return;
+    const latestSummary = summaries[summaries.length - 1];
+    if (!latestSummary || !Number.isFinite(Number(latestSummary.count))) return;
+    const noun = latestSummary.count === 1 ? 'file' : 'files';
+    const exactBadge = `${latestSummary.count} ${noun} changed +${latestSummary.additions} -${latestSummary.deletions} >`;
+    let changed = false;
+    for (let i = activeEntry.messages.length - 1; i >= 0; i--) {
+      const m = activeEntry.messages[i];
+      if (m.role === 'assistant' && m.diffSummary) {
+        if (m.diffSummary !== exactBadge) {
+          m.diffSummary = exactBadge;
+          changed = true;
+        }
+        break;
+      }
+    }
+    if (changed) {
+      this.emit('sessionUpdated', activeEntry);
+    }
   }
 
   getSession(idOrConvId) {

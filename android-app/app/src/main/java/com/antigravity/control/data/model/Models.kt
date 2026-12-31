@@ -243,7 +243,18 @@ data class ComposerAttachment(
     val mimeType: String,
     val isImage: Boolean,
     val localPath: String,
-    val textContent: String? = null
+    val textContent: String? = null,
+    val stagedOnPc: Boolean = false,
+    val pcLocalPath: String? = null
+)
+
+@Serializable
+data class RemoteDraftAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String = "image/jpeg",
+    val isImage: Boolean = true,
+    val thumbBase64: String = ""
 )
 
 enum class ComposerStatusKind(val labelEn: String, val labelVi: String) {

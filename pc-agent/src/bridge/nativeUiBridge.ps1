@@ -1,4 +1,4 @@
-# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
+﻿# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
 # Communicates via UTF-8 NDJSON on stdin (commands from Node) and stdout (live PC events + command replies).
 
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -7,6 +7,7 @@
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 
 Add-Type -TypeDefinition @"
 using System;
@@ -251,8 +252,9 @@ function Read-RightPaneLiveExtras {
   $queued = @()
   $elapsedText = ""
   $elapsedMs = 0
+  $uiFileChanges = @()
   if ($script:agentDoc -eq $null) {
-    return @{ queuedMessages = $queued; liveElapsedText = $elapsedText; liveElapsedMs = $elapsedMs }
+    return @{ queuedMessages = $queued; liveElapsedText = $elapsedText; liveElapsedMs = $elapsedMs; uiFileChanges = $uiFileChanges }
   }
   try {
     $docRect = $script:agentDoc.Current.BoundingRectangle
@@ -269,13 +271,28 @@ function Read-RightPaneLiveExtras {
     $queuedHeaderY = -1
     $queuedCandidates = @()
     $bestTimerY = -1
+    $fcRows = @()
+    $plusNodes = @()
+    $minusNodes = @()
 
     foreach ($t in $txts) {
       $tr = $t.Current.BoundingRectangle
       if ($tr.Width -le 0 -or $tr.Height -le 0 -or $tr.Left -lt $minX) { continue }
       $y = [int][Math]::Round($tr.Top)
+      $x = [int][Math]::Round($tr.Left)
       $nm = ([string]$t.Current.Name).Trim()
       if (-not $nm) { continue }
+
+      # Capture exact Antigravity Zin "N files changed +A -D" bars
+      if ($nm -match '^(\d+)\s+files?\s+changed$') {
+        $fcRows += [PSCustomObject]@{ y = $y; x = $x; count = [int]$Matches[1] }
+        continue
+      }
+      if ($nm -match '^\+(\d+)$') {
+        $plusNodes += [PSCustomObject]@{ y = $y; x = $x; val = [int]$Matches[1] }
+      } elseif ($nm -match '^-(\d+)$') {
+        $minusNodes += [PSCustomObject]@{ y = $y; x = $x; val = [int]$Matches[1] }
+      }
 
       if ($nm -ieq "Queued Messages" -or $nm -match '^Sends after agent finishes working') {
         if ($queuedHeaderY -lt 0 -or $y -lt $queuedHeaderY) { $queuedHeaderY = $y }
@@ -298,6 +315,20 @@ function Read-RightPaneLiveExtras {
       }
     }
 
+    if ($fcRows.Count -gt 0) {
+      foreach ($fc in ($fcRows | Sort-Object -Property y)) {
+        $pMatch = $plusNodes | Where-Object { [Math]::Abs($_.y - $fc.y) -le 12 -and $_.x -gt $fc.x } | Sort-Object -Property x | Select-Object -First 1
+        $mMatch = $minusNodes | Where-Object { [Math]::Abs($_.y - $fc.y) -le 12 -and $_.x -gt $fc.x } | Sort-Object -Property x | Select-Object -First 1
+        if ($null -ne $pMatch -or $null -ne $mMatch) {
+          $uiFileChanges += @{
+            count = $fc.count
+            additions = if ($null -ne $pMatch) { $pMatch.val } else { 0 }
+            deletions = if ($null -ne $mMatch) { $mMatch.val } else { 0 }
+          }
+        }
+      }
+    }
+
     if ($queuedHeaderY -gt 0) {
       $idx = 0
       $sortedQ = $queuedCandidates | Where-Object {
@@ -315,7 +346,192 @@ function Read-RightPaneLiveExtras {
       }
     }
   } catch {}
-  return @{ queuedMessages = $queued; liveElapsedText = $elapsedText; liveElapsedMs = $elapsedMs }
+  return @{ queuedMessages = $queued; liveElapsedText = $elapsedText; liveElapsedMs = $elapsedMs; uiFileChanges = $uiFileChanges }
+}
+
+$script:lastDraftAttSig = ""
+$script:lastDraftAtts = @()
+
+function Capture-ThumbBase64([int]$x, [int]$y, [int]$w, [int]$h) {
+  try {
+    if ($w -lt 16 -or $h -lt 16 -or $w -gt 240 -or $h -gt 240) { return "" }
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+    $g.Dispose()
+    $thumbSize = 96
+    $thumb = New-Object System.Drawing.Bitmap($thumbSize, $thumbSize)
+    $gt = [System.Drawing.Graphics]::FromImage($thumb)
+    $gt.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $gt.DrawImage($bmp, 0, 0, $thumbSize, $thumbSize)
+    $gt.Dispose()
+    $bmp.Dispose()
+    $ms = New-Object System.IO.MemoryStream
+    $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+    if ($null -ne $jpegCodec) {
+      $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+      $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]72)
+      $thumb.Save($ms, $jpegCodec, $ep)
+    } else {
+      $thumb.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    }
+    $thumb.Dispose()
+    $b64 = [Convert]::ToBase64String($ms.ToArray())
+    $ms.Dispose()
+    return $b64
+  } catch {
+    return ""
+  }
+}
+
+function Read-ComposerDraftAttachments {
+  $out = @()
+  if ($script:agentDoc -eq $null -or $script:msgInput -eq $null) { return $out }
+  try {
+    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) { return $script:lastDraftAtts }
+    $mr = $script:msgInput.Current.BoundingRectangle
+    if ($mr.Width -le 0 -or $mr.Height -le 0) { return $out }
+    $boxLeft = $mr.Left - 14
+    $boxRight = $mr.Right + 14
+    $boxTop = $mr.Top - 96
+    $boxBottom = $mr.Top + 12
+
+    $imgCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Image
+    )
+    $imgs = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $imgCond)
+    $thumbs = @()
+    foreach ($im in $imgs) {
+      $ir = $im.Current.BoundingRectangle
+      if ($ir.Width -lt 24 -or $ir.Height -lt 24 -or $ir.Width -gt 120 -or $ir.Height -gt 120) { continue }
+      if ($ir.Left -lt $boxLeft -or $ir.Right -gt $boxRight -or $ir.Top -lt $boxTop -or $ir.Top -gt $boxBottom) { continue }
+      $nm = ([string]$im.Current.Name).Trim()
+      $thumbs += [PSCustomObject]@{
+        x = [int][Math]::Round($ir.Left)
+        y = [int][Math]::Round($ir.Top)
+        w = [int][Math]::Round($ir.Width)
+        h = [int][Math]::Round($ir.Height)
+        name = if ($nm) { $nm } else { "image_$(($thumbs.Count + 1)).jpg" }
+      }
+    }
+
+    # Also detect non-image file attachment remove buttons inside the composer top strip
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $removeBtns = @()
+    foreach ($b in $btns) {
+      $br = $b.Current.BoundingRectangle
+      if ($br.Width -le 0 -or $br.Width -gt 38 -or $br.Height -gt 38) { continue }
+      if ($br.Left -lt $boxLeft -or $br.Right -gt $boxRight -or $br.Top -lt $boxTop -or $br.Top -gt $boxBottom) { continue }
+      $bn = ([string]$b.Current.Name).Trim()
+      if ($bn -match 'remove|delete|dismiss|close|gỡ|xóa' -and $bn -notmatch 'workspace|model|voice|send|cancel') {
+        $removeBtns += [PSCustomObject]@{
+          x = [int][Math]::Round($br.Left)
+          y = [int][Math]::Round($br.Top)
+          name = $bn
+        }
+      }
+    }
+
+    $sortedThumbs = $thumbs | Sort-Object -Property x
+    $sig = ($sortedThumbs | ForEach-Object { "$($_.x)x$($_.y)x$($_.w)x$($_.h):$($_.name)" }) -join "|"
+    if ($sig -eq "" -and $removeBtns.Count -gt 0) {
+      $sig = "btn:" + (($removeBtns | ForEach-Object { "$($_.x):$($_.name)" }) -join "|")
+    }
+    if ($sig -eq $script:lastDraftAttSig) {
+      return $script:lastDraftAtts
+    }
+    $script:lastDraftAttSig = $sig
+
+    if ($sortedThumbs.Count -gt 0) {
+      $idx = 0
+      foreach ($th in $sortedThumbs) {
+        $b64 = Capture-ThumbBase64 $th.x $th.y $th.w $th.h
+        $out += @{
+          id = "pc-att-$idx-$($th.x)"
+          name = $th.name
+          mimeType = "image/jpeg"
+          isImage = $true
+          thumbBase64 = $b64
+        }
+        $idx++
+      }
+    } elseif ($removeBtns.Count -gt 0) {
+      $idx = 0
+      foreach ($rb in ($removeBtns | Sort-Object -Property x)) {
+        $cleanName = ($rb.name -replace '^(Remove|Delete|Dismiss|Close|Gỡ|Xóa)\s*', '').Trim()
+        if (-not $cleanName) { $cleanName = "attachment_$($idx + 1)" }
+        $out += @{
+          id = "pc-att-file-$idx-$($rb.x)"
+          name = $cleanName
+          mimeType = "application/octet-stream"
+          isImage = $false
+          thumbBase64 = ""
+        }
+        $idx++
+      }
+    }
+    $script:lastDraftAtts = $out
+    return $out
+  } catch {
+    return $script:lastDraftAtts
+  }
+}
+
+function Remove-DraftAttachmentInComposer([int]$index = 0) {
+  if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
+  if ($script:msgInput -eq $null) { return @{ ok = $false; error = "message_input_not_found" } }
+  try {
+    $mr = $script:msgInput.Current.BoundingRectangle
+    $boxLeft = $mr.Left - 14
+    $boxRight = $mr.Right + 14
+    $boxTop = $mr.Top - 96
+    $boxBottom = $mr.Top + 12
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $removeBtns = @()
+    foreach ($b in $btns) {
+      $br = $b.Current.BoundingRectangle
+      if ($br.Width -le 0 -or $br.Width -gt 38 -or $br.Height -gt 38) { continue }
+      if ($br.Left -lt $boxLeft -or $br.Right -gt $boxRight -or $br.Top -lt $boxTop -or $br.Top -gt $boxBottom) { continue }
+      $bn = ([string]$b.Current.Name).Trim()
+      if ($bn -match 'remove|delete|dismiss|close|gỡ|xóa|^×$|^x$' -and $bn -notmatch 'workspace|model|voice|send|cancel') {
+        $removeBtns += [PSCustomObject]@{ el = $b; x = [int]$br.Left; name = $bn }
+      }
+    }
+    $sorted = $removeBtns | Sort-Object -Property x
+    if ($sorted.Count -eq 0) { return @{ ok = $false; error = "remove_button_not_found" } }
+    if ($index -lt 0) {
+      # Clear all
+      foreach ($it in ($sorted | Sort-Object -Property x -Descending)) {
+        $inv = $null
+        if ($it.el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          Start-Sleep -Milliseconds 60
+        }
+      }
+      $script:lastDraftAttSig = ""
+      $script:lastDraftAtts = @()
+      return @{ ok = $true; cleared = $sorted.Count }
+    }
+    $pick = $sorted[[Math]::Min($index, $sorted.Count - 1)]
+    $inv = $null
+    if ($pick.el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+      $inv.Invoke()
+      $script:lastDraftAttSig = "__dirty__"
+      return @{ ok = $true; removed = $pick.name }
+    }
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message }
+  }
+  return @{ ok = $false; error = "invoke_failed" }
 }
 
 function Read-SidebarItems([string]$activeConvTitle = "") {
@@ -487,6 +703,7 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
   } catch {}
 
   $extras = Read-RightPaneLiveExtras
+  $draftAtts = Read-ComposerDraftAttachments
 
   $sidebarItems = $null
   if ($includeSidebar) {
@@ -501,6 +718,7 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
     draftCursorStart = $draftCursorStart
     draftCursorEnd = $draftCursorEnd
     draftChips = $draftChips
+    draftAttachments = $draftAtts
     modelText = $modelText
     permissionText = $permText
     conversationTitle = $convTitle
@@ -510,6 +728,7 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
     queuedMessages = $extras.queuedMessages
     liveElapsedText = $extras.liveElapsedText
     liveElapsedMs = $extras.liveElapsedMs
+    uiFileChanges = $extras.uiFileChanges
     sidebarItems = $sidebarItems
   }
 }
@@ -1194,6 +1413,20 @@ while ($running) {
             $suppressReviewUntilMs = (Get-NowMs) + 4500
           }
         }
+        "attach_draft_files" {
+          $attPaths = @()
+          if ($null -ne $cmd.attachmentPaths) {
+            foreach ($ap in $cmd.attachmentPaths) {
+              if ($ap) { $attPaths += [string]$ap }
+            }
+          }
+          $script:lastDraftAttSig = "__dirty__"
+          $res = Paste-AttachmentFiles $attPaths
+        }
+        "remove_draft_attachment" {
+          $rIdx = if ($null -ne $cmd.index) { [int]$cmd.index } else { 0 }
+          $res = Remove-DraftAttachmentInComposer $rIdx
+        }
         "snapshot" {
           $snap = Read-PcUiSnapshot $true
           $res = @{ ok = $true; snapshot = $snap }
@@ -1248,11 +1481,17 @@ while ($running) {
     $chipSig = if ($null -ne $snap.draftChips -and $snap.draftChips.Count -gt 0) {
       ($snap.draftChips | ForEach-Object { "$($_.provider):$($_.label):$($_.url)" }) -join ";"
     } else { "" }
+    $fcSig = if ($null -ne $snap.uiFileChanges -and $snap.uiFileChanges.Count -gt 0) {
+      ($snap.uiFileChanges | ForEach-Object { "$($_.count):$($_.additions):$($_.deletions)" }) -join ","
+    } else { "" }
+    $attSig = if ($null -ne $snap.draftAttachments -and $snap.draftAttachments.Count -gt 0) {
+      ($snap.draftAttachments | ForEach-Object { "$($_.id):$($_.name):$(([string]$_.thumbBase64).Length)" }) -join ","
+    } else { "" }
     $lastDraftOnlySig = "$($snap.draft)|$curKey|$chipSig"
     $inDraftSuppress = ($now -lt $suppressPcDraftUntilMs)
     if ($inDraftSuppress) {
       $emitDraft = if ($null -ne $lastInjectedDraft) { $lastInjectedDraft } else { $snap.draft }
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$emitDraft|$lastInjectedCursor|$chipSig"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$fcSig|$attSig|$emitDraft|$lastInjectedCursor|$chipSig"
       if ($sig -ne $lastSig -or $sidebarChanged) {
         $lastSig = $sig
         $payload = @{
@@ -1265,6 +1504,7 @@ while ($running) {
           draftCursorStart = $snap.draftCursorStart
           draftCursorEnd = $snap.draftCursorEnd
           draftChips = $snap.draftChips
+          draftAttachments = $snap.draftAttachments
           draftSuppressed = $true
           modelText = $snap.modelText
           permissionText = $snap.permissionText
@@ -1275,6 +1515,7 @@ while ($running) {
           queuedMessages = $snap.queuedMessages
           liveElapsedText = $snap.liveElapsedText
           liveElapsedMs = $snap.liveElapsedMs
+          uiFileChanges = $snap.uiFileChanges
         }
         if ($null -ne $emitSidebar) {
           $payload.sidebarItems = $emitSidebar
@@ -1282,7 +1523,7 @@ while ($running) {
         Emit-Json $payload
       }
     } else {
-      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$($snap.draft)|$curKey|$chipSig"
+      $sig = "$($snap.nativeWindowOpen)|$($snap.modelText)|$($snap.permissionText)|$($snap.conversationTitle)|$($snap.hasAcceptAll)|$($snap.hasRejectAll)|$($snap.pendingFilesHeader)|$qSig|$($snap.liveElapsedText)|$fcSig|$attSig|$($snap.draft)|$curKey|$chipSig"
       if ($sig -ne $lastSig -or $sidebarChanged) {
         $lastSig = $sig
         $payload = @{
@@ -1295,6 +1536,7 @@ while ($running) {
           draftCursorStart = $snap.draftCursorStart
           draftCursorEnd = $snap.draftCursorEnd
           draftChips = $snap.draftChips
+          draftAttachments = $snap.draftAttachments
           draftSuppressed = $false
           modelText = $snap.modelText
           permissionText = $snap.permissionText
@@ -1305,6 +1547,7 @@ while ($running) {
           queuedMessages = $snap.queuedMessages
           liveElapsedText = $snap.liveElapsedText
           liveElapsedMs = $snap.liveElapsedMs
+          uiFileChanges = $snap.uiFileChanges
         }
         if ($null -ne $emitSidebar) {
           $payload.sidebarItems = $emitSidebar

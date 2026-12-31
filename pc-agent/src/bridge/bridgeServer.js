@@ -372,8 +372,8 @@ export class DesktopBridgeServer {
       sendJson(res, 200, {
         ok: true,
         app: 'antigravity-control-support',
-        appVersion: '1.27.1',
-        protocolVersion: 22,
+        appVersion: '1.28.0',
+        protocolVersion: 23,
         deviceId: this.config.deviceId,
         deviceName: this.config.deviceName,
         port: this.config.bridge?.port || 4810,
@@ -395,7 +395,7 @@ export class DesktopBridgeServer {
         ...this.quotaStore.getSnapshot(),
         ...this.quotaStore.getLegacyPayload(),
         deviceName: this.config.deviceName,
-        appVersion: '1.27.1',
+        appVersion: '1.28.0',
       });
       return;
     }
@@ -582,8 +582,8 @@ export class DesktopBridgeServer {
         ]);
         sendJson(res, 200, {
           ok: true,
-          appVersion: '1.27.1',
-          protocolVersion: 22,
+          appVersion: '1.28.0',
+          protocolVersion: 23,
           githubRepo: 'doanlongarx/antigravity-control',
           deviceId: this.config.deviceId,
           deviceName: this.config.deviceName,
@@ -955,7 +955,7 @@ export class DesktopBridgeServer {
           androidErrorCount: Number(body.androidErrorCount || 0),
           androidWarnCount: Number(body.androidWarnCount || 0),
           errorsOnly: body.errorsOnly !== false,
-          appVersion: '1.27.1',
+          appVersion: '1.28.0',
           note: body.note || '',
         });
         sendJson(res, result.ok ? 200 : 500, result);
@@ -1054,6 +1054,7 @@ export class DesktopBridgeServer {
         liveDraftCursorStart: Number.isFinite(Number(injStatus.lastDraftCursorStart)) ? Number(injStatus.lastDraftCursorStart) : (injStatus.lastDraft || '').length,
         liveDraftCursorEnd: Number.isFinite(Number(injStatus.lastDraftCursorEnd)) ? Number(injStatus.lastDraftCursorEnd) : (injStatus.lastDraft || '').length,
         liveDraftChips: Array.isArray(injStatus.lastDraftChips) ? injStatus.lastDraftChips : [],
+        liveDraftAttachments: Array.isArray(injStatus.lastDraftAttachments) ? injStatus.lastDraftAttachments : [],
         queuedMessages: Array.isArray(injStatus.queuedMessages) ? injStatus.queuedMessages : [],
         liveTimer: injStatus.liveTimerState || null,
         pendingChanges,
@@ -1130,6 +1131,25 @@ export class DesktopBridgeServer {
       const index = Number.isFinite(Number(msg.index)) ? Number(msg.index) : 0;
       const res = await this.desktopInjector?.invokeQueuedMessageAction?.(action, index);
       send({ type: 'queued_message_ack', action, index, ok: Boolean(res?.ok), error: res?.error || null });
+      return;
+    }
+
+    if (msg.type === 'live_draft_attach') {
+      const action = String(msg.action || 'add');
+      if (action === 'add') {
+        const paths = Array.isArray(msg.attachmentPaths)
+          ? msg.attachmentPaths.map((p) => String(p || '').trim()).filter(Boolean)
+          : (msg.localPath ? [String(msg.localPath).trim()] : []);
+        const r = await this.desktopInjector?.attachDraftFilesToNative?.(paths);
+        send({ type: 'live_draft_attach_ack', action, ok: Boolean(r?.ok), error: r?.error || null });
+      } else if (action === 'remove') {
+        const idx = Number.isFinite(Number(msg.index)) ? Number(msg.index) : 0;
+        const r = await this.desktopInjector?.removeDraftAttachmentFromNative?.(idx);
+        send({ type: 'live_draft_attach_ack', action, ok: Boolean(r?.ok), error: r?.error || null });
+      } else if (action === 'clear') {
+        const r = await this.desktopInjector?.removeDraftAttachmentFromNative?.(-1);
+        send({ type: 'live_draft_attach_ack', action, ok: Boolean(r?.ok), error: r?.error || null });
+      }
       return;
     }
 
@@ -1389,6 +1409,16 @@ export class DesktopBridgeServer {
           queuedMessages: Array.isArray(items) ? items : [],
           serverNowMs: Date.now(),
         });
+      });
+      this.desktopInjector.on('pcDraftAttachmentsChanged', (items) => {
+        this.broadcast({
+          type: 'live_draft_attachments_update',
+          attachments: Array.isArray(items) ? items : [],
+          serverNowMs: Date.now(),
+        });
+      });
+      this.desktopInjector.on('pcUiFileChanges', (summaries) => {
+        this.nativeWatcher?.applyUiFileChangeSummaries?.(summaries);
       });
       this.desktopInjector.on('pcLiveTimerChanged', (timer) => {
         this.broadcast({

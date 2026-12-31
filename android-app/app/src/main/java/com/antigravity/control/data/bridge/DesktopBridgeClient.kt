@@ -11,6 +11,7 @@ import com.antigravity.control.data.model.PairedComputer
 import com.antigravity.control.data.model.PendingApproval
 import com.antigravity.control.data.model.PendingReviewChanges
 import com.antigravity.control.data.model.QueuedMessageItem
+import com.antigravity.control.data.model.RemoteDraftAttachment
 import com.antigravity.control.data.model.UploadedAttachmentRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -360,6 +361,7 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         onSessionUpdate: (ConversationThread) -> Unit,
         onPrefsUpdate: (LiveSyncedPrefs) -> Unit = {},
         onLiveDraftUpdate: (text: String, cursorStart: Int, cursorEnd: Int, chips: List<ComposerLinkChip>, source: String) -> Unit = { _, _, _, _, _ -> },
+        onLiveDraftAttachmentsUpdate: (List<RemoteDraftAttachment>) -> Unit = {},
         onQueuedMessagesUpdate: (List<QueuedMessageItem>) -> Unit = {},
         onLiveTimerUpdate: (LiveTimerState, serverNowMs: Long) -> Unit = { _, _ -> },
         onServerClockSample: (Long) -> Unit = {},
@@ -405,6 +407,12 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                                 if (draft.isNotEmpty() || cStart > 0 || snapChips.isNotEmpty()) {
                                     onLiveDraftUpdate(draft, cStart, cEnd, snapChips, "pc")
                                 }
+                            }
+                            val snapAtts = obj["liveDraftAttachments"]?.jsonArray?.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<RemoteDraftAttachment>(elem) }.getOrNull()
+                            }
+                            if (snapAtts != null) {
+                                onLiveDraftAttachmentsUpdate(snapAtts)
                             }
                             val qArr = obj["queuedMessages"]?.jsonArray
                             if (qArr != null) {
@@ -457,7 +465,20 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
                             val src = obj["source"]?.jsonPrimitive?.content ?: "pc"
                             onLiveDraftUpdate(draftText, cStart, cEnd, chips, src)
                         }
+                        "live_draft_attachments_update" -> {
+                            val arr = obj["attachments"]?.jsonArray
+                            val list = arr?.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<RemoteDraftAttachment>(elem) }.getOrNull()
+                            }.orEmpty()
+                            onLiveDraftAttachmentsUpdate(list)
+                        }
                         "queued_messages_update" -> {
+                            val snapAtts = obj["liveDraftAttachments"]?.jsonArray?.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement<RemoteDraftAttachment>(elem) }.getOrNull()
+                            }
+                            if (snapAtts != null) {
+                                onLiveDraftAttachmentsUpdate(snapAtts)
+                            }
                             val qArr = obj["queuedMessages"]?.jsonArray
                             val qList = qArr?.mapNotNull { elem ->
                                 runCatching { json.decodeFromJsonElement<QueuedMessageItem>(elem) }.getOrNull()
@@ -501,6 +522,15 @@ class DesktopBridgeClient(private val baseHttp: OkHttpClient) {
         if (cursorStart >= 0) put("cursorStart", cursorStart)
         if (cursorEnd >= 0) put("cursorEnd", cursorEnd)
         if (!project.isNullOrBlank()) put("project", project)
+    }.toString()
+
+    fun buildLiveDraftAttachWsPayload(action: String, attachmentPaths: List<String> = emptyList(), index: Int = 0): String = buildJsonObject {
+        put("type", "live_draft_attach")
+        put("action", action)
+        if (attachmentPaths.isNotEmpty()) {
+            put("attachmentPaths", JsonArray(attachmentPaths.map { JsonPrimitive(it) }))
+        }
+        put("index", index)
     }.toString()
 
     fun buildQueuedMessageActionWsPayload(action: String, index: Int): String = buildJsonObject {

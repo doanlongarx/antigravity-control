@@ -89,6 +89,7 @@ import com.antigravity.control.data.model.LogoStyle
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.RemoteDraftAttachment
 import com.antigravity.control.data.model.ThreadStatus
 import com.antigravity.control.data.model.UpdateState
 import com.antigravity.control.data.model.UpdateStatus
@@ -121,6 +122,7 @@ fun HomeScreen(
     onSearchDriveFiles: (String) -> Unit = {},
     onPickAttachment: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
+    onRemoveRemoteAttachment: (id: String, index: Int) -> Unit = { _, _ -> },
     onOpenBrowser: () -> Unit = {},
     onOpenDevicesSheet: () -> Unit,
     onOpenViewOptions: () -> Unit,
@@ -964,8 +966,10 @@ fun HomeScreen(
             remoteDraftChips = ui.remoteLiveDraftChips,
             resolvedDriveLabels = ui.resolvedDriveLabels,
             attachments = ui.pendingAttachments,
+            remoteDraftAttachments = ui.remoteDraftAttachments,
             onPickAttachment = onPickAttachment,
             onRemoveAttachment = onRemoveAttachment,
+            onRemoveRemoteAttachment = onRemoveRemoteAttachment,
             onOpenBrowser = onOpenBrowser,
             onOpenDrive = onSyncDrive,
             onViewUsage = onOpenQuota,

@@ -125,6 +125,7 @@ import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.RemoteDraftAttachment
 import com.antigravity.control.data.model.RunningTaskItem
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.ThreadStatus
@@ -154,8 +155,10 @@ fun ThreadScreen(
     remoteDraftChips: List<ComposerLinkChip> = emptyList(),
     resolvedDriveLabels: Map<String, String> = emptyMap(),
     attachments: List<ComposerAttachment> = emptyList(),
+    remoteDraftAttachments: List<RemoteDraftAttachment> = emptyList(),
     onPickAttachment: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
+    onRemoveRemoteAttachment: (id: String, index: Int) -> Unit = { _, _ -> },
     onOpenBrowser: () -> Unit = {},
     onViewUsage: () -> Unit = {},
     quotaAccounts: List<QuotaAccount> = emptyList(),
@@ -532,8 +535,10 @@ fun ThreadScreen(
             remoteDraftChips = remoteDraftChips,
             resolvedDriveLabels = resolvedDriveLabels,
             attachments = attachments,
+            remoteDraftAttachments = remoteDraftAttachments,
             onPickAttachment = onPickAttachment,
             onRemoveAttachment = onRemoveAttachment,
+            onRemoveRemoteAttachment = onRemoveRemoteAttachment,
             onOpenBrowser = onOpenBrowser,
             onOpenDrive = {
                 if (!thread.projectName.isNullOrBlank()) onSyncProject(thread.projectName)

@@ -35,6 +35,7 @@ import com.antigravity.control.data.model.PermissionPreset
 import com.antigravity.control.data.model.ProjectInfo
 import com.antigravity.control.data.model.QueuedMessageItem
 import com.antigravity.control.data.model.QuotaAccount
+import com.antigravity.control.data.model.RemoteDraftAttachment
 import com.antigravity.control.data.model.RemoteQuotaSwitchSession
 import com.antigravity.control.data.model.StepItem
 import com.antigravity.control.data.model.StorageStats
@@ -96,6 +97,7 @@ data class UiState(
     val storageStats: StorageStats = StorageStats(),
     val isCleaningCache: Boolean = false,
     val pendingAttachments: List<ComposerAttachment> = emptyList(),
+    val remoteDraftAttachments: List<RemoteDraftAttachment> = emptyList(),
     val remoteLiveDraft: String? = null,
     val remoteLiveDraftCursorStart: Int = 0,
     val remoteLiveDraftCursorEnd: Int = 0,
@@ -337,6 +339,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onLiveDraftUpdate = { draftText, cStart, cEnd, chips, source ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
                 applyRemoteLiveDraft(draftText, cStart, cEnd, chips, source)
+            },
+            onLiveDraftAttachmentsUpdate = { atts ->
+                lastLiveMirrorPacketMs = System.currentTimeMillis()
+                _ui.update { it.copy(remoteDraftAttachments = atts) }
             },
             onQueuedMessagesUpdate = { queued ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
@@ -1695,6 +1701,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     textContent = textContent
                 )
                 _ui.update { it.copy(pendingAttachments = (it.pendingAttachments + item).takeLast(5)) }
+
+                // Live 2-way draft attachment sync: immediately mirror onto Antigravity Zin composer if PC is online!
+                val onlinePc = settings.value.pairedComputers.firstOrNull { it.isOnline && !it.isDuoRelayActive }
+                if (onlinePc != null) {
+                    val upRes = app.desktopBridgeClient.uploadAttachment(onlinePc, "live-draft", item)
+                    upRes.onSuccess { ref ->
+                        _ui.update { cur ->
+                            cur.copy(
+                                pendingAttachments = cur.pendingAttachments.map { a ->
+                                    if (a.id == item.id) a.copy(stagedOnPc = true, pcLocalPath = ref.localPath) else a
+                                }
+                            )
+                        }
+                        liveMirrorSocket?.send(
+                            app.desktopBridgeClient.buildLiveDraftAttachWsPayload(
+                                action = "add",
+                                attachmentPaths = listOf(ref.localPath)
+                            )
+                        )
+                    }
+                }
             }.onFailure { err ->
                 showMessage("Không thể đính kèm tệp: ${err.message}")
             }
@@ -1702,13 +1729,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeAttachment(id: String) {
-        val target = _ui.value.pendingAttachments.find { it.id == id }
+        val list = _ui.value.pendingAttachments
+        val idx = list.indexOfFirst { it.id == id }
+        val target = if (idx >= 0) list[idx] else null
         _ui.update { it.copy(pendingAttachments = it.pendingAttachments.filterNot { a -> a.id == id }) }
+        if (target?.stagedOnPc == true && idx >= 0) {
+            liveMirrorSocket?.send(app.desktopBridgeClient.buildLiveDraftAttachWsPayload(action = "remove", index = idx))
+        }
         if (target != null) runCatching { File(target.localPath).delete() }
     }
 
+    fun removeRemoteDraftAttachment(id: String, index: Int) {
+        _ui.update { cur ->
+            cur.copy(remoteDraftAttachments = cur.remoteDraftAttachments.filterNot { it.id == id })
+        }
+        liveMirrorSocket?.send(app.desktopBridgeClient.buildLiveDraftAttachWsPayload(action = "remove", index = index))
+    }
+
     fun clearAttachments() {
-        _ui.update { it.copy(pendingAttachments = emptyList()) }
+        _ui.update { it.copy(pendingAttachments = emptyList(), remoteDraftAttachments = emptyList()) }
     }
 
     fun getCachedAttachmentBitmap(att: MessageAttachment): android.graphics.Bitmap? =
@@ -2190,26 +2229,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         activeJobs[thread.id]?.cancel()
         activeJobs[thread.id] = viewModelScope.launch {
-            // Step 1: Upload ALL attachments (images, audio, video, documents) with exact byte % & SHA-256 verification!
+            // Step 1: Upload only attachments NOT already live-staged on PC composer!
             val uploadedPaths = mutableListOf<String>()
-            if (attachments.isNotEmpty()) {
-                val totalBytesAll = attachments.sumOf { runCatching { File(it.localPath).length() }.getOrDefault(0L) }.coerceAtLeast(1L)
+            val unstaged = attachments.filterNot { it.stagedOnPc && !it.pcLocalPath.isNullOrBlank() }
+            if (unstaged.isNotEmpty()) {
+                val totalBytesAll = unstaged.sumOf { runCatching { File(it.localPath).length() }.getOrDefault(0L) }.coerceAtLeast(1L)
                 var completedBytes = 0L
                 val batchId = "b-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}"
-                for ((idx, att) in attachments.withIndex()) {
+                for ((idx, att) in unstaged.withIndex()) {
                     val fileSize = runCatching { File(att.localPath).length() }.getOrDefault(0L)
                     val basePct = 10 + ((completedBytes * 50) / totalBytesAll).toInt()
                     setDeliveryStatus(
                         ComposerStatusKind.SENDING,
                         progressPercent = basePct,
-                        detail = "Đang tải tệp ${idx + 1}/${attachments.size}: ${att.name}"
+                        detail = "Đang tải tệp ${idx + 1}/${unstaged.size}: ${att.name}"
                     )
                     val upRes = app.desktopBridgeClient.uploadAttachment(pc, batchId, att) { sent, _ ->
                         val pct = (10 + (((completedBytes + sent).coerceAtMost(totalBytesAll) * 50) / totalBytesAll).toInt()).coerceIn(10, 62)
                         setDeliveryStatus(
                             ComposerStatusKind.SENDING,
                             progressPercent = pct,
-                            detail = "Đang tải tệp ${idx + 1}/${attachments.size}: ${att.name}"
+                            detail = "Đang tải tệp ${idx + 1}/${unstaged.size}: ${att.name}"
                         )
                     }
                     if (upRes.isFailure) {
