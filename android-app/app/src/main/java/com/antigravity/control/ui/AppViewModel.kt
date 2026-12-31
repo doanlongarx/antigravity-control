@@ -160,6 +160,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastFailedAttachments: List<ComposerAttachment> = emptyList()
     @Volatile private var reviewDismissedLockUntilMs: Long = 0L
     @Volatile private var lastAppliedReviewTimestampMs: Long = 0L
+    @Volatile private var queuedActionLockUntilMs: Long = 0L
+    @Volatile private var lastRemovedQueuedText: String? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -345,8 +347,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(remoteDraftAttachments = atts) }
             },
             onQueuedMessagesUpdate = { queued ->
-                lastLiveMirrorPacketMs = System.currentTimeMillis()
-                _ui.update { it.copy(queuedMessages = queued) }
+                val now = System.currentTimeMillis()
+                lastLiveMirrorPacketMs = now
+                // Anti-resurrection lock: never re-display a queued item right after Edit/Delete/Send now!
+                val filtered = if (now < queuedActionLockUntilMs && !lastRemovedQueuedText.isNullOrBlank()) {
+                    queued.filterNot { it.text.trim() == lastRemovedQueuedText?.trim() }
+                } else queued
+                _ui.update { it.copy(queuedMessages = filtered) }
             },
             onLiveTimerUpdate = { timer, serverNow ->
                 lastLiveMirrorPacketMs = System.currentTimeMillis()
@@ -583,16 +590,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleQueuedMessageAction(action: String, index: Int, item: QueuedMessageItem, onEditRestore: (String) -> Unit = {}) {
-        if (action == "edit") {
-            onEditRestore(item.text)
-        }
-        // Optimistic update on Android UI
+        queuedActionLockUntilMs = System.currentTimeMillis() + 3000L
+        lastRemovedQueuedText = item.text
+        // Remove optimistically on Android immediately so UI responds in 1 frame
         if (action == "delete" || action == "edit" || action == "send_now") {
             _ui.update { cur -> cur.copy(queuedMessages = cur.queuedMessages.filterIndexed { i, _ -> i != index }) }
         }
         val ws = liveMirrorSocket
         if (ws != null && item.source == "pc") {
             ws.send(app.desktopBridgeClient.buildQueuedMessageActionWsPayload(action, index))
+        }
+        // On Edit: restore into Android composer AND sync draft back to PC cleanly after PC clears the queued row!
+        if (action == "edit") {
+            onEditRestore(item.text)
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(350L)
+                broadcastLiveDraft(item.text, item.text.length, item.text.length)
+            }
         }
     }
 
@@ -1548,10 +1562,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (wasAlreadyRunning && trimmed.isNotBlank()) {
-            // Mirror Antigravity Zin's "Queued Messages · Sends after agent finishes working" immediately!
+            // Mirror Antigravity Zin's "Queued Messages" immediately without duplicating identical tail items!
             _ui.update { cur ->
-                val qItem = QueuedMessageItem(id = "android-q-${System.currentTimeMillis()}", text = trimmed, source = "pc")
-                cur.copy(queuedMessages = cur.queuedMessages + qItem)
+                val alreadyExists = cur.queuedMessages.any { it.text.trim() == trimmed }
+                if (alreadyExists) cur
+                else {
+                    val qItem = QueuedMessageItem(id = "android-q-${System.currentTimeMillis()}", text = trimmed, source = "pc")
+                    cur.copy(queuedMessages = cur.queuedMessages + qItem)
+                }
             }
         }
         val userMsg = ChatMessage(

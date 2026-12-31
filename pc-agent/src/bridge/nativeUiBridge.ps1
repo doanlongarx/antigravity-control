@@ -293,7 +293,9 @@ function Read-RightPaneLiveExtras {
         $minusNodes += [PSCustomObject]@{ y = $y; x = $x; val = [int]$Matches[1] }
       }
 
-      if ($nm -ieq "Queued Messages" -or $nm -match '^Sends after agent finishes working') {
+      if ($nm -match '^Queued\s+Messages(\s+\d+)?$' -or
+          $nm -match '^Sends after agent finishes working' -or
+          $nm -match '^Waiting on \d+ background task') {
         if ($queuedHeaderY -lt 0 -or $y -lt $queuedHeaderY) { $queuedHeaderY = $y }
         continue
       }
@@ -331,9 +333,9 @@ function Read-RightPaneLiveExtras {
     if ($queuedHeaderY -gt 0) {
       $idx = 0
       $sortedQ = $queuedCandidates | Where-Object {
-        $_.y -gt ($queuedHeaderY + 12) -and
-        $_.y -lt ($composerTop - 10) -and
-        ($_.text -notmatch '^(\d+|Queued Messages|Sends after agent finishes working|This conversation is in a different workspace\.?)$')
+        $_.y -gt ($queuedHeaderY + 8) -and
+        $_.y -lt ($composerTop - 4) -and
+        ($_.text -notmatch '^(\d+|Queued\s+Messages(\s+\d+)?|Sends after agent finishes working.*|Waiting on \d+ background task.*|This conversation is in a different workspace\.?)$')
       } | Sort-Object -Property y
       foreach ($qItem in $sortedQ) {
         $queued += @{
@@ -1239,13 +1241,49 @@ function Invoke-ReviewChangesButton([string]$action) {
   return @{ ok = $false; error = "button_not_found:$action" }
 }
 
+function Find-QueuedActionRowButtons([int]$queuedHeaderY, [int]$composerTop, [double]$minX) {
+  $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+  $cardBtns = @()
+  foreach ($b in $btns) {
+    $br = $b.Current.BoundingRectangle
+    if ($br.Width -le 0 -or $br.Height -le 0 -or $br.Left -lt $minX) { continue }
+    if ($br.Width -gt 48 -or $br.Height -gt 48) { continue }
+    if ($br.Top -ge $composerTop - 2) { continue }
+    if ($queuedHeaderY -gt 0 -and $br.Top -le ($queuedHeaderY + 6)) { continue }
+    $nm = ([string]$b.Current.Name).Trim()
+    # Skip header collapse chevron or irrelevant buttons
+    if ($nm -match 'Collapse|Expand|Workspace|Add Context|Record voice|Cancel|Stop') { continue }
+    $cardBtns += [PSCustomObject]@{ el = $b; x = [int]$br.Left; y = [int]$br.Top; name = $nm }
+  }
+  # Group buttons into horizontal rows (within 16px vertically), sorted top-to-bottom
+  $rows = @()
+  foreach ($cb in ($cardBtns | Sort-Object -Property y, x)) {
+    $placed = $false
+    foreach ($r in $rows) {
+      if ([Math]::Abs($cb.y - $r.y) -le 16) {
+        $r.btns += $cb
+        $placed = $true
+        break
+      }
+    }
+    if (-not $placed) {
+      $rows += [PSCustomObject]@{ y = $cb.y; btns = @($cb) }
+    }
+  }
+  return $rows
+}
+
 function Invoke-QueuedMessageAction([string]$action, [int]$index = 0) {
   if (-not (Refresh-AgentHandles $true)) { return @{ ok = $false; error = "native_window_not_found" } }
   $pattern = switch ($action) {
-    "send_now" { 'Send now|Send immediately|Send queued|Steer' }
-    "edit" { 'Edit queued|Edit message|^Edit$' }
-    "delete" { 'Delete queued|Remove queued|Delete message|^Delete$|^Remove$' }
-    default { 'Delete queued|Remove queued' }
+    "send_now" { 'Send now|Send immediately|Send queued|Steer|Run now|Force' }
+    "edit" { 'Edit|Modify|Chỉnh sửa|Sửa' }
+    "delete" { 'Delete|Remove|Trash|Discard|Clear|Xóa|Gỡ' }
+    default { 'Delete|Remove|Trash|Discard' }
   }
   try {
     $docRect = $script:agentDoc.Current.BoundingRectangle
@@ -1253,27 +1291,110 @@ function Invoke-QueuedMessageAction([string]$action, [int]$index = 0) {
     $composerTop = if ($script:msgInput -ne $null) {
       try { [int][Math]::Round($script:msgInput.Current.BoundingRectangle.Top) } catch { 99999 }
     } else { 99999 }
-    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+
+    # Locate Queued Messages card header Y so we ONLY click buttons inside that card!
+    $queuedHeaderY = -1
+    $txtCond = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-      [System.Windows.Automation.ControlType]::Button
+      [System.Windows.Automation.ControlType]::Text
     )
-    $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-    $matches = @()
-    foreach ($b in $btns) {
-      $br = $b.Current.BoundingRectangle
-      if ($br.Width -le 0 -or $br.Left -lt $minX -or $br.Top -ge $composerTop) { continue }
-      $nm = ([string]$b.Current.Name).Trim()
-      if ($nm -match $pattern) {
-        $matches += [PSCustomObject]@{ el = $b; y = [int]$br.Top; name = $nm }
+    $txts = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $txtCond)
+    foreach ($t in $txts) {
+      $tr = $t.Current.BoundingRectangle
+      if ($tr.Width -le 0 -or $tr.Left -lt $minX -or $tr.Top -ge $composerTop) { continue }
+      $nm = ([string]$t.Current.Name).Trim()
+      if ($nm -match '^Queued\s+Messages(\s+\d+)?$' -or $nm -match '^Sends after agent finishes working' -or $nm -match '^Waiting on \d+ background task') {
+        $y = [int][Math]::Round($tr.Top)
+        if ($queuedHeaderY -lt 0 -or $y -lt $queuedHeaderY) { $queuedHeaderY = $y }
       }
     }
-    $sorted = $matches | Sort-Object -Property y
-    if ($sorted.Count -gt 0) {
-      $pick = $sorted[[Math]::Min($index, $sorted.Count - 1)]
+
+    $beforeCount = (Read-RightPaneLiveExtras).queuedMessages.Count
+    $rows = Find-QueuedActionRowButtons $queuedHeaderY $composerTop $minX
+
+    $invokeTarget = $null
+    $invokedName = ""
+    if ($rows.Count -gt 0) {
+      $pickedRow = $rows[[Math]::Min($index, $rows.Count - 1)]
+      $rowBtns = $pickedRow.btns | Sort-Object -Property x
+
+      # 1. Name match inside the target row
+      foreach ($rb in $rowBtns) {
+        if ($rb.name -and $rb.name -match $pattern) {
+          $invokeTarget = $rb.el
+          $invokedName = $rb.name
+          break
+        }
+      }
+      # 2. Positional fallback for Antigravity Zin right-side icon trio: [→ Send now] [✎ Edit] [🗑 Delete]
+      if ($null -eq $invokeTarget -and $rowBtns.Count -ge 3) {
+        $rightThree = $rowBtns | Select-Object -Last 3
+        $slot = switch ($action) {
+          "send_now" { 0 }
+          "edit" { 1 }
+          "delete" { 2 }
+          default { 2 }
+        }
+        $invokeTarget = $rightThree[$slot].el
+        $invokedName = "slot_$slot($($rightThree[$slot].name))"
+      }
+    }
+
+    # 3. Legacy wide fallback (search all buttons inside card by name)
+    if ($null -eq $invokeTarget) {
+      $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button
+      )
+      $allBtns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+      $hits = @()
+      foreach ($b in $allBtns) {
+        $br = $b.Current.BoundingRectangle
+        if ($br.Width -le 0 -or $br.Left -lt $minX -or $br.Top -ge $composerTop) { continue }
+        if ($queuedHeaderY -gt 0 -and $br.Top -le ($queuedHeaderY + 4)) { continue }
+        $nm = ([string]$b.Current.Name).Trim()
+        if ($nm -match $pattern) {
+          $hits += [PSCustomObject]@{ el = $b; y = [int]$br.Top; name = $nm }
+        }
+      }
+      $sortedHits = $hits | Sort-Object -Property y
+      if ($sortedHits.Count -gt 0) {
+        $pick = $sortedHits[[Math]::Min($index, $sortedHits.Count - 1)]
+        $invokeTarget = $pick.el
+        $invokedName = $pick.name
+      }
+    }
+
+    if ($null -ne $invokeTarget) {
       $inv = $null
-      if ($pick.el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+      if ($invokeTarget.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
         $inv.Invoke()
-        return @{ ok = $true; invoked = $pick.name }
+        Start-Sleep -Milliseconds 140
+        # Extra guarantee for Edit: if the old queued item somehow stayed on Antigravity Zin, delete it so editing never duplicates!
+        if ($action -eq "edit" -and $beforeCount -gt 0) {
+          $afterCount = (Read-RightPaneLiveExtras).queuedMessages.Count
+          if ($afterCount -ge $beforeCount) {
+            $delRows = Find-QueuedActionRowButtons $queuedHeaderY $composerTop $minX
+            if ($delRows.Count -gt 0) {
+              $delRowBtns = $delRows[[Math]::Min($index, $delRows.Count - 1)].btns | Sort-Object -Property x
+              $delEl = $null
+              foreach ($db in $delRowBtns) {
+                if ($db.name -and $db.name -match 'Delete|Remove|Trash|Discard|Clear|Xóa|Gỡ') { $delEl = $db.el; break }
+              }
+              if ($null -eq $delEl -and $delRowBtns.Count -ge 3) {
+                $delEl = ($delRowBtns | Select-Object -Last 1).el
+              }
+              if ($null -ne $delEl) {
+                $dInv = $null
+                if ($delEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$dInv)) {
+                  $dInv.Invoke()
+                  $invokedName = "$invokedName+delete_fallback"
+                }
+              }
+            }
+          }
+        }
+        return @{ ok = $true; invoked = $invokedName }
       }
     }
   } catch {
@@ -1293,6 +1414,7 @@ $lastInjectedDraft = $null
 $lastInjectedCursor = ""
 $suppressPcDraftUntilMs = 0
 $suppressReviewUntilMs = 0
+$suppressQueueUntilMs = 0
 $lastPollMs = 0
 
 Emit-Json @{ event = "bridge_ready"; ts = (Get-NowMs) }
@@ -1358,7 +1480,9 @@ while ($running) {
         }
         "queued_message_action" {
           $qIdx = if ($null -ne $cmd.index) { [int]$cmd.index } else { 0 }
-          $res = Invoke-QueuedMessageAction ([string]$cmd.action) $qIdx
+          $qAct = [string]$cmd.action
+          $suppressQueueUntilMs = (Get-NowMs) + 2200
+          $res = Invoke-QueuedMessageAction $qAct $qIdx
         }
         "select_conversation" {
           $res = Select-ConversationInSidebar ([string]$cmd.title) ([string]$cmd.conversationId)
@@ -1427,6 +1551,10 @@ while ($running) {
       $snap.hasAcceptAll = $false
       $snap.hasRejectAll = $false
       $snap.pendingFilesHeader = ""
+    }
+    # Anti-resurrection settle window for Queued Messages after Edit/Delete/Send now
+    if ($now -lt $suppressQueueUntilMs) {
+      $snap.queuedMessages = @()
     }
 
     $sidebarChanged = $false

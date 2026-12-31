@@ -122,6 +122,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       updatedAtMs: 0,
     };
     this.suppressReviewUntilMs = 0;
+    this.suppressQueueUntilMs = 0;
     this.reviewRevision = 0;
     this.sidebarCachePath = opts.sidebarCachePath || path.join(os.homedir(), '.antigravity-control', 'sidebar-cache.json');
     this.sidebarItems = this.loadSidebarCache();
@@ -197,7 +198,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1281.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1282.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -404,7 +405,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
         }
       }
 
-      if (Array.isArray(msg.queuedMessages)) {
+      if (Array.isArray(msg.queuedMessages) && Date.now() >= this.suppressQueueUntilMs) {
         const cleanQueued = msg.queuedMessages
           .filter((q) => q && String(q.text || '').trim())
           .map((q, idx) => ({
@@ -588,7 +589,16 @@ export class AntigravityDesktopInjector extends EventEmitter {
   async invokeQueuedMessageAction(action = 'delete', index = 0) {
     if (process.platform !== 'win32') return { ok: false, error: 'not_win32' };
     const cleanAction = ['send_now', 'edit', 'delete'].includes(action) ? action : 'delete';
-    return this.sendWorkerOp({ op: 'queued_message_action', action: cleanAction, index: Math.max(0, Number(index) || 0) }, 5000);
+    this.suppressQueueUntilMs = Date.now() + 2400;
+    const res = await this.sendWorkerOp({ op: 'queued_message_action', action: cleanAction, index: Math.max(0, Number(index) || 0) }, 6000);
+    // Optimistically clear local queue snapshot so stale items never bounce back to Android!
+    if (cleanAction === 'edit' || cleanAction === 'delete' || cleanAction === 'send_now') {
+      const next = this.queuedMessages.filter((_, i) => i !== Math.max(0, Number(index) || 0));
+      this.queuedMessages = next;
+      this.lastQueuedSig = next.map((q) => `${q.id}:${q.text}`).join('\n');
+      this.emit('pcQueuedMessagesChanged', next);
+    }
+    return res;
   }
 
   async callConversationService(method, body = {}) {
