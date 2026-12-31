@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
@@ -404,17 +406,17 @@ fun MarkdownText(
             },
             INLINE_FILE_ICON_ID to InlineTextContent(
                 Placeholder(
-                    width = 15.sp,
-                    height = 13.sp,
+                    width = 16.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Outlined.Description,
                         contentDescription = "Tệp",
                         tint = linkColor.copy(alpha = 0.88f),
-                        modifier = Modifier.size(12.5.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                 }
             },
@@ -425,136 +427,124 @@ fun MarkdownText(
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "{}",
-                        color = Color(0xFFF5A623),
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.5.sp
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = JsonBracesIcon,
+                        contentDescription = "JSON",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.5.dp)
                     )
                 }
             },
             INLINE_FILE_NODE_ID to InlineTextContent(
                 Placeholder(
-                    width = 16.sp,
+                    width = 17.sp,
                     height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = NodeHexIcon,
                         contentDescription = "Node",
                         tint = Color.Unspecified,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "JS",
-                        color = Color(0xFF66BB6A),
-                        fontSize = 5.5.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             },
             INLINE_FILE_KT_ID to InlineTextContent(
                 Placeholder(
                     width = 16.sp,
-                    height = 13.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = KotlinEmblemIcon,
                         contentDescription = "Kotlin",
                         tint = Color.Unspecified,
-                        modifier = Modifier.size(12.dp)
+                        modifier = Modifier.size(12.5.dp)
                     )
                 }
             },
             INLINE_FILE_JS_ID to InlineTextContent(
                 Placeholder(
                     width = 17.sp,
-                    height = 13.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "JS",
-                        color = Color(0xFFF7DF1E),
-                        fontFamily = FontFamily.SansSerif,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 9.5.sp
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = JsBadgeIcon,
+                        contentDescription = "JavaScript",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.5.dp)
                     )
                 }
             },
             INLINE_FILE_TS_ID to InlineTextContent(
                 Placeholder(
                     width = 17.sp,
-                    height = 13.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "TS",
-                        color = Color(0xFF3B82F6),
-                        fontFamily = FontFamily.SansSerif,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 9.5.sp
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = TsBadgeIcon,
+                        contentDescription = "TypeScript",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.5.dp)
                     )
                 }
             },
             INLINE_FILE_PY_ID to InlineTextContent(
                 Placeholder(
                     width = 17.sp,
-                    height = 13.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "PY",
-                        color = Color(0xFF60A5FA),
-                        fontFamily = FontFamily.SansSerif,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 9.sp
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = PyBadgeIcon,
+                        contentDescription = "Python",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.5.dp)
                     )
                 }
             },
             INLINE_FILE_PS1_ID to InlineTextContent(
                 Placeholder(
                     width = 17.sp,
-                    height = 13.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = ">_",
-                        color = Color(0xFF60A5FA),
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.5.sp
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = ShellBadgeIcon,
+                        contentDescription = "Shell",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.5.dp)
                     )
                 }
             },
             INLINE_FILE_MD_ID to InlineTextContent(
                 Placeholder(
-                    width = 16.sp,
-                    height = 13.sp,
+                    width = 17.sp,
+                    height = 14.sp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                 )
             ) {
-                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "M↓",
-                        color = Color(0xFF93C5FD),
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.5.sp
+                Box(modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(end = 3.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = MdBadgeIcon,
+                        contentDescription = "Markdown",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.5.dp)
                     )
                 }
             }
@@ -912,6 +902,45 @@ private val KotlinEmblemIcon: ImageVector by lazy {
     }.build()
 }
 
+private val JsonBracesIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "JsonBraces",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val stroke = SolidColor(Color(0xFFF5A623))
+        path(
+            stroke = stroke,
+            strokeLineWidth = 2.4f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // Left curly brace `{`
+            moveTo(9.5f, 3.5f)
+            lineTo(7.2f, 3.5f)
+            quadTo(5.6f, 3.5f, 5.6f, 5.6f)
+            lineTo(5.6f, 9.6f)
+            quadTo(5.6f, 12f, 3.4f, 12f)
+            quadTo(5.6f, 12f, 5.6f, 14.4f)
+            lineTo(5.6f, 18.4f)
+            quadTo(5.6f, 20.5f, 7.2f, 20.5f)
+            lineTo(9.5f, 20.5f)
+            // Right curly brace `}`
+            moveTo(14.5f, 3.5f)
+            lineTo(16.8f, 3.5f)
+            quadTo(18.4f, 3.5f, 18.4f, 5.6f)
+            lineTo(18.4f, 9.6f)
+            quadTo(18.4f, 12f, 20.6f, 12f)
+            quadTo(18.4f, 12f, 18.4f, 14.4f)
+            lineTo(18.4f, 18.4f)
+            quadTo(18.4f, 20.5f, 16.8f, 20.5f)
+            lineTo(14.5f, 20.5f)
+        }
+    }.build()
+}
+
 private val NodeHexIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "NodeHex",
@@ -920,23 +949,187 @@ private val NodeHexIcon: ImageVector by lazy {
         viewportWidth = 24f,
         viewportHeight = 24f
     ).apply {
-        path(fill = SolidColor(Color(0xFF43A047))) {
-            moveTo(12f, 1.5f)
-            lineTo(21f, 6.7f)
-            lineTo(21f, 17.3f)
-            lineTo(12f, 22.5f)
-            lineTo(3f, 17.3f)
-            lineTo(3f, 6.7f)
+        // Outer green hexagon outline
+        path(
+            stroke = SolidColor(Color(0xFF4CAF50)),
+            strokeLineWidth = 2.2f,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = SolidColor(Color(0xFF0E1A12))
+        ) {
+            moveTo(12f, 2f)
+            lineTo(20.6f, 7f)
+            lineTo(20.6f, 17f)
+            lineTo(12f, 22f)
+            lineTo(3.4f, 17f)
+            lineTo(3.4f, 7f)
             close()
         }
-        path(fill = SolidColor(Color(0xFF0E1418))) {
-            moveTo(12f, 4.1f)
-            lineTo(18.7f, 8f)
-            lineTo(18.7f, 16f)
-            lineTo(12f, 19.9f)
-            lineTo(5.3f, 16f)
-            lineTo(5.3f, 8f)
-            close()
+        // Crisp centered JS vector strokes inside hexagon
+        path(
+            stroke = SolidColor(Color(0xFF66BB6A)),
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // `J`
+            moveTo(10.1f, 8.6f)
+            lineTo(10.1f, 14.1f)
+            quadTo(10.1f, 15.8f, 8.4f, 15.8f)
+            quadTo(7.4f, 15.8f, 7.1f, 15f)
+            // `S`
+            moveTo(16.6f, 9.7f)
+            quadTo(16.2f, 8.5f, 14.6f, 8.5f)
+            quadTo(12.8f, 8.5f, 12.8f, 10.1f)
+            quadTo(12.8f, 11.4f, 14.6f, 11.9f)
+            quadTo(16.7f, 12.4f, 16.7f, 13.9f)
+            quadTo(16.7f, 15.7f, 14.6f, 15.7f)
+            quadTo(13.1f, 15.7f, 12.6f, 14.4f)
+        }
+    }.build()
+}
+
+private val JsBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "JsBadge",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color(0xFFF7DF1E)),
+            strokeLineWidth = 2.7f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // `J`
+            moveTo(8.8f, 6.2f)
+            lineTo(8.8f, 15.3f)
+            quadTo(8.8f, 18.2f, 6.1f, 18.2f)
+            quadTo(4.2f, 18.2f, 3.3f, 16.6f)
+            // `S`
+            moveTo(20.1f, 8.4f)
+            quadTo(19.5f, 6.1f, 16.7f, 6.1f)
+            quadTo(13.4f, 6.1f, 13.4f, 8.9f)
+            quadTo(13.4f, 11.2f, 16.7f, 12.0f)
+            quadTo(20.4f, 12.8f, 20.4f, 15.3f)
+            quadTo(20.4f, 18.2f, 16.7f, 18.2f)
+            quadTo(14.1f, 18.2f, 13.1f, 16.0f)
+        }
+    }.build()
+}
+
+private val TsBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "TsBadge",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color(0xFF3B82F6)),
+            strokeLineWidth = 2.7f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // `T`
+            moveTo(2.8f, 6.5f)
+            lineTo(10.8f, 6.5f)
+            moveTo(6.8f, 6.5f)
+            lineTo(6.8f, 18f)
+            // `S`
+            moveTo(20.4f, 8.4f)
+            quadTo(19.8f, 6.2f, 17f, 6.2f)
+            quadTo(13.8f, 6.2f, 13.8f, 9f)
+            quadTo(13.8f, 11.2f, 17f, 12f)
+            quadTo(20.6f, 12.8f, 20.6f, 15.3f)
+            quadTo(20.6f, 18.1f, 17f, 18.1f)
+            quadTo(14.4f, 18.1f, 13.4f, 16f)
+        }
+    }.build()
+}
+
+private val PyBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "PyBadge",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color(0xFF60A5FA)),
+            strokeLineWidth = 2.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // `P`
+            moveTo(3.5f, 18f)
+            lineTo(3.5f, 6.5f)
+            lineTo(8f, 6.5f)
+            quadTo(10.4f, 6.5f, 10.4f, 9.4f)
+            quadTo(10.4f, 12.2f, 8f, 12.2f)
+            lineTo(3.5f, 12.2f)
+            // `Y`
+            moveTo(13.2f, 6.5f)
+            lineTo(16.8f, 12.2f)
+            lineTo(20.4f, 6.5f)
+            moveTo(16.8f, 12.2f)
+            lineTo(16.8f, 18f)
+        }
+    }.build()
+}
+
+private val ShellBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ShellBadge",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color(0xFF60A5FA)),
+            strokeLineWidth = 2.6f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4f, 6.5f)
+            lineTo(10.5f, 12f)
+            lineTo(4f, 17.5f)
+            moveTo(12.2f, 17.5f)
+            lineTo(20f, 17.5f)
+        }
+    }.build()
+}
+
+private val MdBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MdBadge",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color(0xFF93C5FD)),
+            strokeLineWidth = 2.3f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // `M`
+            moveTo(2.5f, 17.5f)
+            lineTo(2.5f, 6.8f)
+            lineTo(7f, 12.2f)
+            lineTo(11.5f, 6.8f)
+            lineTo(11.5f, 17.5f)
+            // `↓`
+            moveTo(17.8f, 6.8f)
+            lineTo(17.8f, 17.2f)
+            moveTo(14.5f, 13.8f)
+            lineTo(17.8f, 17.3f)
+            lineTo(21.1f, 13.8f)
         }
     }.build()
 }
