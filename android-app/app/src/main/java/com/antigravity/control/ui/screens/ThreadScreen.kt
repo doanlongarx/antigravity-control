@@ -342,6 +342,7 @@ fun ThreadScreen(
                 MessageItemView(
                     message = msg,
                     projectName = thread.projectName,
+                    resolvedDriveLabels = resolvedDriveLabels,
                     onCopyFull = {
                         clipboard.setText(AnnotatedString(msg.text))
                         onCopiedMessage(if (msg.role == "user") "Đã sao chép toàn bộ lệnh" else "Đã sao chép toàn bộ phản hồi")
@@ -820,6 +821,7 @@ private fun OfficialFilesWithChangesDock(
 private fun MessageItemView(
     message: ChatMessage,
     projectName: String?,
+    resolvedDriveLabels: Map<String, String> = emptyMap(),
     onCopyFull: () -> Unit,
     onUndoToHere: () -> Unit,
     onRegenerate: () -> Unit,
@@ -908,7 +910,11 @@ private fun MessageItemView(
                 if (showTextBody) {
                     val hasRichLink = message.text.contains("@[") || message.text.contains("http://") || message.text.contains("https://")
                     if (hasRichLink) {
-                        MarkdownText(markdown = message.text, modifier = Modifier.fillMaxWidth())
+                        MarkdownText(
+                            markdown = message.text,
+                            modifier = Modifier.fillMaxWidth(),
+                            resolvedDriveLabels = resolvedDriveLabels
+                        )
                     } else {
                         SelectionContainer {
                             Text(
@@ -987,7 +993,7 @@ private fun MessageItemView(
             }
 
             // Selectable Markdown reply (supports finger long-press word-by-word copy!)
-            MarkdownText(markdown = message.text, modifier = Modifier.fillMaxWidth())
+            MarkdownText(markdown = message.text, modifier = Modifier.fillMaxWidth(), resolvedDriveLabels = resolvedDriveLabels)
 
             // Inline Artifact Preview Card
             if (!message.artifactPath.isNullOrBlank() && !projectName.isNullOrBlank()) {

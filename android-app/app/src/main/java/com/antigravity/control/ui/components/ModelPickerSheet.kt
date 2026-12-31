@@ -1,43 +1,43 @@
 package com.antigravity.control.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,11 +52,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.antigravity.control.data.model.AiModelOption
 import com.antigravity.control.data.model.ModelCatalogSnapshot
 import com.antigravity.control.data.model.QuotaAccount
@@ -65,7 +68,31 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-@OptIn(ExperimentalMaterial3Api::class)
+private sealed interface ModelMenuPage {
+    data object Root : ModelMenuPage
+    data class Effort(val model: AiModelOption, val isOrchestratorChild: Boolean = false) : ModelMenuPage
+    data object OrchestratorList : ModelMenuPage
+}
+
+private data class DisplayModelRow(
+    val key: String,
+    val primaryModel: AiModelOption,
+    val isOrchestratorGroup: Boolean = false,
+    val title: String,
+    val subtitle: String,
+    val isNew: Boolean,
+    val hasInfo: Boolean,
+    val provider: String,
+    val isSelected: Boolean
+)
+
+/**
+ * Antigravity Zin-faithful Model selector popover (matching bandicam 2026-12-31 09-05-28-083.mp4):
+ * - Root menu: Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen, Orchestrator, Claude Opus 5.5, Claude Sonnet 5.5 (+ any future models)
+ * - Drill-down submenu: "Thinking effort" (Low / Medium / High / Extra High)
+ * - Orchestrator submenu: Gemini Neon / Gemini Carbon / Claude Opus 5.5 -> Thinking effort
+ * - Excludes "View Usage" and Upgrade/Quota footer per user request.
+ */
 @Composable
 fun ModelPickerSheet(
     catalog: ModelCatalogSnapshot,
@@ -79,422 +106,467 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isDark = cs.background.luminance() < 0.5f
+    val panelBg = if (isDark) Color(0xFF1F2024) else cs.surface
+    val panelBorder = if (isDark) Color(0xFF34363D) else cs.outline
+    val activeRowBg = if (isDark) Color(0xFF2C2E35) else cs.surfaceVariant
+    val textPrimary = if (isDark) Color(0xFFECEDEF) else cs.onSurface
+    val textMuted = if (isDark) Color(0xFF9196A1) else cs.onSurfaceVariant
+    val badgeBg = if (isDark) Color(0xFF32343B) else cs.surfaceVariant
+
     val models = remember(catalog.models) {
         (catalog.models.ifEmpty { ModelCatalogManager.builtinModels() })
             .distinctBy { it.id.lowercase() }
     }
 
-    var pendingModelId by remember(selectedModelId) { mutableStateOf(selectedModelId) }
-    var pendingEffort by remember(selectedEffort) { mutableStateOf(selectedEffort) }
-    var showDirectApiModels by remember { mutableStateOf(false) }
-
-    val activeModel = models.find {
-        it.id.equals(pendingModelId, ignoreCase = true) ||
-            it.variantIds.values.any { v -> v.equals(pendingModelId, ignoreCase = true) }
+    val orchestratorModels = remember(models) {
+        models.filter { it.provider.equals("orchestrator", ignoreCase = true) }
+    }
+    val nonOrchestratorModels = remember(models) {
+        models.filterNot { it.provider.equals("orchestrator", ignoreCase = true) }
     }
 
-    val sourceText = when {
-        catalog.source.contains("pc_bridge") -> "PC Bridge (agy) + Google"
-        catalog.source.contains("google_drive") -> "Google Drive + antigravity.google"
-        catalog.source.contains("antigravity.google") -> "antigravity.google"
-        else -> "Chuẩn Antigravity"
+    val activeModel = remember(models, selectedModelId) {
+        models.find {
+            it.id.equals(selectedModelId, ignoreCase = true) ||
+                it.variantIds.values.any { v -> v.equals(selectedModelId, ignoreCase = true) }
+        }
+    }
+    val isOrchestratorActive = activeModel?.provider.equals("orchestrator", ignoreCase = true)
+
+    val orchestratorChoices = remember(models) {
+        // Exact 3 Orchestrator child models shown in Antigravity Zin video (00:14-00:17)
+        val wanted = listOf("gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5")
+        val resolved = wanted.mapNotNull { id ->
+            models.find { it.id.equals(id, ignoreCase = true) }
+                ?: ModelCatalogManager.builtinModels().find { it.id.equals(id, ignoreCase = true) }
+        }
+        resolved.ifEmpty {
+            listOfNotNull(
+                models.find { it.displayName.contains("Neon", ignoreCase = true) },
+                models.find { it.displayName.contains("Carbon", ignoreCase = true) },
+                models.find { it.displayName.contains("Opus", ignoreCase = true) }
+            )
+        }
     }
 
-    ModalBottomSheet(
+    val displayRows = remember(nonOrchestratorModels, orchestratorModels, activeModel, selectedEffort, isOrchestratorActive) {
+        val result = mutableListOf<DisplayModelRow>()
+        val preferredOrder = listOf(
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-helium",
+            "gemini-4-hydrogen",
+            "__orchestrator__",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5"
+        )
+
+        fun buildRegularRow(m: AiModelOption): DisplayModelRow {
+            val selected = activeModel?.id == m.id
+            val eff = if (selected) {
+                ModelCatalogManager.effortLabel(selectedEffort)
+            } else {
+                ModelCatalogManager.effortLabel(m.defaultEffort)
+            }
+            val showInfo = m.provider.equals("gemini", ignoreCase = true)
+            return DisplayModelRow(
+                key = m.id,
+                primaryModel = m,
+                isOrchestratorGroup = false,
+                title = m.displayName,
+                subtitle = eff,
+                isNew = m.isNew,
+                hasInfo = showInfo,
+                provider = m.provider,
+                isSelected = selected
+            )
+        }
+
+        val addedKeys = mutableSetOf<String>()
+        for (slot in preferredOrder) {
+            if (slot == "__orchestrator__" && orchestratorModels.isNotEmpty()) {
+                val primaryOrch = if (isOrchestratorActive && activeModel != null) activeModel else orchestratorModels.first()
+                val orchSub = when {
+                    primaryOrch.id.contains("neon", ignoreCase = true) -> "Gemini Neon ${ModelCatalogManager.effortLabel(if (isOrchestratorActive) selectedEffort else "high")}"
+                    primaryOrch.id.contains("carbon", ignoreCase = true) || primaryOrch.displayName.contains("Carbon", ignoreCase = true) -> "Gemini Carbon ${ModelCatalogManager.effortLabel(if (isOrchestratorActive) selectedEffort else "high")}"
+                    primaryOrch.id.contains("opus", ignoreCase = true) -> "Claude Opus 5.5 ${ModelCatalogManager.effortLabel(if (isOrchestratorActive) selectedEffort else "high")}"
+                    else -> primaryOrch.displayName.removePrefix("Orchestrator · ").trim()
+                }
+                result.add(
+                    DisplayModelRow(
+                        key = "__orchestrator__",
+                        primaryModel = primaryOrch,
+                        isOrchestratorGroup = true,
+                        title = "Orchestrator",
+                        subtitle = orchSub,
+                        isNew = orchestratorModels.any { it.isNew },
+                        hasInfo = true,
+                        provider = "orchestrator",
+                        isSelected = isOrchestratorActive
+                    )
+                )
+                addedKeys.add("__orchestrator__")
+            } else {
+                val m = nonOrchestratorModels.find { it.id.equals(slot, ignoreCase = true) }
+                if (m != null && addedKeys.add(m.id.lowercase())) {
+                    result.add(buildRegularRow(m))
+                }
+            }
+        }
+        // Preserve any brand-new future models discovered from Google / agy CLI
+        nonOrchestratorModels.forEach { m ->
+            if (addedKeys.add(m.id.lowercase())) {
+                result.add(buildRegularRow(m))
+            }
+        }
+        result
+    }
+
+    var page by remember { mutableStateOf<ModelMenuPage>(ModelMenuPage.Root) }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = cs.surface,
-        contentColor = cs.onSurface
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 22.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.36f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .padding(horizontal = 14.dp, vertical = 72.dp),
+            contentAlignment = Alignment.BottomStart
         ) {
-            // Header row matching Antigravity's official Model menu ("Model" + ↻ Refresh button)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Model",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface
-                    )
-                    Text(
-                        text = "${models.size} mô hình · Tự động cập nhật ($sourceText)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !isRefreshing,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    if (isRefreshing) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            Icons.Outlined.Refresh,
-                            contentDescription = "Cập nhật danh sách mô hình mới từ Google",
-                            tint = cs.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Scrollable list of current + auto-discovered Antigravity models
-            LazyColumn(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 310.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .widthIn(min = 285.dp, max = 380.dp)
+                    .fillMaxWidth(0.92f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(panelBg)
+                    .border(1.dp, panelBorder, RoundedCornerShape(16.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
             ) {
-                itemsIndexed(models, key = { idx, m -> "${m.id}_$idx" }) { _, model ->
-                    val isSelected = activeModel?.id == model.id &&
-                        !catalog.liveGeminiApiModels.any { it.equals(pendingModelId, ignoreCase = true) }
-                    val effortDisplay = if (isSelected) {
-                        ModelCatalogManager.effortLabel(pendingEffort)
-                    } else {
-                        ModelCatalogManager.effortLabel(model.defaultEffort)
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) cs.surfaceVariant else Color.Transparent)
-                            .clickable {
-                                pendingModelId = model.id
-                                val nextEffort = if (pendingEffort in model.supportedEfforts) {
-                                    pendingEffort
-                                } else {
-                                    model.defaultEffort
-                                }
-                                pendingEffort = nextEffort
-                                onSelect(model.id, nextEffort)
-                                if (model.supportedEfforts.size <= 1) {
-                                    onDismiss()
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ModelProviderGlyph(provider = model.provider, size = 20.dp)
-                        Spacer(Modifier.width(12.dp))
-
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = effortDisplay,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                            if (model.isNew) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(cs.outline.copy(alpha = 0.45f))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "New",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cs.onSurface
-                                    )
-                                }
-                            }
-                        }
-
-                        if (isSelected) {
-                            Icon(
-                                Icons.Outlined.Check,
-                                contentDescription = "Đang chọn",
-                                tint = cs.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = {
+                        val forward = targetState !is ModelMenuPage.Root && initialState is ModelMenuPage.Root
+                        if (forward) {
+                            (slideInHorizontally { it / 5 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 5 } + fadeOut())
                         } else {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp)
-                            )
+                            (slideInHorizontally { -it / 5 } + fadeIn()) togetherWith (slideOutHorizontally { it / 5 } + fadeOut())
                         }
-                    }
-                }
-            }
-
-            // Thinking effort card (matching the right submenu in Antigravity's official screenshot)
-            val efforts = activeModel?.supportedEfforts ?: listOf("low", "medium", "high", "xhigh")
-            if (efforts.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(cs.background)
-                        .border(1.dp, cs.outline, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Thinking effort",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = cs.onSurfaceVariant
-                        )
-                        Icon(
-                            Icons.Outlined.Info,
-                            contentDescription = null,
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        efforts.forEach { eff ->
-                            val active = pendingEffort.equals(eff, ignoreCase = true)
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) cs.primary.copy(alpha = 0.18f) else cs.surface)
-                                    .border(
-                                        1.dp,
-                                        if (active) cs.primary else cs.outline,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        pendingEffort = eff
-                                        onSelect(pendingModelId, eff)
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = ModelCatalogManager.effortLabel(eff),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) cs.primary else cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (active) {
-                                    Spacer(Modifier.width(3.dp))
-                                    Icon(
-                                        Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Show exact auto-resolved Cloud API & PC Bridge targets
-                    val cliTarget = activeModel?.let { m ->
-                        m.variantIds[pendingEffort.lowercase()] ?: m.variantIds[m.defaultEffort] ?: m.id
-                    } ?: pendingModelId
-                    val cloudTarget = ModelCatalogManager.pickBestLiveApiModel(
-                        catalog.liveGeminiApiModels,
-                        activeModel?.cloudApiTier ?: "pro"
-                    )
-                    Text(
-                        text = "PC Bridge: $cliTarget  ·  Cloud API: $cloudTarget",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Expandable Live Google Gemini Developer API models discovered directly from generativelanguage.googleapis.com
-            if (catalog.liveGeminiApiModels.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = cs.outline.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { showDirectApiModels = !showDirectApiModels }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = cs.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Gemini API trực tiếp mới nhất (${catalog.liveGeminiApiModels.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        if (showDirectApiModels) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = null,
-                        tint = cs.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                if (showDirectApiModels) {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 140.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        items(catalog.liveGeminiApiModels.take(15), key = { it }) { apiId ->
-                            val picked = pendingModelId.equals(apiId, ignoreCase = true)
-                            Row(
+                    },
+                    label = "model_menu_page"
+                ) { currentPage ->
+                    when (currentPage) {
+                        is ModelMenuPage.Root -> {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (picked) cs.primary.copy(alpha = 0.16f) else Color.Transparent)
-                                    .clickable {
-                                        pendingModelId = apiId
-                                        onSelect(apiId, pendingEffort)
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .heightIn(max = 420.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
-                                Text(
-                                    text = apiId,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (picked) cs.primary else cs.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (picked) {
-                                    Icon(Icons.Outlined.Check, null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                                // Exact minimal header matching Antigravity Zin: "Model" (+ subtle refresh icon)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Model",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = textMuted,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = onRefresh,
+                                        enabled = !isRefreshing,
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        if (isRefreshing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = textMuted
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Outlined.Refresh,
+                                                contentDescription = "Cập nhật danh sách mô hình",
+                                                tint = textMuted.copy(alpha = 0.72f),
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                displayRows.forEach { row ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (row.isSelected) activeRowBg else Color.Transparent)
+                                            .clickable {
+                                                if (row.isOrchestratorGroup) {
+                                                    page = ModelMenuPage.OrchestratorList
+                                                } else if (row.primaryModel.supportedEfforts.size <= 1) {
+                                                    onSelect(row.primaryModel.id, row.primaryModel.defaultEffort)
+                                                    onDismiss()
+                                                } else {
+                                                    page = ModelMenuPage.Effort(row.primaryModel, isOrchestratorChild = false)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ModelProviderGlyph(provider = row.provider, size = 17.dp)
+                                        Spacer(Modifier.width(10.dp))
+
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = row.title,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = row.subtitle,
+                                                fontSize = 13.sp,
+                                                color = textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (row.isNew) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(badgeBg)
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "New",
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = textPrimary.copy(alpha = 0.88f)
+                                                    )
+                                                }
+                                            }
+                                            if (row.hasInfo) {
+                                                Icon(
+                                                    Icons.Outlined.Info,
+                                                    contentDescription = null,
+                                                    tint = textMuted.copy(alpha = 0.72f),
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+
+                                        if (row.isSelected) {
+                                            Icon(
+                                                Icons.Outlined.Check,
+                                                contentDescription = "Đang chọn",
+                                                tint = textPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = textMuted.copy(alpha = 0.75f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // Official Antigravity Desktop footer: "View Usage >" + Plan & live Quota strip
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = cs.outline.copy(alpha = 0.5f))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        onDismiss()
-                        onViewUsage()
-                    }
-                    .padding(horizontal = 8.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Outlined.Speed,
-                    contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "View Usage",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+                        is ModelMenuPage.OrchestratorList -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { page = ModelMenuPage.Root }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                        contentDescription = "Quay lại",
+                                        tint = textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    ModelProviderGlyph(provider = "orchestrator", size = 15.dp)
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(
+                                        text = "Orchestrator",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = textMuted
+                                    )
+                                }
 
-            val primaryQuota = quotaAccounts.firstOrNull()
-            if (primaryQuota != null) {
-                HorizontalDivider(color = cs.outline.copy(alpha = 0.35f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = primaryQuota.plan?.takeIf { it.isNotBlank() } ?: "Google AI Account",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurface
-                        )
-                        val q5 = primaryQuota.gemini5h?.percentLeft
-                        val qw = primaryQuota.geminiWeekly?.percentLeft
-                        Text(
-                            text = buildString {
-                                if (q5 != null) append("5h: $q5%")
-                                if (q5 != null && qw != null) append(" · ")
-                                if (qw != null) append("Weekly: $qw%")
-                                if (isEmpty()) append(primaryQuota.email)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(cs.surfaceVariant)
-                            .border(1.dp, cs.outline, RoundedCornerShape(10.dp))
-                            .clickable {
-                                onDismiss()
-                                onViewUsage()
+                                orchestratorChoices.forEach { child ->
+                                    val isChildActive = isOrchestratorActive && (
+                                        (activeModel?.id?.contains("neon", ignoreCase = true) == true && child.id.contains("neon", ignoreCase = true)) ||
+                                            (activeModel?.id?.contains("neon", ignoreCase = true) == false && child.id.contains("carbon", ignoreCase = true))
+                                        )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isChildActive) activeRowBg else Color.Transparent)
+                                            .clickable {
+                                                page = ModelMenuPage.Effort(child, isOrchestratorChild = true)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ModelProviderGlyph(provider = child.provider, size = 17.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = child.displayName,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = ModelCatalogManager.effortLabel(if (isChildActive) selectedEffort else "medium"),
+                                            fontSize = 13.sp,
+                                            color = textMuted,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = textMuted.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = "Antigravity Quota",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurface
-                        )
+                        }
+
+                        is ModelMenuPage.Effort -> {
+                            val targetModel = currentPage.model
+                            val isCurrent = if (currentPage.isOrchestratorChild) {
+                                isOrchestratorActive && (
+                                    (activeModel?.id?.contains("neon", ignoreCase = true) == true && targetModel.id.contains("neon", ignoreCase = true)) ||
+                                        (activeModel?.id?.contains("neon", ignoreCase = true) == false && targetModel.id.contains("carbon", ignoreCase = true))
+                                    )
+                            } else {
+                                activeModel?.id == targetModel.id
+                            }
+                            val efforts = targetModel.supportedEfforts.ifEmpty { listOf("low", "medium", "high") }
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            page = if (currentPage.isOrchestratorChild) ModelMenuPage.OrchestratorList else ModelMenuPage.Root
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                        contentDescription = "Quay lại",
+                                        tint = textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Thinking effort",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = textMuted,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = textMuted.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+
+                                efforts.forEach { eff ->
+                                    val selected = isCurrent && selectedEffort.equals(eff, ignoreCase = true)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) activeRowBg else Color.Transparent)
+                                            .clickable {
+                                                val chosenId = if (currentPage.isOrchestratorChild) {
+                                                    when {
+                                                        targetModel.id.contains("neon", ignoreCase = true) ->
+                                                            orchestratorModels.find { it.id.contains("neon", ignoreCase = true) }?.id
+                                                                ?: "gemini-pro-orchestrator-neon"
+                                                        else ->
+                                                            orchestratorModels.find { !it.id.contains("neon", ignoreCase = true) }?.id
+                                                                ?: "gemini-pro-orchestrator"
+                                                    }
+                                                } else {
+                                                    targetModel.id
+                                                }
+                                                onSelect(chosenId, eff)
+                                                onDismiss()
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = ModelCatalogManager.effortLabel(eff),
+                                            fontSize = 14.sp,
+                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                            color = textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Outlined.Check,
+                                                contentDescription = "Đang chọn",
+                                                tint = textPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -509,7 +581,6 @@ fun ModelProviderGlyph(
 ) {
     when (provider.lowercase()) {
         "gemini" -> {
-            // 4-point Gemini sparkle with official multi-color gradient
             Canvas(modifier = Modifier.size(size)) {
                 val w = this.size.width
                 val h = this.size.height
@@ -539,7 +610,6 @@ fun ModelProviderGlyph(
             }
         }
         "orchestrator" -> {
-            // Tri-color overlapping orbs matching Orchestrator icon
             Canvas(modifier = Modifier.size(size)) {
                 val r = this.size.minDimension * 0.28f
                 val cx = this.size.width / 2f
@@ -550,7 +620,6 @@ fun ModelProviderGlyph(
             }
         }
         "claude" -> {
-            // Warm terracotta sunburst matching Claude icon
             Canvas(modifier = Modifier.size(size)) {
                 val cx = this.size.width / 2f
                 val cy = this.size.height / 2f

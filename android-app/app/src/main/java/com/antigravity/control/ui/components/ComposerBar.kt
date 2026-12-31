@@ -77,16 +77,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -144,6 +152,112 @@ private val SLASH_COMMANDS = listOf(
 private val DRIVE_MENTION_MD_REGEX = Regex("@\\[([^\\]]+)\\]\\((https?://(?:drive|docs)\\.google\\.com/[^)]+)\\)")
 private val RAW_DRIVE_URL_REGEX = Regex("https?://(?:drive|docs)\\.google\\.com/[^\\s<>()\\]]+")
 private val DRIVE_ID_EXTRACT_REGEX = Regex("https?://drive\\.google\\.com/(?:file/d/|drive/(?:u/\\d+/)?folders/)([a-zA-Z0-9_-]{10,})")
+
+private const val DRIVE_ICON_PLACEHOLDER = "\u3000\u2009"
+
+private data class DriveSpanSegment(
+    val origStart: Int,
+    val origEnd: Int,
+    val transStart: Int,
+    val transEnd: Int,
+    val isDriveToken: Boolean
+)
+
+/**
+ * Renders @[label](https://drive.google.com/...) and raw drive.google.com URLs
+ * INLINE inside BasicTextField with a reserved slot for the 3-color Google Drive logo
+ * and bright blue label text — matching Antigravity Zin!
+ */
+private fun transformTextWithInlineDrive(
+    raw: String,
+    resolvedDriveLabels: Map<String, String>,
+    linkColor: Color
+): Pair<TransformedText, List<Int>> {
+    val combinedRegex = Regex(
+        "@\\[([^\\]]+)\\]\\((https?://(?:drive|docs)\\.google\\.com/[^)]+)\\)|https?://(?:drive|docs)\\.google\\.com/[^\\s<>()\\]]+"
+    )
+    val segments = mutableListOf<DriveSpanSegment>()
+    val iconAnchors = mutableListOf<Int>()
+    val out = AnnotatedString.Builder()
+
+    var origPos = 0
+    var transPos = 0
+    for (m in combinedRegex.findAll(raw)) {
+        val mStart = m.range.first
+        val mEnd = m.range.last + 1
+        if (mStart < origPos) continue
+        if (mStart > origPos) {
+            val plain = raw.substring(origPos, mStart)
+            out.append(plain)
+            segments.add(DriveSpanSegment(origPos, mStart, transPos, transPos + plain.length, false))
+            transPos += plain.length
+        }
+
+        val mdLabel = m.groups[1]?.value
+        val displayLabel = if (!mdLabel.isNullOrBlank()) {
+            mdLabel
+        } else {
+            val url = m.value.trimEnd('.', ',', ';', ')', ']')
+            val fid = DRIVE_ID_EXTRACT_REGEX.find(url)?.groupValues?.getOrNull(1)
+            fid?.let { resolvedDriveLabels[it] } ?: fid?.let { "Google Drive (${it.take(8)}…)" } ?: "Google Drive"
+        }
+
+        val actualEnd = if (!mdLabel.isNullOrBlank()) mEnd else mStart + m.value.trimEnd('.', ',', ';', ')', ']').length
+        iconAnchors.add(transPos)
+        val tokenStr = DRIVE_ICON_PLACEHOLDER + displayLabel
+        out.pushStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold))
+        out.append(tokenStr)
+        out.pop()
+        segments.add(DriveSpanSegment(mStart, actualEnd, transPos, transPos + tokenStr.length, true))
+        transPos += tokenStr.length
+        origPos = actualEnd
+    }
+
+    if (origPos < raw.length) {
+        val tail = raw.substring(origPos)
+        out.append(tail)
+        segments.add(DriveSpanSegment(origPos, raw.length, transPos, transPos + tail.length, false))
+        transPos += tail.length
+    }
+
+    val origLenTotal = raw.length
+    val transLenTotal = transPos
+    val offsetMapping = object : OffsetMapping {
+        override fun originalToTransformed(offset: Int): Int {
+            val o = offset.coerceIn(0, origLenTotal)
+            for (seg in segments) {
+                if (o <= seg.origEnd) {
+                    if (!seg.isDriveToken) {
+                        return (seg.transStart + (o - seg.origStart)).coerceIn(0, transLenTotal)
+                    }
+                    val origLen = (seg.origEnd - seg.origStart).coerceAtLeast(1)
+                    val transLen = seg.transEnd - seg.transStart
+                    val rel = ((o - seg.origStart).toLong() * transLen / origLen).toInt()
+                    return (seg.transStart + rel).coerceIn(seg.transStart, seg.transEnd)
+                }
+            }
+            return transLenTotal
+        }
+
+        override fun transformedToOriginal(offset: Int): Int {
+            val t = offset.coerceIn(0, transLenTotal)
+            for (seg in segments) {
+                if (t <= seg.transEnd) {
+                    if (!seg.isDriveToken) {
+                        return (seg.origStart + (t - seg.transStart)).coerceIn(0, origLenTotal)
+                    }
+                    val transLen = (seg.transEnd - seg.transStart).coerceAtLeast(1)
+                    val origLen = seg.origEnd - seg.origStart
+                    val rel = ((t - seg.transStart).toLong() * origLen / transLen).toInt()
+                    return (seg.origStart + rel).coerceIn(seg.origStart, seg.origEnd)
+                }
+            }
+            return origLenTotal
+        }
+    }
+
+    return TransformedText(out.toAnnotatedString(), offsetMapping) to iconAnchors
+}
 
 private fun formatDriveModifiedDate(iso: String): String {
     if (iso.length < 10) return ""
@@ -244,33 +358,21 @@ fun ComposerBar(
         onValueChange(TextFieldValue(text = next, selection = TextRange(next.length)))
     }
 
-    // Extract 2-way inline Google Drive / Web Link Chips (from @[label](url), raw drive.google.com URLs, or PC UIA chips!)
-    val inlineLinkChips = remember(text, remoteDraftChips, resolvedDriveLabels) {
-        val out = mutableListOf<ComposerLinkChip>()
-        val seenKeys = mutableSetOf<String>()
-
-        DRIVE_MENTION_MD_REGEX.findAll(text).forEach { m ->
-            val lbl = m.groupValues[1]
-            val url = m.groupValues[2]
-            if (seenKeys.add("drive:$lbl")) {
-                out.add(ComposerLinkChip(provider = "drive", label = lbl, url = url))
-            }
-        }
+    // Only show extra chip bar for active leading slash command OR remote PC chips not already rendered inline inside text!
+    val externalLinkChips = remember(text, remoteDraftChips, resolvedDriveLabels) {
+        val inlineLabels = mutableSetOf<String>()
+        DRIVE_MENTION_MD_REGEX.findAll(text).forEach { inlineLabels.add(it.groupValues[1].lowercase()) }
         val textWithoutMd = DRIVE_MENTION_MD_REGEX.replace(text, "")
         RAW_DRIVE_URL_REGEX.findAll(textWithoutMd).forEach { m ->
             val url = m.value.trimEnd('.', ',', ';', ')', ']')
             val fid = DRIVE_ID_EXTRACT_REGEX.find(url)?.groupValues?.getOrNull(1)
             val resolved = fid?.let { resolvedDriveLabels[it] }
-            val label = resolved ?: fid?.let { "Google Drive (${it.take(8)}…)" } ?: "Google Drive"
-            if (seenKeys.add("drive:$label")) {
-                out.add(ComposerLinkChip(provider = "drive", label = label, url = url))
-            }
+            if (resolved != null) inlineLabels.add(resolved.lowercase())
+            inlineLabels.add(url.lowercase())
         }
-        remoteDraftChips.forEach { rc ->
-            val key = "${rc.provider}:${rc.label}"
-            if (seenKeys.add(key)) out.add(rc)
+        remoteDraftChips.filter { rc ->
+            rc.provider != "drive" || (rc.label.lowercase() !in inlineLabels && rc.url.lowercase() !in inlineLabels)
         }
-        out
     }
 
     // Active leading slash command pill (like "🌐 browser" in Antigravity Zin!)
@@ -774,8 +876,8 @@ fun ComposerBar(
                 )
             }
 
-            // Rich 2-way inline Google Drive / Web Link Chips & Slash Action Chip (matching Antigravity Zin!)
-            if (inlineLinkChips.isNotEmpty() || activeLeadingSlash != null) {
+            // Slash Action Chip or remote PC chips not already rendered inline inside the prompt text
+            if (externalLinkChips.isNotEmpty() || activeLeadingSlash != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -806,7 +908,7 @@ fun ComposerBar(
                             )
                         }
                     }
-                    inlineLinkChips.forEach { chip ->
+                    externalLinkChips.forEach { chip ->
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -852,7 +954,17 @@ fun ComposerBar(
                 }
             }
 
-            // Multi-line Prompt Text Input
+            // Multi-line Prompt Text Input with inline Google Drive logo + blue link rendering (exact match to Antigravity Zin!)
+            val drivePainter = rememberVectorPainter(GoogleDriveLogoVector)
+            var inputTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+            val driveTransformResult = remember(text, resolvedDriveLabels) {
+                transformTextWithInlineDrive(text, resolvedDriveLabels, AgyColors.LinkBlue)
+            }
+            val driveIconAnchors = driveTransformResult.second
+            val inlineDriveVisualTransformation = remember(driveTransformResult) {
+                VisualTransformation { driveTransformResult.first }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -876,7 +988,38 @@ fun ComposerBar(
                         color = cs.onSurface,
                         lineHeight = 21.sp
                     ),
+                    visualTransformation = inlineDriveVisualTransformation,
+                    onTextLayout = { inputTextLayout = it },
                     cursorBrush = SolidColor(cs.primary),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawWithContent {
+                                    drawContent()
+                                    val layout = inputTextLayout
+                                    if (layout != null && driveIconAnchors.isNotEmpty()) {
+                                        val maxIdx = layout.layoutInput.text.length
+                                        val iconPx = 13.5.dp.toPx()
+                                        val iconSize = androidx.compose.ui.geometry.Size(iconPx, iconPx)
+                                        for (anchor in driveIconAnchors) {
+                                            if (anchor in 0 until maxIdx) {
+                                                val box = runCatching { layout.getBoundingBox(anchor) }.getOrNull() ?: continue
+                                                val drawY = box.top + ((box.height - iconPx) / 2f)
+                                                val drawX = box.left + 1.dp.toPx()
+                                                translate(left = drawX, top = drawY) {
+                                                    with(drivePainter) {
+                                                        draw(size = iconSize)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        ) {
+                            innerTextField()
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
