@@ -7,7 +7,6 @@
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
 
 Add-Type -TypeDefinition @"
 using System;
@@ -352,38 +351,6 @@ function Read-RightPaneLiveExtras {
 $script:lastDraftAttSig = ""
 $script:lastDraftAtts = @()
 
-function Capture-ThumbBase64([int]$x, [int]$y, [int]$w, [int]$h) {
-  try {
-    if ($w -lt 16 -or $h -lt 16 -or $w -gt 240 -or $h -gt 240) { return "" }
-    $bmp = New-Object System.Drawing.Bitmap($w, $h)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
-    $g.Dispose()
-    $thumbSize = 96
-    $thumb = New-Object System.Drawing.Bitmap($thumbSize, $thumbSize)
-    $gt = [System.Drawing.Graphics]::FromImage($thumb)
-    $gt.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $gt.DrawImage($bmp, 0, 0, $thumbSize, $thumbSize)
-    $gt.Dispose()
-    $bmp.Dispose()
-    $ms = New-Object System.IO.MemoryStream
-    $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-    if ($null -ne $jpegCodec) {
-      $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
-      $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]72)
-      $thumb.Save($ms, $jpegCodec, $ep)
-    } else {
-      $thumb.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-    }
-    $thumb.Dispose()
-    $b64 = [Convert]::ToBase64String($ms.ToArray())
-    $ms.Dispose()
-    return $b64
-  } catch {
-    return ""
-  }
-}
-
 function Read-ComposerDraftAttachments {
   $out = @()
   if ($script:agentDoc -eq $null -or $script:msgInput -eq $null) { return $out }
@@ -450,13 +417,12 @@ function Read-ComposerDraftAttachments {
     if ($sortedThumbs.Count -gt 0) {
       $idx = 0
       foreach ($th in $sortedThumbs) {
-        $b64 = Capture-ThumbBase64 $th.x $th.y $th.w $th.h
         $out += @{
           id = "pc-att-$idx-$($th.x)"
           name = $th.name
           mimeType = "image/jpeg"
           isImage = $true
-          thumbBase64 = $b64
+          thumbBase64 = ""
         }
         $idx++
       }
