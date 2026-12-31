@@ -16,7 +16,8 @@
     .acc.active { border-color:rgba(34,197,94,0.65); background:rgba(34,197,94,0.06); }
     .acc-top { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px; }
     .email { font-weight:600; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:flex; align-items:center; gap:5px; min-width:0; }
-    .dot-live { width:6px; height:6px; border-radius:50%; background:var(--green); flex-shrink:0; }
+    .dot-live { width:6px; height:6px; border-radius:50%; background:var(--green); flex-shrink:0; animation:livePulse 1.6s ease-in-out infinite; }
+    @keyframes livePulse { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:0.45; transform:scale(0.82); } }
     .plan { font-size:9.5px; padding:1px 5px; border-radius:999px; background:rgba(59,130,246,0.16); color:#93c5fd; flex-shrink:0; }
     .btn-switch { background:rgba(59,130,246,0.18); border:1px solid rgba(59,130,246,0.55); color:#93c5fd; border-radius:7px; padding:2px 7px; font-size:10.5px; font-weight:600; cursor:pointer; flex-shrink:0; }
     .btn-switch:hover { background:var(--blue); color:#fff; }
@@ -70,24 +71,49 @@
     const esc = (s) => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     let switchingEmail = '';
 
-    function shortReset(txt) {
-      return String(txt || '').replace(/^Resets?\s+in\s+/i, '').trim();
+    let lastState = null;
+
+    function formatLiveReset(resetIso, fallbackText) {
+      if (!resetIso) return String(fallbackText || '').replace(/^Resets?\s+in\s+/i, '').trim();
+      const targetMs = Date.parse(resetIso);
+      if (Number.isNaN(targetMs)) return String(fallbackText || '').replace(/^Resets?\s+in\s+/i, '').trim();
+      const diffMs = targetMs - Date.now();
+      if (diffMs <= 0) return 'Đang làm mới';
+      const totalSecs = Math.ceil(diffMs / 1000);
+      const d = Math.floor(totalSecs / 86400);
+      const h = Math.floor((totalSecs % 86400) / 3600);
+      const m = Math.floor((totalSecs % 3600) / 60);
+      const s = totalSecs % 60;
+      if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
+      if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+      if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+      return `${s}s`;
     }
 
     function renderMiniMetric(label, m) {
       if (!m) return `<div><div class="m-row"><span class="muted">${label}</span><span class="muted">—</span></div><div class="bar"></div></div>`;
       const pct = m.percentLeft ?? 0;
-      const rst = shortReset(m.resetText);
+      const rst = formatLiveReset(m.resetIso, m.resetText);
+      const isoAttr = esc(m.resetIso || '');
+      const fbAttr = esc(m.resetText || '');
       return `
         <div>
           <div class="m-row">
             <span>${label} <strong style="color:${barColor(pct)}">${pct}%</strong></span>
-            <span class="muted">${esc(rst)}</span>
+            <span class="muted live-rst" data-iso="${isoAttr}" data-fb="${fbAttr}">${esc(rst)}</span>
           </div>
           <div class="bar"><div class="fill" style="width:${pct}%;background:${barColor(pct)}"></div></div>
         </div>
       `;
     }
+
+    // 1-second live countdown ticker so active & inactive reset times tick smoothly every second!
+    setInterval(() => {
+      document.querySelectorAll('.live-rst').forEach((el) => {
+        const next = formatLiveReset(el.dataset.iso, el.dataset.fb);
+        if (el.textContent !== next) el.textContent = next;
+      });
+    }, 1000);
 
     function setStatus(msg) {
       const el = $('pStatus');
@@ -119,7 +145,7 @@
                 <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
                   ${a.plan ? `<span class="plan">${esc(a.plan.replace('Google AI ', ''))}</span>` : ''}
                   ${isAct
-                    ? '<span class="active-pill">● Đang dùng</span>'
+                    ? '<span class="active-pill">● LIVE · Đang dùng</span>'
                     : `<button class="btn-switch" data-switch="${esc(a.email)}" ${switchingEmail ? 'disabled' : ''}>${isBusy ? 'Đang đổi…' : '⇄ Đổi'}</button>`
                   }
                 </div>

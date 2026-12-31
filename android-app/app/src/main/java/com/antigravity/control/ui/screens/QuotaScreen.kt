@@ -49,11 +49,14 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -186,6 +189,13 @@ private fun QuotaAccountsTab(
     onToggleShowClaude: (Boolean) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
     val intervalOptions = listOf(
         30 to "30s",
         60 to "1p",
@@ -310,6 +320,7 @@ private fun QuotaAccountsTab(
             itemsIndexed(accounts, key = { idx, acc -> "quota_${acc.id}_$idx" }) { _, acc ->
                 QuotaAccountCard(
                     account = acc,
+                    nowMs = nowMs,
                     showClaude = settings.showClaudeQuota,
                     isSwitchingThis = switchingEmail != null && switchingEmail.equals(acc.email, ignoreCase = true),
                     isAnySwitching = switchingEmail != null,
@@ -339,6 +350,7 @@ private fun QuotaAccountsTab(
 @Composable
 private fun QuotaAccountCard(
     account: QuotaAccount,
+    nowMs: Long,
     showClaude: Boolean,
     isSwitchingThis: Boolean,
     isAnySwitching: Boolean,
@@ -364,7 +376,7 @@ private fun QuotaAccountCard(
                 Text(account.email, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 3.dp)) {
                     if (account.isActive) {
-                        SmallTag("● Đang dùng (Antigravity Zin)", AgyColors.ConnectedGreen)
+                        SmallTag("● LIVE · Đang dùng", AgyColors.ConnectedGreen)
                     }
                     if (!account.plan.isNullOrBlank()) {
                         SmallTag(account.plan, cs.primary)
@@ -400,24 +412,24 @@ private fun QuotaAccountCard(
             }
         }
 
-        account.geminiWeekly?.let { QuotaMetricBar("Gemini Weekly Limit", it) }
-        account.gemini5h?.let { QuotaMetricBar("Gemini 5-Hour Limit", it) }
+        account.geminiWeekly?.let { QuotaMetricBar("Gemini Weekly Limit", it, nowMs) }
+        account.gemini5h?.let { QuotaMetricBar("Gemini 5-Hour Limit", it, nowMs) }
         if (showClaude) {
-            account.claudeWeekly?.let { QuotaMetricBar("Claude / GPT Weekly", it) }
-            account.claude5h?.let { QuotaMetricBar("Claude / GPT 5h", it) }
+            account.claudeWeekly?.let { QuotaMetricBar("Claude / GPT Weekly", it, nowMs) }
+            account.claude5h?.let { QuotaMetricBar("Claude / GPT 5h", it, nowMs) }
         }
     }
 }
 
 @Composable
-private fun QuotaMetricBar(label: String, bucket: QuotaBucket) {
+private fun QuotaMetricBar(label: String, bucket: QuotaBucket, nowMs: Long) {
     val cs = MaterialTheme.colorScheme
     val color = when {
         bucket.percentLeft >= 50 -> AgyColors.ConnectedGreen
         bucket.percentLeft >= 20 -> AgyColors.NeedsYouOrange
         else -> AgyColors.DangerRed
     }
-    val countdown = QuotaRepository.formatLiveCountdown(bucket.resetIso, bucket.resetText)
+    val countdown = QuotaRepository.formatLiveCountdown(bucket.resetIso, bucket.resetText, nowMs)
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

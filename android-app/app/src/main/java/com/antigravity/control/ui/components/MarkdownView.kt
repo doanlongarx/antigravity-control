@@ -417,6 +417,146 @@ fun MarkdownText(
                         modifier = Modifier.size(12.5.dp)
                     )
                 }
+            },
+            INLINE_FILE_JSON_ID to InlineTextContent(
+                Placeholder(
+                    width = 17.sp,
+                    height = 14.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "{}",
+                        color = Color(0xFFF5A623),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp
+                    )
+                }
+            },
+            INLINE_FILE_NODE_ID to InlineTextContent(
+                Placeholder(
+                    width = 16.sp,
+                    height = 14.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = NodeHexIcon,
+                        contentDescription = "Node",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "JS",
+                        color = Color(0xFF66BB6A),
+                        fontSize = 5.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            },
+            INLINE_FILE_KT_ID to InlineTextContent(
+                Placeholder(
+                    width = 16.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = KotlinEmblemIcon,
+                        contentDescription = "Kotlin",
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            },
+            INLINE_FILE_JS_ID to InlineTextContent(
+                Placeholder(
+                    width = 17.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "JS",
+                        color = Color(0xFFF7DF1E),
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 9.5.sp
+                    )
+                }
+            },
+            INLINE_FILE_TS_ID to InlineTextContent(
+                Placeholder(
+                    width = 17.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "TS",
+                        color = Color(0xFF3B82F6),
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 9.5.sp
+                    )
+                }
+            },
+            INLINE_FILE_PY_ID to InlineTextContent(
+                Placeholder(
+                    width = 17.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "PY",
+                        color = Color(0xFF60A5FA),
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 9.sp
+                    )
+                }
+            },
+            INLINE_FILE_PS1_ID to InlineTextContent(
+                Placeholder(
+                    width = 17.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = ">_",
+                        color = Color(0xFF60A5FA),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.5.sp
+                    )
+                }
+            },
+            INLINE_FILE_MD_ID to InlineTextContent(
+                Placeholder(
+                    width = 16.sp,
+                    height = 13.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                Box(modifier = Modifier.padding(end = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "M↓",
+                        color = Color(0xFF93C5FD),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.5.sp
+                    )
+                }
             }
         )
     }
@@ -725,6 +865,81 @@ private const val INLINE_GITHUB_ICON_ID = "gh_octocat"
 private const val INLINE_EXT_LINK_ICON_ID = "ext_link"
 private const val INLINE_GDRIVE_ICON_ID = "gdrive_tri"
 private const val INLINE_FILE_ICON_ID = "file_doc"
+private const val INLINE_FILE_JSON_ID = "file_json"
+private const val INLINE_FILE_NODE_ID = "file_node"
+private const val INLINE_FILE_KT_ID = "file_kt"
+private const val INLINE_FILE_JS_ID = "file_js"
+private const val INLINE_FILE_TS_ID = "file_ts"
+private const val INLINE_FILE_PY_ID = "file_py"
+private const val INLINE_FILE_PS1_ID = "file_ps1"
+private const val INLINE_FILE_MD_ID = "file_md"
+
+private fun resolveFileInlineIconId(label: String, targetUrl: String = ""): String {
+    val clean = (if (targetUrl.isNotBlank()) targetUrl.substringBefore('#').substringBefore('?') else label)
+        .replace("`", "")
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .lowercase()
+    return when {
+        clean == "package.json" || clean == "package-lock.json" -> INLINE_FILE_NODE_ID
+        clean.endsWith(".json") || clean.endsWith(".jsonc") -> INLINE_FILE_JSON_ID
+        clean.endsWith(".kt") || clean.endsWith(".kts") -> INLINE_FILE_KT_ID
+        clean.endsWith(".js") || clean.endsWith(".mjs") || clean.endsWith(".cjs") || clean.endsWith(".jsx") -> INLINE_FILE_JS_ID
+        clean.endsWith(".ts") || clean.endsWith(".tsx") -> INLINE_FILE_TS_ID
+        clean.endsWith(".py") -> INLINE_FILE_PY_ID
+        clean.endsWith(".ps1") || clean.endsWith(".psm1") || clean.endsWith(".sh") || clean.endsWith(".bat") -> INLINE_FILE_PS1_ID
+        clean.endsWith(".md") -> INLINE_FILE_MD_ID
+        else -> INLINE_FILE_ICON_ID
+    }
+}
+
+private val KotlinEmblemIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "KotlinEmblem",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color(0xFFB388FF))) {
+            moveTo(2f, 2f)
+            lineTo(22f, 2f)
+            lineTo(12f, 12f)
+            lineTo(22f, 22f)
+            lineTo(2f, 22f)
+            close()
+        }
+    }.build()
+}
+
+private val NodeHexIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "NodeHex",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color(0xFF43A047))) {
+            moveTo(12f, 1.5f)
+            lineTo(21f, 6.7f)
+            lineTo(21f, 17.3f)
+            lineTo(12f, 22.5f)
+            lineTo(3f, 17.3f)
+            lineTo(3f, 6.7f)
+            close()
+        }
+        path(fill = SolidColor(Color(0xFF0E1418))) {
+            moveTo(12f, 4.1f)
+            lineTo(18.7f, 8f)
+            lineTo(18.7f, 16f)
+            lineTo(12f, 19.9f)
+            lineTo(5.3f, 16f)
+            lineTo(5.3f, 8f)
+            close()
+        }
+    }.build()
+}
 
 private fun isGitHubUrl(url: String): Boolean {
     val low = url.lowercase()
@@ -924,15 +1139,14 @@ private fun AnnotatedString.Builder.appendStyledInline(
                         val target = input.substring(closeBracket + 2, closeParen).trim()
                         if (target.startsWith("file://", ignoreCase = true)) {
                             val cleanLabel = label.replace("`", "")
+                            val fileIconId = resolveFileInlineIconId(cleanLabel, target)
                             withStyle(
                                 SpanStyle(
                                     color = linkColor,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.8.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             ) {
-                                appendInlineContent(INLINE_FILE_ICON_ID, "📄")
+                                appendInlineContent(fileIconId, "📄")
                                 append(cleanLabel)
                             }
                         } else if (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) {

@@ -96,6 +96,7 @@ class QuotaRepository(
         for (acc in cleanIncoming) {
             val key = acc.id.lowercase()
             val prev = map[key]
+            val incomingNewer = prev == null || acc.updatedAtIso.isBlank() || prev.updatedAtIso.isBlank() || acc.updatedAtIso >= prev.updatedAtIso
             map[key] = if (prev != null) {
                 prev.copy(
                     email = acc.email.ifBlank { prev.email },
@@ -104,11 +105,11 @@ class QuotaRepository(
                     plan = acc.plan ?: prev.plan,
                     isActive = if (activeLow != null) acc.email.equals(activeLow, true) else acc.isActive,
                     needsRelogin = acc.needsRelogin,
-                    geminiWeekly = acc.geminiWeekly ?: prev.geminiWeekly,
-                    gemini5h = acc.gemini5h ?: prev.gemini5h,
-                    claudeWeekly = acc.claudeWeekly ?: prev.claudeWeekly,
-                    claude5h = acc.claude5h ?: prev.claude5h,
-                    updatedAtIso = acc.updatedAtIso.ifBlank { prev.updatedAtIso }
+                    geminiWeekly = if (incomingNewer) (acc.geminiWeekly ?: prev.geminiWeekly) else (prev.geminiWeekly ?: acc.geminiWeekly),
+                    gemini5h = if (incomingNewer) (acc.gemini5h ?: prev.gemini5h) else (prev.gemini5h ?: acc.gemini5h),
+                    claudeWeekly = if (incomingNewer) (acc.claudeWeekly ?: prev.claudeWeekly) else (prev.claudeWeekly ?: acc.claudeWeekly),
+                    claude5h = if (incomingNewer) (acc.claude5h ?: prev.claude5h) else (prev.claude5h ?: acc.claude5h),
+                    updatedAtIso = if (incomingNewer) acc.updatedAtIso.ifBlank { prev.updatedAtIso } else prev.updatedAtIso
                 )
             } else acc
         }
@@ -400,20 +401,22 @@ class QuotaRepository(
     }
 
     companion object {
-        fun formatLiveCountdown(resetIso: String, fallback: String = ""): String {
+        fun formatLiveCountdown(resetIso: String, fallback: String = "", nowMs: Long = System.currentTimeMillis()): String {
             if (resetIso.isBlank()) return fallback
             return runCatching {
                 val targetMs = Instant.parse(resetIso).toEpochMilli()
-                val diffMs = targetMs - System.currentTimeMillis()
-                if (diffMs <= 0L) return "Sắp làm mới"
-                val totalMins = ((diffMs + 59_999L) / 60_000L).toInt()
-                val days = totalMins / (60 * 24)
-                val hours = (totalMins % (60 * 24)) / 60
-                val mins = totalMins % 60
+                val diffMs = targetMs - nowMs
+                if (diffMs <= 0L) return "Đang làm mới"
+                val totalSecs = ((diffMs + 999L) / 1000L).toInt()
+                val days = totalSecs / 86_400
+                val hours = (totalSecs % 86_400) / 3600
+                val mins = (totalSecs % 3600) / 60
+                val secs = totalSecs % 60
                 when {
                     days > 0 -> if (hours > 0) "Còn ${days}ng ${hours}g" else "Còn ${days}ng"
                     hours > 0 -> if (mins > 0) "Còn ${hours}g ${mins}p" else "Còn ${hours}g"
-                    else -> "Còn ${mins}p"
+                    mins > 0 -> "Còn ${mins}p ${secs.toString().padStart(2, '0')}s"
+                    else -> "Còn ${secs}s"
                 }
             }.getOrDefault(fallback)
         }

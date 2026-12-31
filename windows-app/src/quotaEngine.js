@@ -58,10 +58,14 @@ class StandaloneQuotaRunner {
     this.onUpdated = onUpdated;
     this.log = log || (() => {});
     this.isRefreshing = false;
+    this.isActivePolling = false;
     this.isSwitching = false;
     this.switchingEmail = '';
     this.timer = null;
     this.activePollTimer = null;
+    this.soonRefreshTimer = null;
+    this.lastActiveSignature = '';
+    this.lastExpiredRefreshAt = new Map();
     this.legacyServers = [];
   }
 
@@ -391,6 +395,65 @@ class StandaloneQuotaRunner {
     }
   }
 
+  _accountQuotaSignature(acc, activeEmail) {
+    if (!acc) return '';
+    return [
+      activeEmail || '',
+      acc.email || '',
+      acc.geminiWeekly?.percentLeft ?? '',
+      acc.geminiWeekly?.resetIso ?? '',
+      acc.gemini5h?.percentLeft ?? '',
+      acc.gemini5h?.resetIso ?? '',
+      acc.claudeWeekly?.percentLeft ?? '',
+      acc.claude5h?.percentLeft ?? '',
+    ].join('|');
+  }
+
+  /**
+   * Debounced immediate active-account refresh (called when Antigravity zin executes a step,
+   * completes a turn, or when the user opens the Tray Quota popup).
+   */
+  requestActiveRefreshSoon(delayMs = 1200) {
+    if (this.soonRefreshTimer) return;
+    this.soonRefreshTimer = setTimeout(() => {
+      this.soonRefreshTimer = null;
+      this.refreshActiveOnly().catch(() => {});
+    }, Math.max(250, delayMs));
+  }
+
+  /**
+   * Lightweight real-time fetch ONLY for the currently active ("Đang dùng") Google account
+   * via documented `agy login --status` + `agy usage --json` (~120ms local CLI, zero browser).
+   * Pushes instant updates over WebSocket & Tray whenever W%, 5h%, resetIso, or active email changes!
+   */
+  async refreshActiveOnly({ forceBroadcast = false } = {}) {
+    if (this.isSwitching || this.isRefreshing || this.isActivePolling) return null;
+    this.isActivePolling = true;
+    try {
+      const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
+      const prevEmail = String(this.quotaStore.data.activeAccountEmail || '').toLowerCase();
+      const updated = await this.quotaStore.refreshFromAgyCli(agyExe);
+      const nextEmail = String(this.quotaStore.data.activeAccountEmail || '').toLowerCase();
+      if (updated) {
+        const sig = this._accountQuotaSignature(updated, nextEmail);
+        const switched = Boolean(prevEmail && nextEmail && prevEmail !== nextEmail);
+        if (forceBroadcast || switched || updated._changed || sig !== this.lastActiveSignature) {
+          this.lastActiveSignature = sig;
+          this.quotaStore.bumpRefreshNonce();
+          if (switched) {
+            this.log('INFO', 'AccountSwitch', `Phát hiện Antigravity zin đổi sang ${nextEmail} — đã đồng bộ tự động!`);
+          }
+          this.onUpdated?.();
+        }
+      }
+      return updated;
+    } catch {
+      return null;
+    } finally {
+      this.isActivePolling = false;
+    }
+  }
+
   startPeriodicRefresh() {
     this.stopPeriodicRefresh();
     const intervalMs = Math.max(30, this.quotaStore.data.refreshIntervalSeconds || 120) * 1000;
@@ -398,25 +461,34 @@ class StandaloneQuotaRunner {
       this.refreshAll();
     }, intervalMs);
 
-    // Lightweight 10-second active-account sync poller (~70ms, zero network) so any switch on Antigravity zin syncs immediately!
+    // Real-time 5-second active-account ("Đang dùng") quota stream!
+    // Fetches live W%, 5h%, resetIso & active email instantaneously without needing manual Refresh!
     this.activePollTimer = setInterval(async () => {
       if (this.isSwitching || this.isRefreshing) return;
-      const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
-      const prev = String(this.quotaStore.data.activeAccountEmail || '').toLowerCase();
-      const detected = await this.quotaStore.detectActiveAgyEmail(agyExe);
-      if (detected && detected.toLowerCase() !== prev) {
-        this.quotaStore.setActiveAccountEmail(detected);
-        await this.quotaStore.refreshFromAgyCli(agyExe);
-        this.log('INFO', 'AccountSwitch', `Phát hiện Antigravity zin đổi sang ${detected} — đã đồng bộ tự động!`);
-        this.onUpdated?.();
+      await this.refreshActiveOnly();
+
+      // Auto-refresh any inactive standalone account whose resetIso has elapsed (fixes stuck "Sắp làm mới" rows!)
+      const now = Date.now();
+      const expired = this.quotaStore.getVisibleAccounts().find((a) => {
+        if (a.isActive || !a.hasStandaloneProfile || !a.profileKey || a.needsRelogin) return false;
+        const wPast = a.geminiWeekly?.resetIso && Date.parse(a.geminiWeekly.resetIso) <= now;
+        const hPast = a.gemini5h?.resetIso && Date.parse(a.gemini5h.resetIso) <= now;
+        if (!wPast && !hPast) return false;
+        const lastTry = this.lastExpiredRefreshAt.get(a.email.toLowerCase()) || 0;
+        return (now - lastTry) > 90_000;
+      });
+      if (expired) {
+        this.lastExpiredRefreshAt.set(expired.email.toLowerCase(), now);
+        this.refreshStandaloneAccount(expired).then((ok) => {
+          if (ok) this.onUpdated?.();
+        }).catch(() => {});
       }
-    }, 10_000);
+    }, 5_000);
 
     // Initial live CLI active-account + quota refresh right after boot
     setTimeout(() => {
-      const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
-      this.quotaStore.refreshFromAgyCli(agyExe).then(() => this.onUpdated?.());
-    }, 1500);
+      this.refreshActiveOnly({ forceBroadcast: true });
+    }, 1200);
   }
 
   stopPeriodicRefresh() {
@@ -427,6 +499,10 @@ class StandaloneQuotaRunner {
     if (this.activePollTimer) {
       clearInterval(this.activePollTimer);
       this.activePollTimer = null;
+    }
+    if (this.soonRefreshTimer) {
+      clearTimeout(this.soonRefreshTimer);
+      this.soonRefreshTimer = null;
     }
   }
 

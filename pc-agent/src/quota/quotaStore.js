@@ -11,21 +11,23 @@ const LEGACY_ACCOUNTS_CANDIDATES = [
   'D:\\Antigravity all APP\\Antigravity tray info\\accounts.json',
 ];
 
-export function formatResetCountdown(resetIso, fallbackText = '') {
+export function formatResetCountdown(resetIso, fallbackText = '', nowMs = Date.now()) {
   if (!resetIso) return fallbackText || '';
   const targetMs = Date.parse(resetIso);
   if (Number.isNaN(targetMs)) return fallbackText || '';
-  const diffMs = targetMs - Date.now();
-  if (diffMs <= 0) return 'Sắp làm mới';
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return 'Đang làm mới';
 
-  const totalMins = Math.ceil(diffMs / 60_000);
-  const days = Math.floor(totalMins / (60 * 24));
-  const hours = Math.floor((totalMins % (60 * 24)) / 60);
-  const mins = totalMins % 60;
+  const totalSecs = Math.ceil(diffMs / 1000);
+  const days = Math.floor(totalSecs / 86_400);
+  const hours = Math.floor((totalSecs % 86_400) / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
 
   if (days > 0) return hours > 0 ? `Resets in ${days}d ${hours}h` : `Resets in ${days}d`;
   if (hours > 0) return mins > 0 ? `Resets in ${hours}h ${mins}m` : `Resets in ${hours}h`;
-  return `Resets in ${mins}m`;
+  if (mins > 0) return `Resets in ${mins}m ${String(secs).padStart(2, '0')}s`;
+  return `Resets in ${secs}s`;
 }
 
 export function safeProfileKey(email) {
@@ -49,12 +51,17 @@ export function isDesktopPlaceholderAccount(acc) {
 
 function normalizeBucket(raw) {
   if (!raw) return null;
-  const pct = raw.PercentLeft ?? raw.percentLeft ?? (typeof raw.remaining_fraction === 'number' ? Math.round(raw.remaining_fraction * 100) : null);
+  const rawFrac = typeof raw.remaining_fraction === 'number'
+    ? raw.remaining_fraction
+    : (typeof raw.remainingFraction === 'number' ? raw.remainingFraction : null);
+  const pct = raw.PercentLeft ?? raw.percentLeft ?? (rawFrac !== null ? Math.round(rawFrac * 100) : null);
   if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return null;
   const resetIso = raw.ResetIso ?? raw.resetIso ?? raw.reset_time ?? '';
-  const resetText = raw.ResetText ?? raw.resetText ?? formatResetCountdown(resetIso);
+  // Always recompute live countdown from resetIso when present so stale cached resetText never drifts!
+  const resetText = resetIso ? formatResetCountdown(resetIso) : (raw.ResetText ?? raw.resetText ?? '');
   return {
     percentLeft: Math.max(0, Math.min(100, Math.round(Number(pct)))),
+    ...(rawFrac !== null ? { remainingFraction: Math.max(0, Math.min(1, Number(rawFrac.toFixed(4)))) } : {}),
     resetText: resetText || '',
     resetIso: resetIso || '',
   };
@@ -371,6 +378,17 @@ export class QuotaStore {
 
           this.data.activeAccountEmail = targetEmail;
           const existing = (this.data.accounts || []).find((a) => a.id === targetEmail || a.email.toLowerCase() === targetEmail);
+          const prevSig = existing
+            ? JSON.stringify({
+                gw: existing.geminiWeekly?.percentLeft,
+                gwr: existing.geminiWeekly?.resetIso,
+                g5: existing.gemini5h?.percentLeft,
+                g5r: existing.gemini5h?.resetIso,
+                cw: existing.claudeWeekly?.percentLeft,
+                c5: existing.claude5h?.percentLeft,
+                act: this.data.activeAccountEmail,
+              })
+            : '';
           const updated = this.upsertAccount({
             id: targetEmail,
             email: targetEmail,
@@ -384,6 +402,18 @@ export class QuotaStore {
             claudeWeekly: cW,
             claude5h: c5,
           });
+          const nextSig = updated
+            ? JSON.stringify({
+                gw: updated.geminiWeekly?.percentLeft,
+                gwr: updated.geminiWeekly?.resetIso,
+                g5: updated.gemini5h?.percentLeft,
+                g5r: updated.gemini5h?.resetIso,
+                cw: updated.claudeWeekly?.percentLeft,
+                c5: updated.claude5h?.percentLeft,
+                act: this.data.activeAccountEmail,
+              })
+            : '';
+          if (updated) updated._changed = nextSig !== prevSig;
           resolve(updated);
         } catch {
           resolve(null);

@@ -319,6 +319,8 @@ async function initEngine() {
 
   nativeWatcher.on('sessionUpdated', (session) => {
     syncEngine?.scheduleLiveSessionPublish?.(session);
+    // Instant real-time Active Account Quota update whenever Antigravity zin executes / finishes!
+    quotaRunner?.requestActiveRefreshSoon?.(900);
     notifyRendererState();
   });
   syncEngine.on('androidConversationsUpdated', () => {
@@ -694,6 +696,7 @@ function showTrayPopup(toggleIfVisible = false) {
   const y = wa.y + wa.height - (h + 8);
   popup.setPosition(Math.round(x), Math.round(y), false);
   popup.show();
+  quotaRunner?.requestActiveRefreshSoon?.(200);
   popup.focus();
   notifyRendererState();
 }
