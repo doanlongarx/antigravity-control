@@ -147,7 +147,8 @@ fun HomeScreen(
     quotaAccounts: List<QuotaAccount> = emptyList(),
     onOpenQuota: () -> Unit = {},
     composerStatus: ComposerStatusState = ComposerStatusState(),
-    onRetryFailedSend: () -> Unit = {}
+    onRetryFailedSend: () -> Unit = {},
+    showComposer: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -941,45 +942,47 @@ fun HomeScreen(
             }
         }
 
-        // Full-width Official Antigravity Desktop Composer Box
-        ComposerBar(
-            value = composerValue,
-            onValueChange = onComposerValueChange,
-            placeholder = "Hỏi bất cứ điều gì, @tệp, /lệnh…",
-            isRunning = false,
-            projects = ui.projects,
-            selectedProject = ui.selectedProjectName,
-            onSelectProject = onSelectProject,
-            modelCatalog = modelCatalog,
-            selectedModel = selectedModel,
-            selectedEffort = selectedEffort,
-            isRefreshingModels = ui.isRefreshingModels,
-            onRefreshModels = onRefreshModels,
-            onSelectModelAndEffort = onSelectModelAndEffort,
-            permissionPreset = permissionPreset,
-            onSelectPermission = onSelectPermission,
-            mentionableFiles = mentionableFiles,
-            threadsForMention = threads,
-            driveSearchResults = ui.driveSearchResults,
-            isSearchingDriveFiles = ui.isSearchingDriveFiles,
-            onSearchDriveFiles = onSearchDriveFiles,
-            remoteDraftChips = ui.remoteLiveDraftChips,
-            resolvedDriveLabels = ui.resolvedDriveLabels,
-            attachments = ui.pendingAttachments,
-            remoteDraftAttachments = ui.remoteDraftAttachments,
-            onPickAttachment = onPickAttachment,
-            onRemoveAttachment = onRemoveAttachment,
-            onRemoveRemoteAttachment = onRemoveRemoteAttachment,
-            onOpenBrowser = onOpenBrowser,
-            onOpenDrive = onSyncDrive,
-            onViewUsage = onOpenQuota,
-            quotaAccounts = quotaAccounts,
-            composerStatus = composerStatus,
-            onRetryFailedSend = onRetryFailedSend,
-            onVoiceInput = onVoiceInput,
-            onSend = onSendNewRun,
-            onStop = {}
-        )
+        // Full-width Official Antigravity Desktop Composer Box (hidden on left pane of tablet split-view)
+        if (showComposer) {
+            ComposerBar(
+                value = composerValue,
+                onValueChange = onComposerValueChange,
+                placeholder = "Hỏi bất cứ điều gì, @tệp, /lệnh…",
+                isRunning = false,
+                projects = ui.projects,
+                selectedProject = ui.selectedProjectName,
+                onSelectProject = onSelectProject,
+                modelCatalog = modelCatalog,
+                selectedModel = selectedModel,
+                selectedEffort = selectedEffort,
+                isRefreshingModels = ui.isRefreshingModels,
+                onRefreshModels = onRefreshModels,
+                onSelectModelAndEffort = onSelectModelAndEffort,
+                permissionPreset = permissionPreset,
+                onSelectPermission = onSelectPermission,
+                mentionableFiles = mentionableFiles,
+                threadsForMention = threads,
+                driveSearchResults = ui.driveSearchResults,
+                isSearchingDriveFiles = ui.isSearchingDriveFiles,
+                onSearchDriveFiles = onSearchDriveFiles,
+                remoteDraftChips = ui.remoteLiveDraftChips,
+                resolvedDriveLabels = ui.resolvedDriveLabels,
+                attachments = ui.pendingAttachments,
+                remoteDraftAttachments = ui.remoteDraftAttachments,
+                onPickAttachment = onPickAttachment,
+                onRemoveAttachment = onRemoveAttachment,
+                onRemoveRemoteAttachment = onRemoveRemoteAttachment,
+                onOpenBrowser = onOpenBrowser,
+                onOpenDrive = onSyncDrive,
+                onViewUsage = onOpenQuota,
+                quotaAccounts = quotaAccounts,
+                composerStatus = composerStatus,
+                onRetryFailedSend = onRetryFailedSend,
+                onVoiceInput = onVoiceInput,
+                onSend = onSendNewRun,
+                onStop = {}
+            )
+        }
     }
 
     if (showProjectPickerSheet) {

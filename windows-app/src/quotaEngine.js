@@ -269,6 +269,7 @@ class StandaloneQuotaRunner {
           needsRelogin: false,
         });
         await execAgy(agyExe, ['server', 'restart'], 10_000).catch(() => {});
+        this._autoClickOnboardingContinue().catch(() => {});
         await this.quotaStore.refreshFromAgyCli(agyExe);
         this.onUpdated?.();
 
@@ -763,6 +764,7 @@ class StandaloneQuotaRunner {
         needsRelogin: false,
       });
       await execAgy(agyExe, ['server', 'restart'], 10_000).catch(() => {});
+      this._autoClickOnboardingContinue().catch(() => {});
       await this.quotaStore.refreshFromAgyCli(agyExe);
       this.onUpdated?.();
       this.log('INFO', 'RemoteSwitch', `✓ Đổi tài khoản từ xa thành công sang ${cleanVerified}!`);
@@ -779,6 +781,79 @@ class StandaloneQuotaRunner {
         ? `Chưa xác nhận được email mới cho ${email}. Hãy thử lại.`
         : 'Mã xác nhận Google không hợp lệ hoặc đã hết hạn. Hãy thử bấm Đổi nhanh lại.',
     };
+  }
+
+  /**
+   * Automatically clicks the "Continue" button on Antigravity's
+   * "Before you get started" dialog after switching accounts.
+   */
+  _autoClickOnboardingContinue(timeoutMs = 25_000) {
+    return new Promise((resolve) => {
+      const psScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinClick {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+}
+"@
+$deadline = (Get-Date).AddMilliseconds(${timeoutMs})
+while ((Get-Date) -lt $deadline) {
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($w in $wins) {
+    $title = $w.Current.Name
+    if ($title -notmatch 'Antigravity') { continue }
+    $markerCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Before you get started')
+    $marker = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $markerCond)
+    if ($null -eq $marker) { continue }
+    $btnType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $btnName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Continue')
+    $btnCond = New-Object System.Windows.Automation.AndCondition($btnType, $btnName)
+    $btn = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    if ($null -ne $btn) {
+      $inv = $null
+      if ($btn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+        $inv.Invoke()
+        Write-Output 'CLICKED_INVOKE'
+        exit 0
+      }
+      $r = $btn.Current.BoundingRectangle
+      if ($r.Width -gt 0 -and $r.Height -gt 0) {
+        $cx = [int]($r.Left + $r.Width / 2)
+        $cy = [int]($r.Top + $r.Height / 2)
+        [WinClick]::SetCursorPos($cx, $cy) | Out-Null
+        Start-Sleep -Milliseconds 60
+        [WinClick]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [WinClick]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Write-Output 'CLICKED_MOUSE'
+        exit 0
+      }
+    }
+  }
+  Start-Sleep -Milliseconds 600
+}
+Write-Output 'NOT_FOUND'
+`;
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      child.on('close', () => {
+        const res = out.trim();
+        if (res.startsWith('CLICKED_')) {
+          this.log('INFO', 'AccountSwitch', `Đã tự động bấm "Continue" trên bảng Before you get started (${res}).`);
+        }
+        resolve(res);
+      });
+      child.on('error', () => resolve('ERROR'));
+    });
   }
 
   cancelRemoteLogin(sessionId = '') {

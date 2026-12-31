@@ -23,12 +23,15 @@ object NotificationHelper {
     const val CHANNEL_FINISHED = "antigravity_finished_runs"
     const val CHANNEL_WORKED_DONE = "antigravity_worked_done_v1"
     const val CHANNEL_QUOTA_PINNED = "antigravity_quota_pinned"
+    const val CHANNEL_APP_UPDATE = "antigravity_app_update_v1"
     const val PINNED_QUOTA_NOTIF_ID = 94810
+    const val APP_UPDATE_NOTIF_ID = 94811
     const val GROUP_KEY = "com.antigravity.control.AGENT_UPDATES"
     const val KEY_DIRECT_REPLY = "key_direct_reply_text"
     const val EXTRA_THREAD_ID = "extra_thread_id"
     private const val PREFS_NOTIFIED_WORKED = "agy_notified_worked_ids"
     private const val KEY_IDS_CSV = "ids_csv"
+    private const val KEY_LAST_UPDATE_VERSION = "last_notified_update_version"
 
     fun createChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -70,10 +73,21 @@ object NotificationHelper {
             setShowBadge(false)
         }
 
+        val appUpdate = NotificationChannel(
+            CHANNEL_APP_UPDATE,
+            "Cập nhật ứng dụng",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Thông báo ngay khi phát hiện phiên bản Antigravity Control mới trên GitHub Releases"
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            enableVibration(true)
+        }
+
         nm.createNotificationChannel(needsYou)
         nm.createNotificationChannel(finished)
         nm.createNotificationChannel(workedDone)
         nm.createNotificationChannel(quotaPinned)
+        nm.createNotificationChannel(appUpdate)
     }
 
     @Synchronized
@@ -421,5 +435,56 @@ object NotificationHelper {
             workedDurationMs = workedDurationMs,
             redactOnLockScreen = redactOnLockScreen
         )
+    }
+
+    /**
+     * Immediately notifies the user (once per new release version) when a newer
+     * Antigravity Control release is detected on GitHub Releases.
+     */
+    fun notifyUpdateAvailable(
+        context: Context,
+        versionName: String,
+        tagName: String,
+        title: String,
+        changelog: String,
+        force: Boolean = false
+    ) {
+        val cleanVer = versionName.trim().ifBlank { return }
+        val prefs = context.getSharedPreferences(PREFS_NOTIFIED_WORKED, Context.MODE_PRIVATE)
+        if (!force && prefs.getString(KEY_LAST_UPDATE_VERSION, "") == cleanVer) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) return
+        }
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val contentPi = PendingIntent.getActivity(context, APP_UPDATE_NOTIF_ID, intent, piFlags)
+
+        val shortNotes = changelog.lineSequence()
+            .map { it.trim().removePrefix("- ").removePrefix("* ") }
+            .filter { it.isNotBlank() }
+            .take(3)
+            .joinToString("\n• ")
+            .let { if (it.isNotBlank()) "• $it" else "Mở ứng dụng để tải & cài đặt phiên bản $tagName." }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_APP_UPDATE)
+            .setSmallIcon(R.drawable.ic_tile_antigravity)
+            .setContentTitle("Có bản cập nhật mới: $tagName")
+            .setContentText(title.ifBlank { "Chạm để mở và cập nhật Antigravity Control" })
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle("Antigravity Control $tagName")
+                    .bigText(shortNotes)
+            )
+            .setContentIntent(contentPi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+
+        NotificationManagerCompat.from(context).notify(APP_UPDATE_NOTIF_ID, builder.build())
+        prefs.edit().putString(KEY_LAST_UPDATE_VERSION, cleanVer).apply()
     }
 }

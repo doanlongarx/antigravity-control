@@ -379,11 +379,11 @@ $script:lastDraftAtts = @()
 
 function Read-ComposerDraftAttachments {
   $out = @()
-  if ($script:agentDoc -eq $null -or $script:msgInput -eq $null) { return $out }
+  if ($script:agentDoc -eq $null -or $script:msgInput -eq $null) { return ,$out }
   try {
-    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) { return $script:lastDraftAtts }
+    if ([AgyBridgeWin32]::IsIconic($script:cachedHwnd)) { return ,$script:lastDraftAtts }
     $mr = $script:msgInput.Current.BoundingRectangle
-    if ($mr.Width -le 0 -or $mr.Height -le 0) { return $out }
+    if ($mr.Width -le 0 -or $mr.Height -le 0) { return ,$out }
     $boxLeft = $mr.Left - 14
     $boxRight = $mr.Right + 14
     $boxTop = $mr.Top - 96
@@ -436,7 +436,7 @@ function Read-ComposerDraftAttachments {
       $sig = "btn:" + (($removeBtns | ForEach-Object { "$($_.x):$($_.name)" }) -join "|")
     }
     if ($sig -eq $script:lastDraftAttSig) {
-      return $script:lastDraftAtts
+      return ,$script:lastDraftAtts
     }
     $script:lastDraftAttSig = $sig
 
@@ -468,9 +468,9 @@ function Read-ComposerDraftAttachments {
       }
     }
     $script:lastDraftAtts = $out
-    return $out
+    return ,$out
   } catch {
-    return $script:lastDraftAtts
+    return ,$script:lastDraftAtts
   }
 }
 
@@ -499,7 +499,11 @@ function Remove-DraftAttachmentInComposer([int]$index = 0) {
       }
     }
     $sorted = $removeBtns | Sort-Object -Property x
-    if ($sorted.Count -eq 0) { return @{ ok = $false; error = "remove_button_not_found" } }
+    if ($sorted.Count -eq 0) {
+      $script:lastDraftAttSig = ""
+      $script:lastDraftAtts = @()
+      return @{ ok = $false; error = "remove_button_not_found"; clearedStale = $true }
+    }
     if ($index -lt 0) {
       # Clear all
       foreach ($it in ($sorted | Sort-Object -Property x -Descending)) {
@@ -710,7 +714,7 @@ function Read-PcUiSnapshot([bool]$includeSidebar = $false) {
     draftCursorStart = $draftCursorStart
     draftCursorEnd = $draftCursorEnd
     draftChips = $draftChips
-    draftAttachments = $draftAtts
+    draftAttachments = if ($null -eq $draftAtts) { @() } else { @($draftAtts) }
     modelText = $modelText
     permissionText = $permText
     conversationTitle = $convTitle

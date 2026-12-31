@@ -124,9 +124,14 @@ fun AntigravityControlRoot(
     var showDevicesSheet by remember { mutableStateOf(false) }
     var showViewOptionsSheet by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var lastAutoPromptedTag by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(updateState.status) {
+    LaunchedEffect(updateState.status, updateState.latestRelease?.tagName) {
+        val rel = updateState.latestRelease
         if (updateState.status == UpdateStatus.NEEDS_INSTALL_PERMISSION) {
+            showUpdateDialog = true
+        } else if (updateState.status == UpdateStatus.UPDATE_AVAILABLE && rel != null && rel.tagName != lastAutoPromptedTag) {
+            lastAutoPromptedTag = rel.tagName
             showUpdateDialog = true
         }
     }
@@ -352,7 +357,8 @@ fun AntigravityControlRoot(
                                     ui,
                                     settings
                                 ),
-                                onRetryFailedSend = { viewModel.retryLastFailedSend() }
+                                onRetryFailedSend = { viewModel.retryLastFailedSend() },
+                                showComposer = false
                             )
                         }
 

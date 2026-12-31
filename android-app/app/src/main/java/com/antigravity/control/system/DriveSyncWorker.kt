@@ -57,6 +57,18 @@ class DriveSyncWorker(
             }
             runCatching {
                 app.appUpdateManager.cleanupObsoleteApkCache(com.antigravity.control.BuildConfig.VERSION_NAME)
+                if (s.githubRepo.isNotBlank()) {
+                    val latest = app.appUpdateManager.fetchLatestRelease(s.githubRepo, s.githubToken)
+                    if (latest != null && AppUpdateManager.isNewerVersion(latest.versionName, com.antigravity.control.BuildConfig.VERSION_NAME)) {
+                        NotificationHelper.notifyUpdateAvailable(
+                            context = applicationContext,
+                            versionName = latest.versionName,
+                            tagName = latest.tagName,
+                            title = latest.title,
+                            changelog = latest.changelog
+                        )
+                    }
+                }
                 if (s.cloudFirstMinimalStorage) {
                     app.workspaceStorage.enforceCacheBudget(s.maxLocalCacheMb)
                 }

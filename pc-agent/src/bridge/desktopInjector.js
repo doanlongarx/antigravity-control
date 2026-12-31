@@ -211,7 +211,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1292.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1293.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -401,8 +401,15 @@ export class AntigravityDesktopInjector extends EventEmitter {
         });
       }
 
-      if (Array.isArray(msg.draftAttachments)) {
-        const cleanAtts = msg.draftAttachments
+      // NOTE: PowerShell 5.1 unrolls empty @() into null / {} unless wrapped with comma operator.
+      // Treat null or empty plain object as empty [] so removed attachments ALWAYS clear!
+      const rawAtts = msg.draftAttachments;
+      const hasAttField = Object.prototype.hasOwnProperty.call(msg, 'draftAttachments');
+      const normalizedAtts = Array.isArray(rawAtts)
+        ? rawAtts
+        : (hasAttField && (rawAtts == null || (typeof rawAtts === 'object' && Object.keys(rawAtts).length === 0)) ? [] : null);
+      if (normalizedAtts !== null || isSubmitClear) {
+        const cleanAtts = (normalizedAtts || [])
           .filter((a) => a && a.name)
           .map((a, idx) => ({
             id: String(a.id || `pc-att-${idx}`),
@@ -613,7 +620,16 @@ export class AntigravityDesktopInjector extends EventEmitter {
 
   async removeDraftAttachmentFromNative(index = 0) {
     if (!this.isDirectInjectEnabled() || process.platform !== 'win32') return { ok: false, error: 'not_win32' };
-    return this.sendWorkerOp({ op: 'remove_draft_attachment', index: Number(index) }, 5000);
+    const res = await this.sendWorkerOp({ op: 'remove_draft_attachment', index: Number(index) }, 5000);
+    // If no remove button exists in the composer anymore, purge stale zombie attachment cache and sync [] to all clients
+    if (res?.error === 'remove_button_not_found' || res?.clearedStale) {
+      if (this.lastDraftAttachments.length > 0) {
+        this.lastDraftAttachments = [];
+        this.lastDraftAttachmentsSig = '';
+        this.emit('pcDraftAttachmentsChanged', []);
+      }
+    }
+    return res;
   }
 
   async invokeQueuedMessageAction(action = 'delete', index = 0, text = '') {

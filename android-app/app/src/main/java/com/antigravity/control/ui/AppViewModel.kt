@@ -2918,6 +2918,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 message = "Có phiên bản mới ${release.tagName} (hiện tại v${BuildConfig.VERSION_NAME})"
                             )
                         }
+                        NotificationHelper.notifyUpdateAvailable(
+                            context = app,
+                            versionName = release.versionName,
+                            tagName = release.tagName,
+                            title = release.title,
+                            changelog = release.changelog,
+                            force = !silent
+                        )
                         if (!silent) showMessage("Có phiên bản mới ${release.tagName}!")
                     } else {
                         _updateState.update {
