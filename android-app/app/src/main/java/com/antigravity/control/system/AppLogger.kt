@@ -73,10 +73,15 @@ object AppLogger {
         logsDir = dir
         crashFile = File(dir, "last_crash.txt")
 
-        // Reload previous crash trace immediately if app crashed last session
+        // Reload previous crash trace only if it belongs to the current app versionCode; auto-clean stale crashes from older versions
         val prevCrash = runCatching { crashFile?.takeIf { it.exists() }?.readText(Charsets.UTF_8) }.getOrNull()
         if (!prevCrash.isNullOrBlank()) {
-            log("CRASH", "CrashReport", "Phát hiện lỗi crash từ phiên trước:\n${prevCrash.take(4000)}")
+            val currentVerMarker = "(${BuildConfig.VERSION_CODE})"
+            if (prevCrash.contains(currentVerMarker)) {
+                log("CRASH", "CrashReport", "Phát hiện lỗi crash từ phiên trước:\n${prevCrash.take(4000)}")
+            } else {
+                runCatching { crashFile?.delete() }
+            }
         }
         info("App", "Khởi động Antigravity Control v${BuildConfig.VERSION_NAME} (API ${Build.VERSION.SDK_INT} · ${Build.MANUFACTURER} ${Build.MODEL})")
         installCrashHandler()

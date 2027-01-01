@@ -903,20 +903,55 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
       Start-Sleep -Milliseconds 50
       $pasteMatched = $true
     } else {
+      $waitMs = if ($text.Length -gt 2000) { 1400 } elseif ($text.Length -gt 400) { 750 } else { 450 }
+      $minMatchLen = [Math]::Max(1, [int]($text.Length * 0.92))
       [System.Windows.Forms.Clipboard]::SetText($text)
-      Start-Sleep -Milliseconds 50
+      Start-Sleep -Milliseconds 55
       [System.Windows.Forms.SendKeys]::SendWait("^v")
-      # Electron/Chromium reads clipboard asynchronously after Ctrl+V — wait up to 450ms for text to stick BEFORE restoring previous clipboard!
-      $waitDeadline = (Get-NowMs) + 450
+      # Electron/Chromium reads clipboard asynchronously after Ctrl+V — wait until text sticks BEFORE restoring previous clipboard!
+      $waitDeadline = (Get-NowMs) + $waitMs
       while ((Get-NowMs) -lt $waitDeadline) {
-        Start-Sleep -Milliseconds 35
+        Start-Sleep -Milliseconds 40
         try {
           $vpNow = $null
           if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpNow)) {
             $valNow = [string]$vpNow.Current.Value
-            if ($valNow.Trim().Length -gt 0 -and ($valNow -eq $text -or $valNow.Length -ge [int]($text.Length * 0.7))) {
+            if ($valNow.Trim().Length -gt 0 -and ($valNow -eq $text -or $valNow.Length -ge $minMatchLen)) {
               $pasteMatched = $true
               break
+            }
+          }
+        } catch {}
+      }
+      # Second-pass paste: click exact center of Message input if first Ctrl+V left composer empty ("\n")
+      if (-not $pasteMatched) {
+        try {
+          if ($fgOk) {
+            $mrMid = $script:msgInput.Current.BoundingRectangle
+            if ($mrMid.Width -gt 40 -and $mrMid.Height -gt 16 -and -not $script:msgInput.Current.IsOffscreen) {
+              $mx = [int][Math]::Round($mrMid.Left + $mrMid.Width / 2.0)
+              $my = [int][Math]::Round($mrMid.Top + $mrMid.Height / 2.0)
+              [AgyBridgeWin32]::ClickAt($mx, $my, $true)
+            }
+          }
+          try { $script:msgInput.SetFocus() } catch {}
+          Start-Sleep -Milliseconds 70
+          [System.Windows.Forms.Clipboard]::SetText($text)
+          Start-Sleep -Milliseconds 45
+          [System.Windows.Forms.SendKeys]::SendWait("^a")
+          Start-Sleep -Milliseconds 30
+          [System.Windows.Forms.SendKeys]::SendWait("^v")
+          $waitDeadline2 = (Get-NowMs) + $waitMs
+          while ((Get-NowMs) -lt $waitDeadline2) {
+            Start-Sleep -Milliseconds 40
+            $vpNow2 = $null
+            if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpNow2)) {
+              $valNow2 = [string]$vpNow2.Current.Value
+              if ($valNow2.Trim().Length -gt 0 -and ($valNow2 -eq $text -or $valNow2.Length -ge $minMatchLen)) {
+                $pasteMatched = $true
+                $usedMethod = "uia_center_paste"
+                break
+              }
             }
           }
         } catch {}
@@ -934,6 +969,25 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
             if ($valChk.Trim() -eq $text.Trim()) {
               $pasteMatched = $true
               $usedMethod = "uia_focus_sendkeys"
+            }
+          }
+        } catch {}
+      }
+      # Last-resort fallback for medium/long text when Ctrl+V still left composer empty: ValuePattern.SetValue + space/backspace nudge to flush ProseMirror JS state!
+      if (-not $pasteMatched) {
+        try {
+          $vpFb = $null
+          if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpFb) -and -not $vpFb.Current.IsReadOnly) {
+            $vpFb.SetValue($text)
+            Start-Sleep -Milliseconds 90
+            try { $script:msgInput.SetFocus() } catch {}
+            Start-Sleep -Milliseconds 35
+            [System.Windows.Forms.SendKeys]::SendWait("{END} {BACKSPACE}")
+            Start-Sleep -Milliseconds 90
+            $valFb = [string]$vpFb.Current.Value
+            if ($valFb.Trim().Length -gt 0 -and ($valFb -eq $text -or $valFb.Length -ge $minMatchLen)) {
+              $pasteMatched = $true
+              $usedMethod = "uia_vp_nudge"
             }
           }
         } catch {}
@@ -1103,18 +1157,23 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
   if ($verifyExact -and $effectiveText.Trim().Length -gt 0 -and -not $alreadyMatches) {
     $verified = $false
     $lastState = $null
-    for ($attempt = 0; $attempt -lt 8; $attempt++) {
+    $prevActualLen = -1
+    $maxAttempts = if ($effectiveText.Length -gt 2000) { 12 } else { 8 }
+    for ($attempt = 0; $attempt -lt $maxAttempts; $attempt++) {
       if ($attempt -eq 0) { Start-Sleep -Milliseconds 90 }
       $lastState = Read-MessageInputState
       if (Test-PromptMatchesComposer $effectiveText $lastState) {
         $verified = $true
         break
       }
-      if ($attempt -eq 2 -or $attempt -eq 5) {
+      $curActualLen = if ($null -ne $lastState -and $null -ne $lastState.text) { ([string]$lastState.text).Length } else { 0 }
+      $stillGrowing = ($prevActualLen -ge 0 -and $curActualLen -gt $prevActualLen)
+      $prevActualLen = $curActualLen
+      if (-not $stillGrowing -and ($attempt -eq 2 -or $attempt -eq 5 -or $attempt -eq 8)) {
         # Retry write with fresh handles & confirmed foreground clipboard paste
         $lastSetRes = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -ge 5)
       }
-      Start-Sleep -Milliseconds 140
+      Start-Sleep -Milliseconds $(if ($effectiveText.Length -gt 2000) { 200 } else { 140 })
     }
     if (-not $verified) {
       $actualStr = if ($null -ne $lastState -and $null -ne $lastState.text) { [string]$lastState.text } else { "" }

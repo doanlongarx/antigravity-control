@@ -211,7 +211,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1298.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1299.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -238,6 +238,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
           if (!line) continue;
           try {
             const msg = JSON.parse(line);
+            this.consecutiveWorkerTimeouts = 0;
             this.handleWorkerMessage(msg);
           } catch {
             // ignore non-JSON debug line
@@ -545,6 +546,30 @@ export class AntigravityDesktopInjector extends EventEmitter {
     }
   }
 
+  restartStuckWorker(reason = 'worker_timeout') {
+    if (this.disposed || process.platform !== 'win32') return;
+    log.warn(`Worker UIA bị treo (${reason}) — tự khởi động lại cầu nối UIA…`);
+    this.consecutiveWorkerTimeouts = 0;
+    const oldProc = this.proc;
+    this.proc = null;
+    this.ready = false;
+    for (const [id, entry] of this.pendingReplies.entries()) {
+      clearTimeout(entry.timer);
+      entry.resolve({ ok: false, error: 'worker_restarted' });
+      this.pendingReplies.delete(id);
+    }
+    try {
+      oldProc?.kill();
+    } catch {
+      // ignore
+    }
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    this.spawnWorker();
+  }
+
   sendWorkerOp(opObj, timeoutMs = 8000) {
     if (!this.proc || !this.proc.stdin?.writable) {
       if (!this.disposed && process.platform === 'win32') this.spawnWorker();
@@ -554,7 +579,11 @@ export class AntigravityDesktopInjector extends EventEmitter {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingReplies.delete(reqId);
+        this.consecutiveWorkerTimeouts = (this.consecutiveWorkerTimeouts || 0) + 1;
         resolve({ ok: false, error: 'worker_timeout' });
+        if (this.consecutiveWorkerTimeouts >= 2 || opObj?.op === 'submit_prompt') {
+          this.restartStuckWorker(`timeout:${opObj?.op || 'op'}`);
+        }
       }, timeoutMs);
       this.pendingReplies.set(reqId, { resolve, timer });
       try {
