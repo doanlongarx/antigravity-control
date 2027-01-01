@@ -430,6 +430,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     liveMirrorSocket = null
                     liveMirrorPcId = null
                     liveMirrorReceivedOverLan = false
+                    // Clear stale running timer & schedule immediate health/reconnect check so UI never stays frozen on old "Đang thực thi..."
+                    _ui.update { it.copy(liveTimerState = LiveTimerState()) }
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(1500L)
+                        if (liveMirrorSocket == null) {
+                            refreshPcHealth()
+                        }
+                    }
                 }
             }
         )
@@ -749,12 +757,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val ws = liveMirrorSocket
         if (ws != null) {
-            ws.send(app.desktopBridgeClient.buildReviewChangesActionWsPayload(action, projectName))
-            if (clearLocalImmediately) {
-                _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges(), currentDiffs = emptyList()) }
+            val sent = ws.send(app.desktopBridgeClient.buildReviewChangesActionWsPayload(action, projectName))
+            if (sent) {
+                if (clearLocalImmediately) {
+                    _ui.update { it.copy(pendingReviewChanges = PendingReviewChanges(), currentDiffs = emptyList()) }
+                }
+                showMessage(if (action == "accept_all") "Đã gửi Accept all trực tiếp lên Antigravity zin!" else "Đã gửi Reject all lên Antigravity zin!")
+                return
+            } else {
+                // Socket already dead/closing — drop stale reference and fall through to DUO / refresh!
+                liveMirrorSocket = null
+                liveMirrorPcId = null
+                liveMirrorReceivedOverLan = false
+                refreshPcHealth()
             }
-            showMessage(if (action == "accept_all") "Đã gửi Accept all trực tiếp lên Antigravity zin!" else "Đã gửi Reject all lên Antigravity zin!")
-            return
         }
         val onlineDuoPc = settings.value.pairedComputers.firstOrNull { it.isOnline && it.isDuoRelayActive }
         if (onlineDuoPc != null) {
@@ -774,7 +790,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (res != null && res["ok"]?.jsonPrimitive?.content == "true") {
                     showMessage(if (action == "accept_all") "Đã gửi Accept all qua DUO Internet Relay!" else "Đã gửi Reject all qua DUO Internet Relay!")
                 } else {
-                    showMessage("Không tìm thấy nút ${if (action == "accept_all") "Accept all" else "Reject all"} trên Antigravity zin.")
+                    if (isResolveAll) {
+                        // Dismiss stale Accept all / Reject all panel when Antigravity zin already cleared it or PC disconnected!
+                        finalizeClearReviewDock()
+                    }
+                    val reason = runCatching { res?.get("error")?.jsonPrimitive?.content }.getOrNull().orEmpty()
+                    val label = if (action == "accept_all") "Accept all" else "Reject all"
+                    showMessage(
+                        when {
+                            res == null -> "Mất kết nối tới PC — đã ẩn bảng $label cũ và đang kiểm tra lại kết nối…"
+                            reason.contains("not_found", ignoreCase = true) -> "Antigravity zin đã xử lý xong (không còn nút $label) — đã đồng bộ!"
+                            else -> "Không tìm thấy nút $label trên Antigravity zin — đã đóng bảng chờ."
+                        }
+                    )
+                    if (res == null) refreshPcHealth()
                 }
             }
             return
