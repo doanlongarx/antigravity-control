@@ -354,6 +354,9 @@ async function initEngine() {
       updateTrayIconAndMenu();
       notifyRendererState();
     },
+    onAccountSwitched: () => {
+      desktopInjector?.triggerDismissOnboarding?.().catch(() => {});
+    },
     log: pushLog,
   });
 

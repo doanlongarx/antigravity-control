@@ -51,11 +51,12 @@ function execAgy(agyExe, args, timeoutMs = 15_000) {
  * - Optional backward-compatible listeners on 127.0.0.1:47821 (Chrome/CocCoc extension) & 0.0.0.0:47822 (Android Quota LAN)
  */
 class StandaloneQuotaRunner {
-  constructor({ quotaStore, config, domScript, onUpdated, log }) {
+  constructor({ quotaStore, config, domScript, onUpdated, onAccountSwitched, log }) {
     this.quotaStore = quotaStore;
     this.config = config;
     this.domScript = domScript;
     this.onUpdated = onUpdated;
+    this.onAccountSwitched = onAccountSwitched || null;
     this.log = log || (() => {});
     this.isRefreshing = false;
     this.isActivePolling = false;
@@ -65,6 +66,7 @@ class StandaloneQuotaRunner {
     this.activePollTimer = null;
     this.soonRefreshTimer = null;
     this.lastActiveSignature = '';
+    this.lastActiveRefreshAtMs = 0;
     this.lastExpiredRefreshAt = new Map();
     this.remoteLoginSession = null;
     this.legacyServers = [];
@@ -269,7 +271,8 @@ class StandaloneQuotaRunner {
           needsRelogin: false,
         });
         await execAgy(agyExe, ['server', 'restart'], 10_000).catch(() => {});
-        this._autoClickOnboardingContinue().catch(() => {});
+        this.onAccountSwitched?.(cleanVerified);
+        this._autoClickOnboardingContinue(90_000).catch(() => {});
         await this.quotaStore.refreshFromAgyCli(agyExe);
         this.onUpdated?.();
 
@@ -415,12 +418,14 @@ class StandaloneQuotaRunner {
    * Debounced immediate active-account refresh (called when Antigravity zin executes a step,
    * completes a turn, or when the user opens the Tray Quota popup).
    */
-  requestActiveRefreshSoon(delayMs = 1200) {
+  requestActiveRefreshSoon(delayMs = 2500) {
     if (this.soonRefreshTimer) return;
+    const elapsed = Date.now() - (this.lastActiveRefreshAtMs || 0);
+    if (elapsed < 10_000) return;
     this.soonRefreshTimer = setTimeout(() => {
       this.soonRefreshTimer = null;
       this.refreshActiveOnly().catch(() => {});
-    }, Math.max(250, delayMs));
+    }, Math.max(1000, delayMs));
   }
 
   /**
@@ -431,6 +436,7 @@ class StandaloneQuotaRunner {
   async refreshActiveOnly({ forceBroadcast = false } = {}) {
     if (this.isSwitching || this.isRefreshing || this.isActivePolling) return null;
     this.isActivePolling = true;
+    this.lastActiveRefreshAtMs = Date.now();
     try {
       const agyExe = resolveAgyExe(this.config.bridge?.agyPath || 'agy');
       const prevEmail = String(this.quotaStore.data.activeAccountEmail || '').toLowerCase();
@@ -463,8 +469,8 @@ class StandaloneQuotaRunner {
       this.refreshAll();
     }, intervalMs);
 
-    // Real-time 5-second active-account ("Đang dùng") quota stream!
-    // Fetches live W%, 5h%, resetIso & active email instantaneously without needing manual Refresh!
+    // Real-time 20-second active-account ("Đang dùng") quota stream (prevents agy.exe CPU/IPC storm!).
+    // Fetches live W%, 5h%, resetIso & active email without hammering the CLI hub every 5s.
     this.activePollTimer = setInterval(async () => {
       if (this.isSwitching || this.isRefreshing) return;
       await this.refreshActiveOnly();
@@ -485,7 +491,7 @@ class StandaloneQuotaRunner {
           if (ok) this.onUpdated?.();
         }).catch(() => {});
       }
-    }, 5_000);
+    }, 20_000);
 
     // Initial live CLI active-account + quota refresh right after boot
     setTimeout(() => {
@@ -764,7 +770,8 @@ class StandaloneQuotaRunner {
         needsRelogin: false,
       });
       await execAgy(agyExe, ['server', 'restart'], 10_000).catch(() => {});
-      this._autoClickOnboardingContinue().catch(() => {});
+      this.onAccountSwitched?.(cleanVerified);
+      this._autoClickOnboardingContinue(90_000).catch(() => {});
       await this.quotaStore.refreshFromAgyCli(agyExe);
       this.onUpdated?.();
       this.log('INFO', 'RemoteSwitch', `✓ Đổi tài khoản từ xa thành công sang ${cleanVerified}!`);
@@ -786,55 +793,125 @@ class StandaloneQuotaRunner {
   /**
    * Automatically clicks the "Continue" button on Antigravity's
    * "Before you get started" dialog after switching accounts.
+   * Per-Monitor DPI-aware so physical UIA coords match SetCursorPos 1:1 on 125%/150%/200% scaling!
    */
-  _autoClickOnboardingContinue(timeoutMs = 25_000) {
+  _autoClickOnboardingContinue(timeoutMs = 90_000) {
     return new Promise((resolve) => {
       const psScript = `
 $ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public static class WinClick {
+public static class WinClickOb {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  public static void EnableDpi() {
+    try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); }
+    catch { try { SetProcessDPIAware(); } catch {} }
+  }
+  public static void ClickAt(int x, int y) {
+    POINT prev = new POINT(); GetCursorPos(out prev);
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(40);
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(35);
+    mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(25);
+    SetCursorPos(prev.X, prev.Y);
+  }
 }
 "@
+[WinClickOb]::EnableDpi()
+function Find-Ob($w) {
+  $wr = $w.Current.BoundingRectangle
+  if ($wr.Width -lt 200 -or $wr.Height -lt 200) { return $null }
+  $hc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Before you get started')
+  $hs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $hc)
+  $vh = $null; $hr = [System.Windows.Rect]::Empty
+  foreach ($h in $hs) {
+    if ($h.Current.IsOffscreen) { continue }
+    $r = $h.Current.BoundingRectangle
+    if ($r.Width -lt 40 -or $r.Top -lt ($wr.Top - 5) -or $r.Bottom -gt ($wr.Bottom + 5)) { continue }
+    $vh = $h; $hr = $r; break
+  }
+  if ($null -eq $vh) { return $null }
+  $okMarker = $false
+  foreach ($mn in @('A few things to know and two settings to review.', 'Customize your setup', 'Know the security risks', 'Verify agent actions', 'Help us improve Antigravity')) {
+    $mc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $mn)
+    foreach ($m in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $mc)) {
+      if ($m.Current.IsOffscreen) { continue }
+      $mr = $m.Current.BoundingRectangle
+      if ($mr.Top -gt ($hr.Top + 10) -and $mr.Top -lt ($hr.Top + 720) -and [Math]::Abs($mr.Left - $hr.Left) -lt 220) { $okMarker = $true; break }
+    }
+    if ($okMarker) { break }
+  }
+  if (-not $okMarker) { return $null }
+  $bt = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  $bn = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Continue')
+  $bc = New-Object System.Windows.Automation.AndCondition($bt, $bn)
+  $btn = $null
+  foreach ($b in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bc)) {
+    if ($b.Current.IsOffscreen -or -not $b.Current.IsEnabled) { continue }
+    $br = $b.Current.BoundingRectangle
+    if ($br.Top -gt ($hr.Top + 150) -and $br.Top -lt ($hr.Top + 980) -and $br.Left -ge ($hr.Left - 80) -and $br.Left -lt ($hr.Left + 1000)) { $btn = $b; break }
+  }
+  if ($null -eq $btn) {
+    $wk = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    foreach ($el in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bn)) {
+      if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+      $er = $el.Current.BoundingRectangle
+      if ($er.Top -le ($hr.Top + 150) -or $er.Top -ge ($hr.Top + 980)) { continue }
+      $cand = $el; $p = $wk.GetParent($el)
+      for ($d = 0; $d -lt 3 -and $null -ne $p; $d++) {
+        if ($p.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { $cand = $p; break }
+        $p = $wk.GetParent($p)
+      }
+      $btn = $cand; break
+    }
+  }
+  if ($null -eq $btn) { return $null }
+  return @{ btn = $btn; hwnd = [IntPtr]$w.Current.NativeWindowHandle }
+}
 $deadline = (Get-Date).AddMilliseconds(${timeoutMs})
 while ((Get-Date) -lt $deadline) {
+  $pids = @{}
+  Get-Process | Where-Object { $_.ProcessName -match '^Antigravity( IDE)?$' } | ForEach-Object { $pids[[int]$_.Id] = $true }
   $root = [System.Windows.Automation.AutomationElement]::RootElement
   $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
   foreach ($w in $wins) {
-    $title = $w.Current.Name
-    if ($title -notmatch 'Antigravity') { continue }
-    $markerCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Before you get started')
-    $marker = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $markerCond)
-    if ($null -eq $marker) { continue }
-    $btnType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $btnName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Continue')
-    $btnCond = New-Object System.Windows.Automation.AndCondition($btnType, $btnName)
-    $btn = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-    if ($null -ne $btn) {
-      $inv = $null
-      if ($btn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-        $inv.Invoke()
-        Write-Output 'CLICKED_INVOKE'
-        exit 0
-      }
-      $r = $btn.Current.BoundingRectangle
-      if ($r.Width -gt 0 -and $r.Height -gt 0) {
-        $cx = [int]($r.Left + $r.Width / 2)
-        $cy = [int]($r.Top + $r.Height / 2)
-        [WinClick]::SetCursorPos($cx, $cy) | Out-Null
-        Start-Sleep -Milliseconds 60
-        [WinClick]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        [WinClick]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        Write-Output 'CLICKED_MOUSE'
-        exit 0
-      }
+    $wp = 0; try { $wp = [int]$w.Current.ProcessId } catch { continue }
+    if (-not $pids.ContainsKey($wp)) { continue }
+    $ob = Find-Ob $w
+    if ($null -eq $ob) { continue }
+    $btn = $ob.btn; $hwnd = $ob.hwnd
+    $inv = $null
+    if ($btn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+      $inv.Invoke(); Start-Sleep -Milliseconds 350
+      if ($null -eq (Find-Ob $w)) { Write-Output 'CLICKED_INVOKE'; exit 0 }
     }
+    if ($hwnd -ne [IntPtr]::Zero) {
+      if ([WinClickOb]::IsIconic($hwnd)) { [WinClickOb]::ShowWindowAsync($hwnd, 9) | Out-Null; Start-Sleep -Milliseconds 180 }
+      [WinClickOb]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 140
+    }
+    $r = $btn.Current.BoundingRectangle
+    if ($r.Width -gt 0 -and $r.Height -gt 0) {
+      [WinClickOb]::ClickAt([int][Math]::Round($r.Left + $r.Width / 2), [int][Math]::Round($r.Top + $r.Height / 2))
+      Start-Sleep -Milliseconds 380
+      if ($null -eq (Find-Ob $w)) { Write-Output 'CLICKED_MOUSE'; exit 0 }
+    }
+    try {
+      $btn.SetFocus(); Start-Sleep -Milliseconds 80
+      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      Start-Sleep -Milliseconds 380
+      if ($null -eq (Find-Ob $w)) { Write-Output 'CLICKED_ENTER'; exit 0 }
+    } catch {}
   }
-  Start-Sleep -Milliseconds 600
+  Start-Sleep -Milliseconds 800
 }
 Write-Output 'NOT_FOUND'
 `;

@@ -1,4 +1,4 @@
-﻿# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
+# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
 # Communicates via UTF-8 NDJSON on stdin (commands from Node) and stdout (live PC events + command replies).
 
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -24,6 +24,19 @@ public class AgyBridgeWin32 {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+
+  public static void EnablePerMonitorDpi() {
+    try {
+      // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+        SetProcessDPIAware();
+      }
+    } catch {
+      try { SetProcessDPIAware(); } catch {}
+    }
+  }
 
   [StructLayout(LayoutKind.Sequential)]
   public struct POINT { public int X; public int Y; }
@@ -137,7 +150,30 @@ function Refresh-AgentHandles([bool]$force = $false) {
         [System.Windows.Automation.AutomationElement]::NameProperty,
         "Message input"
       )
-      $script:msgInput = $script:agentDoc.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $inpCond)
+      $allInp = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $inpCond)
+      $bestInp = $null
+      $bestScore = -1
+      foreach ($cand in $allInp) {
+        try {
+          $ct = $cand.Current.ControlType
+          $vpTest = $null
+          $hasVp = $cand.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpTest)
+          if (-not $hasVp -and $ct -ne [System.Windows.Automation.ControlType]::ComboBox -and $ct -ne [System.Windows.Automation.ControlType]::Edit) {
+            continue
+          }
+          $r = $cand.Current.BoundingRectangle
+          $score = 0
+          if ($ct -eq [System.Windows.Automation.ControlType]::ComboBox -or $ct -eq [System.Windows.Automation.ControlType]::Edit) { $score += 1000 }
+          if ($hasVp) { $score += 500 }
+          if (-not $cand.Current.IsOffscreen) { $score += 200 }
+          if ($r.Width -gt 120 -and $r.Height -ge 20) { $score += 100 }
+          if ($score -gt $bestScore) {
+            $bestScore = $score
+            $bestInp = $cand
+          }
+        } catch {}
+      }
+      $script:msgInput = $bestInp
     } else {
       $script:msgInput = $null
     }
@@ -803,14 +839,18 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
       if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
         if (-not $vp.Current.IsReadOnly) {
           $vp.SetValue($text)
-          Start-Sleep -Milliseconds 10
-          $verify = [string]$vp.Current.Value
-          if ($verify -eq $text) {
-            if ($cursorStart -ge 0) {
-              $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
-              $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+          # Poll up to 140ms so Chromium/ProseMirror commits short inputs like "Ok" before verification
+          $vpDeadline = (Get-NowMs) + 140
+          while ((Get-NowMs) -lt $vpDeadline) {
+            $verify = [string]$vp.Current.Value
+            if ($verify -eq $text) {
+              if ($cursorStart -ge 0) {
+                $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
+                $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
+              }
+              return @{ ok = $true; method = "uia_value_pattern" }
             }
-            return @{ ok = $true; method = "uia_value_pattern" }
+            Start-Sleep -Milliseconds 20
           }
         }
       }
@@ -834,8 +874,19 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
       [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
     }
     $fgOk = ([AgyBridgeWin32]::GetForegroundWindow() -eq $script:cachedHwnd)
+    # ProseMirror contenteditable inside Electron often ignores SetFocus() when empty ("\n") until clicked inside!
     try { $script:msgInput.SetFocus() } catch {}
-    Start-Sleep -Milliseconds $(if ($fgOk) { 65 } else { 110 })
+    if ($fgOk -and $text.Length -gt 0) {
+      try {
+        $mrClick = $script:msgInput.Current.BoundingRectangle
+        if ($mrClick.Width -gt 40 -and $mrClick.Height -gt 16 -and -not $script:msgInput.Current.IsOffscreen) {
+          $cx = [int][Math]::Round($mrClick.Left + [Math]::Min(80.0, $mrClick.Width / 2.0))
+          $cy = [int][Math]::Round($mrClick.Top + $mrClick.Height / 2.0)
+          [AgyBridgeWin32]::ClickAt($cx, $cy, $true)
+        }
+      } catch {}
+    }
+    Start-Sleep -Milliseconds $(if ($fgOk) { 55 } else { 110 })
 
     $prevClip = $null
     try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
@@ -1025,19 +1076,21 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
     $verified = $false
     $lastState = $null
     for ($attempt = 0; $attempt -lt 8; $attempt++) {
+      if ($attempt -eq 0) { Start-Sleep -Milliseconds 90 }
       $lastState = Read-MessageInputState
       if (Test-PromptMatchesComposer $effectiveText $lastState) {
         $verified = $true
         break
       }
-      if ($attempt -eq 1 -or $attempt -eq 4 -or $attempt -eq 6) {
+      if ($attempt -eq 2 -or $attempt -eq 5) {
         # Retry write with fresh handles & confirmed foreground clipboard paste
-        $null = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -ge 4)
+        $null = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -ge 5)
       }
-      Start-Sleep -Milliseconds 160
+      Start-Sleep -Milliseconds 140
     }
     if (-not $verified) {
-      $actualLen = if ($null -ne $lastState -and $null -ne $lastState.text) { ([string]$lastState.text).Length } else { 0 }
+      $actualStr = if ($null -ne $lastState -and $null -ne $lastState.text) { [string]$lastState.text } else { "" }
+      $actualLen = $actualStr.Length
       $fgNow = ([AgyBridgeWin32]::GetForegroundWindow() -eq $script:cachedHwnd)
       return @{
         ok = $false
@@ -1045,6 +1098,7 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
         error = "verify_mismatch"
         expectedLength = $effectiveText.Length
         actualLength = $actualLen
+        actualPreview = $actualStr.Substring(0, [Math]::Min(40, $actualLen))
         fgOk = $fgNow
         attachedCount = $attachedCount
       }
@@ -1067,6 +1121,7 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
     Start-Sleep -Milliseconds 55
 
     $invokeSend = {
+      param([bool]$preferMouseClick = $false)
       $clicked = $false
       try {
         $btnCond = New-Object System.Windows.Automation.PropertyCondition(
@@ -1076,10 +1131,20 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
         $btns = $script:agentDoc.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
         foreach ($b in $btns) {
           $nm = [string]$b.Current.Name
-          if ($nm -match '^Send(\s|$|\()') {
-            $inv = $null
-            if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
-              $inv.Invoke()
+          if ($nm -match '^Send(\s|$|\()' -and $b.Current.IsEnabled) {
+            if (-not $preferMouseClick) {
+              $inv = $null
+              if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+                $inv.Invoke()
+                $clicked = $true
+                break
+              }
+            }
+            $br = $b.Current.BoundingRectangle
+            if ($br.Width -gt 0 -and $br.Height -gt 0 -and -not $b.Current.IsOffscreen) {
+              $cx = [int][Math]::Round($br.Left + $br.Width / 2.0)
+              $cy = [int][Math]::Round($br.Top + $br.Height / 2.0)
+              [AgyBridgeWin32]::ClickAt($cx, $cy, $true)
               $clicked = $true
               break
             }
@@ -1092,21 +1157,23 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
       return $clicked
     }
 
-    $null = & $invokeSend
+    $null = & $invokeSend $false
 
-    # Confirm composer drained/submitted (retry Send/Enter ONCE if still populated after 500ms!)
+    # Confirm composer drained/submitted (retry with physical mouse click + ENTER if still populated!)
     $cleared = $false
-    for ($c = 0; $c -lt 8; $c++) {
+    for ($c = 0; $c -lt 10; $c++) {
       Start-Sleep -Milliseconds 100
       $afterState = Read-MessageInputState
       if ($null -eq $afterState -or ([string]$afterState.text).Trim().Length -eq 0) {
         $cleared = $true
         break
       }
-      if ($c -eq 4) {
+      if ($c -eq 3) {
+        $null = & $invokeSend $true
+      } elseif ($c -eq 6) {
         try { $script:msgInput.SetFocus() } catch {}
-        Start-Sleep -Milliseconds 30
-        $null = & $invokeSend
+        Start-Sleep -Milliseconds 40
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
       }
     }
     return @{
@@ -1749,6 +1816,201 @@ function Invoke-QueuedMessageAction([string]$action, [int]$index = 0, [string]$t
   }
 }
 
+function Find-VisibleOnboardingDialog($winEl) {
+  try {
+    $wr = $winEl.Current.BoundingRectangle
+    if ($wr.Width -lt 200 -or $wr.Height -lt 200) { return $null }
+
+    $headingCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      "Before you get started"
+    )
+    $headings = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $headingCond)
+    if ($headings.Count -eq 0) { return $null }
+
+    $visibleHeading = $null
+    $hr = [System.Windows.Rect]::Empty
+    foreach ($h in $headings) {
+      if ($h.Current.IsOffscreen) { continue }
+      $r = $h.Current.BoundingRectangle
+      if ($r.Width -lt 40 -or $r.Height -lt 10) { continue }
+      if ($r.Top -lt ($wr.Top - 5) -or $r.Bottom -gt ($wr.Bottom + 5)) { continue }
+      if ($r.Left -lt ($wr.Left - 5) -or $r.Right -gt ($wr.Right + 5)) { continue }
+      $visibleHeading = $h
+      $hr = $r
+      break
+    }
+    if ($null -eq $visibleHeading) { return $null }
+
+    # Confirm a REAL modal onboarding dialog (NOT a chat message!) by requiring a distinctive visible body marker below the heading
+    $markerNames = @(
+      "A few things to know and two settings to review.",
+      "Customize your setup",
+      "Know the security risks",
+      "Verify agent actions",
+      "Help us improve Antigravity"
+    )
+    $hasMarker = $false
+    foreach ($mn in $markerNames) {
+      $mc = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty,
+        $mn
+      )
+      $ms = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $mc)
+      foreach ($m in $ms) {
+        if ($m.Current.IsOffscreen) { continue }
+        $mr = $m.Current.BoundingRectangle
+        if ($mr.Width -lt 20 -or $mr.Height -lt 8) { continue }
+        if ($mr.Top -gt ($hr.Top + 10) -and $mr.Top -lt ($hr.Top + 720) -and [Math]::Abs($mr.Left - $hr.Left) -lt 220) {
+          $hasMarker = $true
+          break
+        }
+      }
+      if ($hasMarker) { break }
+    }
+    if (-not $hasMarker) { return $null }
+
+    # Locate the visible, enabled "Continue" button strictly below the heading
+    $btnType = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $contName = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      "Continue"
+    )
+    $btnCond = New-Object System.Windows.Automation.AndCondition($btnType, $contName)
+    $btnHits = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    $targetBtn = $null
+    $bestY = -1
+    foreach ($b in $btnHits) {
+      if ($b.Current.IsOffscreen -or -not $b.Current.IsEnabled) { continue }
+      $br = $b.Current.BoundingRectangle
+      if ($br.Width -lt 30 -or $br.Height -lt 16) { continue }
+      if ($br.Top -gt ($hr.Top + 150) -and $br.Top -lt ($hr.Top + 980) -and $br.Left -ge ($hr.Left - 80) -and $br.Left -lt ($hr.Left + 1000)) {
+        if ($br.Top -gt $bestY) {
+          $bestY = $br.Top
+          $targetBtn = $b
+        }
+      }
+    }
+
+    # Fallback: "Continue" text node inside a clickable parent button/pane
+    if ($null -eq $targetBtn) {
+      $allCont = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $contName)
+      $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+      foreach ($el in $allCont) {
+        if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+        $er = $el.Current.BoundingRectangle
+        if ($er.Width -lt 20 -or $er.Height -lt 10) { continue }
+        if ($er.Top -le ($hr.Top + 150) -or $er.Top -ge ($hr.Top + 980) -or $er.Left -lt ($hr.Left - 80) -or $er.Left -ge ($hr.Left + 1000)) { continue }
+        $cand = $el
+        $p = $walker.GetParent($el)
+        for ($depth = 0; $depth -lt 3 -and $null -ne $p; $depth++) {
+          if ($p.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+            $cand = $p
+            break
+          }
+          $p = $walker.GetParent($p)
+        }
+        $targetBtn = $cand
+        break
+      }
+    }
+
+    if ($null -eq $targetBtn) { return $null }
+    return @{
+      heading = $visibleHeading
+      button = $targetBtn
+      windowTitle = [string]$winEl.Current.Name
+      hwnd = [IntPtr]$winEl.Current.NativeWindowHandle
+    }
+  } catch {
+    return $null
+  }
+}
+
+function Try-DismissOnboardingDialog {
+  try {
+    $agyPids = @{}
+    Get-Process | Where-Object { $_.ProcessName -match '^Antigravity( IDE)?$' } | ForEach-Object {
+      $agyPids[[int]$_.Id] = $true
+    }
+    if ($agyPids.Count -eq 0) { return @{ ok = $false; found = $false } }
+
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($w in $wins) {
+      $wpid = 0
+      try { $wpid = [int]$w.Current.ProcessId } catch { continue }
+      if (-not $agyPids.ContainsKey($wpid)) { continue }
+      $found = Find-VisibleOnboardingDialog $w
+      if ($null -eq $found) { continue }
+
+      $btn = $found.button
+      $hwnd = $found.hwnd
+      $wTitle = $found.windowTitle
+
+      # Tier 1: Silent UIA InvokePattern (zero focus steal)
+      try {
+        $inv = $null
+        if ($btn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+          $inv.Invoke()
+          Start-Sleep -Milliseconds 350
+          if ($null -eq (Find-VisibleOnboardingDialog $w)) {
+            return @{ ok = $true; found = $true; method = "invoke"; windowTitle = $wTitle }
+          }
+        }
+      } catch {}
+
+      # Tier 2: Foreground window + DPI-aware physical click on button center (restores cursor!)
+      try {
+        if ($hwnd -ne [IntPtr]::Zero) {
+          if ([AgyBridgeWin32]::IsIconic($hwnd)) {
+            $null = [AgyBridgeWin32]::ShowWindowAsync($hwnd, 9)
+            Start-Sleep -Milliseconds 180
+          }
+          $null = [AgyBridgeWin32]::SetForegroundWindow($hwnd)
+          Start-Sleep -Milliseconds 140
+        }
+        $br = $btn.Current.BoundingRectangle
+        if ($br.Width -gt 0 -and $br.Height -gt 0) {
+          $cx = [int][Math]::Round($br.Left + $br.Width / 2.0)
+          $cy = [int][Math]::Round($br.Top + $br.Height / 2.0)
+          [AgyBridgeWin32]::ClickAt($cx, $cy, $true)
+          Start-Sleep -Milliseconds 380
+          if ($null -eq (Find-VisibleOnboardingDialog $w)) {
+            return @{ ok = $true; found = $true; method = "mouse"; x = $cx; y = $cy; windowTitle = $wTitle }
+          }
+        }
+      } catch {}
+
+      # Tier 3: Focus button and send ENTER
+      try {
+        if ($hwnd -ne [IntPtr]::Zero) {
+          $null = [AgyBridgeWin32]::SetForegroundWindow($hwnd)
+          Start-Sleep -Milliseconds 80
+        }
+        $btn.SetFocus()
+        Start-Sleep -Milliseconds 80
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        Start-Sleep -Milliseconds 380
+        if ($null -eq (Find-VisibleOnboardingDialog $w)) {
+          return @{ ok = $true; found = $true; method = "enter"; windowTitle = $wTitle }
+        }
+      } catch {}
+
+      return @{ ok = $false; found = $true; error = "dialog_remained_after_all_click_tiers"; windowTitle = $wTitle }
+    }
+    return @{ ok = $false; found = $false }
+  } catch {
+    return @{ ok = $false; found = $false; error = $_.Exception.Message }
+  }
+}
+
+# Enable Per-Monitor DPI awareness so UIA physical BoundingRectangle matches SetCursorPos 1:1 (125%/150%/200% scaling!)
+[AgyBridgeWin32]::EnablePerMonitorDpi()
+
 # True non-blocking background C# stdin reader thread (avoids .NET 4.8 SyncTextReader blocking!)
 [AgyBridgeWin32]::StartStdinReader()
 $lastSig = ""
@@ -1756,6 +2018,8 @@ $lastDraftOnlySig = ""
 $lastSidebarSig = ""
 $lastSidebarPollMs = 0
 $lastFullPollMs = 0
+$lastOnboardingPollMs = 0
+$onboardingCooldownUntilMs = 0
 $lastInjectedDraft = $null
 $lastInjectedCursor = ""
 $lastSetDraftAtMs = 0
@@ -1870,6 +2134,18 @@ while ($running) {
           $rIdx = if ($null -ne $cmd.index) { [int]$cmd.index } else { 0 }
           $res = Remove-DraftAttachmentInComposer $rIdx
         }
+        "dismiss_onboarding" {
+          $onboardingCooldownUntilMs = 0
+          $res = Try-DismissOnboardingDialog
+          if ($res.ok -and $res.found) {
+            Emit-Json @{
+              event = "onboarding_dismissed"
+              ts = (Get-NowMs)
+              method = $res.method
+              windowTitle = $res.windowTitle
+            }
+          }
+        }
         "snapshot" {
           $snap = Read-PcUiSnapshot $true
           $res = @{ ok = $true; snapshot = $snap }
@@ -1889,6 +2165,40 @@ while ($running) {
   if (-not $running -or [AgyBridgeWin32]::Eof) { break }
 
   $now = Get-NowMs
+  # Lightweight onboarding check:
+  # - When $script:msgInput is missing (e.g. account switch / IDE restart), check every 2.0s.
+  # - Otherwise, run a single ~66ms FindFirst for the unique modal subtitle every 4.5s — zero event-loop stall!
+  $obInterval = if ($null -eq $script:msgInput) { 2000 } else { 4500 }
+  if (-not ($parsedCmds.Count -gt 0) -and $now -ge $onboardingCooldownUntilMs -and ($now - $lastOnboardingPollMs) -ge $obInterval) {
+    $lastOnboardingPollMs = $now
+    $mightHaveOb = ($null -eq $script:msgInput)
+    if (-not $mightHaveOb -and $script:agentDoc -ne $null) {
+      try {
+        $subCond = New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::NameProperty,
+          "A few things to know and two settings to review."
+        )
+        $subHit = $script:agentDoc.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $subCond)
+        if ($null -ne $subHit -and -not $subHit.Current.IsOffscreen) { $mightHaveOb = $true }
+      } catch {}
+    }
+    if ($mightHaveOb) {
+      $obRes = Try-DismissOnboardingDialog
+      if ($obRes.ok -and $obRes.found) {
+        $onboardingCooldownUntilMs = $now + 1500
+        $script:lastDocScanMs = 0
+        Emit-Json @{
+          event = "onboarding_dismissed"
+          ts = $now
+          method = $obRes.method
+          windowTitle = $obRes.windowTitle
+        }
+      } elseif ($obRes.found) {
+        $onboardingCooldownUntilMs = $now + 2500
+      }
+    }
+  }
+
   # Fast-tier draft+cursor poll (90ms, cached handle only -> ultra-responsive PC->Android typing!)
   # Heavy toolbar/extras poll (450ms) and sidebar poll (1600ms) run ONLY when stdin queue is empty so typing is never starved!
   $hasQueued = ($parsedCmds.Count -gt 0)

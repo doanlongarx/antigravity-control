@@ -211,7 +211,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1293.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1297.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -338,6 +338,11 @@ export class AntigravityDesktopInjector extends EventEmitter {
       }
       return;
     }
+    if (msg.event === 'onboarding_dismissed') {
+      log.info(`Đã tự động vượt qua bảng "Before you get started" (${msg.method || 'auto'}, ${msg.windowTitle || 'Antigravity'})`);
+      this.emit('onboardingDismissed', msg);
+      return;
+    }
     if (msg.event === 'pc_state') {
       const prevOpen = Boolean(this.lastWindow);
       this.lastWindow = msg.nativeWindowOpen
@@ -462,7 +467,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       const tsNow = Number(msg.ts || Date.now());
       const nextStartedAt = nextElapsedMs > 0 ? Math.round(tsNow - nextElapsedMs) : 0;
       if (nextElapsedText !== this.liveTimerState.liveElapsedText ||
-          Math.abs(nextStartedAt - this.liveTimerState.liveRunStartedAtMs) > 2500) {
+        Math.abs(nextStartedAt - this.liveTimerState.liveRunStartedAtMs) > 2500) {
         this.liveTimerState = {
           liveElapsedText: nextElapsedText,
           liveElapsedMs: nextElapsedMs,
@@ -602,7 +607,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       { op: 'set_draft', text: toWrite.text, cursorStart: toWrite.cursorStart, cursorEnd: toWrite.cursorEnd },
       3500
     )
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => {
         this.draftInFlight = false;
         if (this.pendingDraftPayload) {
@@ -630,6 +635,11 @@ export class AntigravityDesktopInjector extends EventEmitter {
       }
     }
     return res;
+  }
+
+  async triggerDismissOnboarding() {
+    if (!this.isDirectInjectEnabled() || process.platform !== 'win32') return { ok: false, error: 'not_win32' };
+    return this.sendWorkerOp({ op: 'dismiss_onboarding' }, 8000);
   }
 
   async invokeQueuedMessageAction(action = 'delete', index = 0, text = '') {
@@ -812,7 +822,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       !res?.ok &&
       (res?.error === 'verify_mismatch' || res?.error === 'message_input_not_found' || res?.error === 'timeout')
     ) {
-      log.warn(`Gửi lần 1 gặp lỗi tạm (${res?.error}, expected=${res?.expectedLength}, actual=${res?.actualLength}, fgOk=${res?.fgOk}) — tự thử lại lần 2…`);
+      log.warn(`Gửi lần 1 gặp lỗi tạm (${res?.error}, expected=${res?.expectedLength}, actual=${res?.actualLength}, preview=${JSON.stringify(res?.actualPreview || '')}, fgOk=${res?.fgOk}) — tự thử lại lần 2…`);
       await new Promise((r) => setTimeout(r, 320));
       res = await this.sendWorkerOp(
         { op, text: cleanPrompt, attachmentPaths: cleanAtts, verifyExact },
@@ -852,7 +862,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
     }
     const results = {};
     if ((prefs.activeConversationId || prefs.activeConversationTitle) &&
-        prefs.activeConversationTitle !== this.lastConversationTitle) {
+      prefs.activeConversationTitle !== this.lastConversationTitle) {
       results.conversation = await this.sendWorkerOp({
         op: 'select_conversation',
         conversationId: String(prefs.activeConversationId || '').replace(/^native-/, ''),
