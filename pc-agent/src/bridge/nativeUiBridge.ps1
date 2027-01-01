@@ -1,4 +1,4 @@
-# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
+﻿# Persistent Windows UI Automation 2-way Bridge for official Google Antigravity Desktop ("Antigravity zin")
 # Communicates via UTF-8 NDJSON on stdin (commands from Node) and stdout (live PC events + command replies).
 
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -91,6 +91,7 @@ $script:cachedTitle = ""
 $script:agentDoc = $null
 $script:msgInput = $null
 $script:lastDocScanMs = 0
+$script:lastDraftUsedVp = $false
 
 function Get-NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 
@@ -848,6 +849,7 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
                 $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
                 $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
               }
+              $script:lastDraftUsedVp = $true
               return @{ ok = $true; method = "uia_value_pattern" }
             }
             Start-Sleep -Milliseconds 20
@@ -881,27 +883,31 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
         $mrClick = $script:msgInput.Current.BoundingRectangle
         if ($mrClick.Width -gt 40 -and $mrClick.Height -gt 16 -and -not $script:msgInput.Current.IsOffscreen) {
           $cx = [int][Math]::Round($mrClick.Left + [Math]::Min(80.0, $mrClick.Width / 2.0))
-          $cy = [int][Math]::Round($mrClick.Top + $mrClick.Height / 2.0)
+          # Target top editable line instead of middle of a tall multiline composer
+          $cy = [int][Math]::Round($mrClick.Top + [Math]::Min(24.0, $mrClick.Height / 2.0))
           [AgyBridgeWin32]::ClickAt($cx, $cy, $true)
         }
       } catch {}
     }
-    Start-Sleep -Milliseconds $(if ($fgOk) { 55 } else { 110 })
+    Start-Sleep -Milliseconds $(if ($fgOk) { 85 } else { 130 })
 
     $prevClip = $null
     try { if ([System.Windows.Forms.Clipboard]::ContainsText()) { $prevClip = [System.Windows.Forms.Clipboard]::GetText() } } catch {}
 
+    $pasteMatched = $false
+    $usedMethod = "uia_focus_paste"
     [System.Windows.Forms.SendKeys]::SendWait("^a")
     Start-Sleep -Milliseconds 35
     if ($text.Length -eq 0) {
       [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
       Start-Sleep -Milliseconds 50
+      $pasteMatched = $true
     } else {
       [System.Windows.Forms.Clipboard]::SetText($text)
-      Start-Sleep -Milliseconds 45
+      Start-Sleep -Milliseconds 50
       [System.Windows.Forms.SendKeys]::SendWait("^v")
-      # Electron/Chromium reads clipboard asynchronously after Ctrl+V — wait 200ms (or until text appears) BEFORE restoring previous clipboard!
-      $waitDeadline = (Get-NowMs) + 260
+      # Electron/Chromium reads clipboard asynchronously after Ctrl+V — wait up to 450ms for text to stick BEFORE restoring previous clipboard!
+      $waitDeadline = (Get-NowMs) + 450
       while ((Get-NowMs) -lt $waitDeadline) {
         Start-Sleep -Milliseconds 35
         try {
@@ -909,19 +915,38 @@ function Set-ComposerText([string]$text, [bool]$allowClipboardFallback = $true, 
           if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpNow)) {
             $valNow = [string]$vpNow.Current.Value
             if ($valNow.Trim().Length -gt 0 -and ($valNow -eq $text -or $valNow.Length -ge [int]($text.Length * 0.7))) {
+              $pasteMatched = $true
               break
             }
           }
         } catch {}
       }
-      Start-Sleep -Milliseconds 40
+      # Fallback for short plain ASCII text (e.g. "O", "Ok") if Electron dropped Ctrl+V on wake-up
+      if (-not $pasteMatched -and $text.Length -le 12 -and $text -match '^[A-Za-z0-9 .,!?_-]+$') {
+        [System.Windows.Forms.SendKeys]::SendWait("^a")
+        Start-Sleep -Milliseconds 25
+        [System.Windows.Forms.SendKeys]::SendWait($text)
+        Start-Sleep -Milliseconds 120
+        try {
+          $vpChk = $null
+          if ($script:msgInput.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpChk)) {
+            $valChk = [string]$vpChk.Current.Value
+            if ($valChk.Trim() -eq $text.Trim()) {
+              $pasteMatched = $true
+              $usedMethod = "uia_focus_sendkeys"
+            }
+          }
+        } catch {}
+      }
+      Start-Sleep -Milliseconds 35
     }
     try { if ($null -ne $prevClip) { [System.Windows.Forms.Clipboard]::SetText($prevClip) } } catch {}
     if ($cursorStart -ge 0 -and $text.Length -gt 0) {
       $cEndEff = if ($cursorEnd -ge $cursorStart) { $cursorEnd } else { $cursorStart }
       $null = Set-ComposerCursor $cursorStart $cEndEff $text.Length
     }
-    return @{ ok = $true; method = "uia_focus_paste"; fgOk = $fgOk }
+    $script:lastDraftUsedVp = $false
+    return @{ ok = $true; method = $usedMethod; fgOk = $fgOk; matched = $pasteMatched }
   } catch {
     return @{ ok = $false; error = $_.Exception.Message }
   }
@@ -1055,19 +1080,22 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
     }
   }
 
-  # 2. Check if Antigravity zin already holds exact complete prompt (via live_draft sync) — skip rewrite if so!
+  # 2. Check if Antigravity zin already holds exact complete prompt via real InputEvent (NOT ValuePattern.SetValue, which can leave ProseMirror JS state 1 char behind!)
   $alreadyMatches = $false
-  if ($attachedCount -eq 0 -and $effectiveText.Trim().Length -gt 0) {
+  if ($attachedCount -eq 0 -and $effectiveText.Trim().Length -gt 0 -and -not $script:lastDraftUsedVp) {
     $preState = Read-MessageInputState
     if (Test-PromptMatchesComposer $effectiveText $preState) {
       $alreadyMatches = $true
     }
   }
 
-  # Prefer atomic ValuePattern when no Drive URLs/newlines/attachments (zero focus/clipboard race!)
-  $needsPaste = ($effectiveText -match 'https?://(drive|docs)\.google\.com/') -or ($effectiveText -match "`n") -or ($attachedCount -gt 0)
+  # ALWAYS commit submitted prompts via real clipboard InputEvent (Ctrl+A + Ctrl+V) or SendKeys fallback
+  # so ProseMirror's internal editorState never lags behind UIA ValuePattern and drops trailing chars (e.g. "Test" -> "Tes")!
+  $needsPaste = $true
+  $lastSetRes = $null
   if (-not $alreadyMatches) {
     $setRes = Set-ComposerText $effectiveText $true -1 -1 $needsPaste $false
+    $lastSetRes = $setRes
     if (-not $setRes.ok) { return $setRes }
   }
 
@@ -1084,7 +1112,7 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
       }
       if ($attempt -eq 2 -or $attempt -eq 5) {
         # Retry write with fresh handles & confirmed foreground clipboard paste
-        $null = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -ge 5)
+        $lastSetRes = Set-ComposerText $effectiveText $true -1 -1 $true ($attempt -ge 5)
       }
       Start-Sleep -Milliseconds 140
     }
@@ -1100,6 +1128,8 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
         actualLength = $actualLen
         actualPreview = $actualStr.Substring(0, [Math]::Min(40, $actualLen))
         fgOk = $fgNow
+        setMethod = if ($null -ne $lastSetRes) { [string]$lastSetRes.method } else { "" }
+        setFgOk = if ($null -ne $lastSetRes -and $null -ne $lastSetRes.fgOk) { [bool]$lastSetRes.fgOk } else { $null }
         attachedCount = $attachedCount
       }
     }
@@ -1118,7 +1148,7 @@ function Submit-ComposerPrompt([string]$text, [string[]]$attachmentPaths = @(), 
       [AgyBridgeWin32]::SetForegroundWindow($script:cachedHwnd) | Out-Null
     }
     try { $script:msgInput.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 55
+    Start-Sleep -Milliseconds 90
 
     $invokeSend = {
       param([bool]$preferMouseClick = $false)

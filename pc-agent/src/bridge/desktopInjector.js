@@ -211,7 +211,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
   ensureUnpackedPsScript() {
     const srcPath = path.join(__dirname, 'nativeUiBridge.ps1');
     const content = fs.readFileSync(srcPath, 'utf8');
-    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1297.ps1');
+    const dest = path.join(os.tmpdir(), 'antigravity-native-ui-bridge-v1298.ps1');
     fs.writeFileSync(dest, content, 'utf8');
     this.tempScriptPath = dest;
     return dest;
@@ -822,7 +822,7 @@ export class AntigravityDesktopInjector extends EventEmitter {
       !res?.ok &&
       (res?.error === 'verify_mismatch' || res?.error === 'message_input_not_found' || res?.error === 'timeout')
     ) {
-      log.warn(`Gửi lần 1 gặp lỗi tạm (${res?.error}, expected=${res?.expectedLength}, actual=${res?.actualLength}, preview=${JSON.stringify(res?.actualPreview || '')}, fgOk=${res?.fgOk}) — tự thử lại lần 2…`);
+      log.warn(`Gửi lần 1 gặp lỗi tạm (${res?.error}, expected=${res?.expectedLength}, actual=${res?.actualLength}, preview=${JSON.stringify(res?.actualPreview || '')}, fgOk=${res?.fgOk}, setMethod=${res?.setMethod || ''}, setFgOk=${res?.setFgOk}) — tự thử lại lần 2…`);
       await new Promise((r) => setTimeout(r, 320));
       res = await this.sendWorkerOp(
         { op, text: cleanPrompt, attachmentPaths: cleanAtts, verifyExact },
